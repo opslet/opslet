@@ -138,7 +138,8 @@ jobs:
             -DUSE_SHARED_MBEDTLS_LIBRARY=OFF \
             -DENABLE_TESTING=OFF \
             -DENABLE_PROGRAMS=OFF \
-            -DGEN_FILES=OFF
+            -DGEN_FILES=OFF \
+            -DMBEDTLS_FATAL_WARNINGS=OFF
           cmake --build "$RUNNER_TEMP/mbedtls-build" -j"$(nproc)"
           cmake --install "$RUNNER_TEMP/mbedtls-build"
 
