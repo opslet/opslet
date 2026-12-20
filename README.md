@@ -1,6 +1,10 @@
-# opslet
+<p align="center">
+  <img src="https://raw.githubusercontent.com/opslet/.github/main/assets/opslet-icon.svg" alt="opslet" width="72" height="72" />
+</p>
 
-English | [简体中文](README.zh-CN.md)
+<h1 align="center">opslet</h1>
+
+<p align="center">English | <a href="README.zh-CN.md">简体中文</a></p>
 
 Lightweight C11-based remote operations agent (`opslet`) and CLI control client (`opsctl`) with zero external runtime dependencies. Built for servers, edge gateways, embedded devices (such as MIPS / OpenWrt), and Linux / Windows hosts, providing remote command execution, streaming interactive I/O, and large-file transfer.
 

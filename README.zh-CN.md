@@ -1,6 +1,10 @@
-# opslet
+<p align="center">
+  <img src="https://raw.githubusercontent.com/opslet/.github/main/assets/opslet-icon.svg" alt="opslet" width="72" height="72" />
+</p>
 
-[English](README.md) | 简体中文
+<h1 align="center">opslet</h1>
+
+<p align="center"><a href="README.md">English</a> | 简体中文</p>
 
 基于 C11 的轻量级远程运维受控端（`opslet`）与命令行控制端（`opsctl`），零外部运行时依赖，面向服务器、边缘网关、嵌入式设备（如 MIPS / OpenWrt）与 Linux / Windows 主机，提供远程命令执行、流式输出交互与大文件传输能力。
 
