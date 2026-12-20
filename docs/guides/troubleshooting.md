@@ -1,0 +1,37 @@
+# Troubleshooting
+
+English | [简体中文](troubleshooting.zh-CN.md)
+
+## 1. Debug Logs Are Silenced and Error Details Are Missing
+
+- **Symptom**: Passing `-j` / `--json` hides `WARN` / `DEBUG` runtime logs in the terminal.
+- **Cause**: `--json` forces runtime logging off (equivalent to `--log-level off`) and emits only a single-line JSON error object on `stderr`.
+- **Resolution**: Temporarily omit `--json` and pass `--log-level debug` when diagnosing issues (for example, `opsctl --log-level debug ping`).
+
+## 2. HTTP Returns `401` Authentication Failure
+
+- **Common causes**:
+  1. The `--token` on the control side does not match the agent.
+  2. Clock skew between the two hosts exceeds `±300s`. HTTP returns `X-Opslet-Server-Ts` on `401` so clients can auto-adjust skew and retry once; on WebSocket / MQTT handshakes or when auto-calibration is disabled, excessive skew fails immediately.
+- **Resolution**: Verify both tokens match and synchronize system clocks with NTP.
+
+## 3. Startup or Connection Errors with `BUILTIN` TLS Backend
+
+- **Private key rejected**: `BUILTIN` only accepts SEC1 `EC PRIVATE KEY` (`secp256r1`) keys; RSA and PKCS#8 private keys are not supported. Use an `OPENSSL` or `MBEDTLS` build for standard certificates.
+- **Errors when passing `--tls-client-ca` / `--tls-server-ca` / `opsctl --tls-ca`**: `BUILTIN` does not support CA certificate chain verification or mTLS. Switch to an `OPENSSL` or `MBEDTLS` build when certificate verification is required.
+
+## 4. Cannot Control Node or Disconnected Immediately After MQTT Connect
+
+- **Broker ACL rejects subscription (`SUBACK 0x80`)**: `opsctl` and the Web Console generate a random `<ctrl_id>` on every run. Broker ACLs must allow the single-level wildcard `+` in `<prefix>/<node_id>/c/+/...` instead of hardcoding `ctrl_id`.
+- **`--mqtt-prefix` validation error or no response**: `--mqtt-prefix` must match the agent verbatim and must not contain `+`, `#`, `//`, or leading/trailing `/`. Ensure the control client also passes the matching `-n` / `--node-id`.
+
+## 5. File or Command Fails with `4003 FORBIDDEN`
+
+- **Common cause**: The agent was started with `--root-dir`, and the target path, `-C/--cwd`, or a symlink along the path resolves outside that root directory.
+- **Resolution**: Verify the requested path and all symlink targets stay inside `--root-dir`. On Windows, verify the path does not resolve to another drive or directory outside the root.
+
+## 6. `opsctl shell` Reports Unsupported
+
+- **Symptom**: Connecting to a node fails with `shell mode is not supported on Windows agents; use 'opsctl exec' instead`.
+- **Cause**: `opsctl shell` only supports Linux/POSIX agents.
+- **Resolution**: Use `opsctl exec` for running commands and scripts on Windows agents.

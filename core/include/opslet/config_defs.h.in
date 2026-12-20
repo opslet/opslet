@@ -1,0 +1,33 @@
+/* SPDX-License-Identifier: GPL-2.0-only */
+/* Copyright (C) 2026 ZhangTianJie <ztj1993@gmail.com> */
+
+#ifndef OPSLET_CONFIG_DEFS_H
+#define OPSLET_CONFIG_DEFS_H
+
+#define OPSLET_VERSION "@PROJECT_VERSION@"
+
+/* Transport compile-time feature gates */
+#cmakedefine01 OPSLET_ENABLE_HTTP_SERVER
+#cmakedefine01 OPSLET_ENABLE_WS_SERVER
+#cmakedefine01 OPSLET_ENABLE_HTTP_CLIENT
+#cmakedefine01 OPSLET_ENABLE_WS_CLIENT
+#cmakedefine01 OPSLET_ENABLE_MQTT
+#cmakedefine01 OPSLET_ENABLE_CORS
+
+/* Core capability feature gates */
+#cmakedefine01 OPSLET_ENABLE_EXEC
+#cmakedefine01 OPSLET_ENABLE_FILE_XFER
+
+/* Compile-time log level pruning */
+#define OPSLET_LOG_MAX_LEVEL_NAME "@OPSLET_LOG_MAX_LEVEL_UPPER@"
+#define OPSLET_LOG_MAX_LEVEL      @OPSLET_LOG_MAX_LEVEL_NUM@
+
+/* Security feature gates */
+#define OPSLET_TLS_BACKEND_NAME "@OPSLET_TLS_BACKEND_UPPER@"
+#cmakedefine01 OPSLET_TLS_NONE
+#cmakedefine01 OPSLET_TLS_BUILTIN
+#cmakedefine01 OPSLET_TLS_MBEDTLS
+#cmakedefine01 OPSLET_TLS_OPENSSL
+#cmakedefine01 OPSLET_ENABLE_MTLS
+
+#endif /* OPSLET_CONFIG_DEFS_H */

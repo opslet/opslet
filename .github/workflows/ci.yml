@@ -1,0 +1,125 @@
+name: CI
+
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  native-tests-and-profiles:
+    name: Native Tests & Profiles (Linux)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential cmake make libssl-dev libmbedtls-dev
+
+      - name: Build native and run C unit tests
+        run: |
+          cmake -S . -B build/test \
+            -DCMAKE_BUILD_TYPE=RelWithDebInfo \
+            -DOPSLET_BUILD_TESTS=ON
+          cmake --build build/test -j"$(nproc)"
+          ctest --test-dir build/test --output-on-failure
+
+      - name: Build all standard profiles (NONE, BUILTIN, OpenSSL & Mbed TLS)
+        run: |
+          make build PROFILE=full
+          make build PROFILE=full TLS_BACKEND=BUILTIN
+          make build PROFILE=full TLS_BACKEND=OPENSSL MTLS=ON
+          make build PROFILE=full TLS_BACKEND=MBEDTLS MTLS=ON
+          make build PROFILE=direct
+          make build PROFILE=edge-http
+          make build PROFILE=edge-ws
+          make build PROFILE=iot-mqtt
+
+  cross-linux-amd64-musl:
+    name: Cross Linux amd64 (static musl)
+    runs-on: ubuntu-latest
+    container:
+      image: alpine:3.21
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install musl static dependencies
+        run: |
+          apk add --no-cache build-base cmake make file mbedtls-dev mbedtls-static
+
+      - name: Build static profiles
+        run: |
+          make build PROFILE=full TLS_BACKEND=MBEDTLS MTLS=ON \
+            CMAKE_ARGS="-DCMAKE_EXE_LINKER_FLAGS=-static -DCMAKE_DISABLE_FIND_PACKAGE_MbedTLS=ON"
+          make build PROFILE=direct \
+            CMAKE_ARGS="-DCMAKE_EXE_LINKER_FLAGS=-static"
+          for bin in \
+            build/native-full-mbedtls/agent/opslet \
+            build/native-full-mbedtls/cli/opsctl \
+            build/native-direct-none/agent/opslet; do
+            file "${bin}"
+            ! ldd "${bin}" 2>&1 | grep -q "=>"
+          done
+
+  cross-windows-amd64-mingw:
+    name: Cross Windows amd64 (static MinGW)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install MinGW-w64 toolchain
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends cmake make gcc-mingw-w64-x86-64
+
+      - name: Build Windows static targets
+        run: |
+          make build TARGET=win64 PROFILE=full
+          make build TARGET=win64 PROFILE=direct TLS_BACKEND=BUILTIN
+          test -f build/win64-full-none/agent/opslet.exe
+          test -f build/win64-full-none/cli/opsctl.exe
+          test -f build/win64-direct-builtin/agent/opslet.exe
+
+  cross-linux-mipsle-musl:
+    name: Cross Linux mipsle (static musl)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install build tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends cmake make xz-utils curl
+
+      - name: Download mipsel musl soft-float toolchain
+        run: |
+          mkdir -p "$RUNNER_TEMP/x-tools"
+          curl -fSL \
+            https://github.com/cross-tools/musl-cross/releases/latest/download/mipsel-unknown-linux-muslsf.tar.xz \
+            | tar -xJ -C "$RUNNER_TEMP/x-tools"
+          GCC_BIN="$(find "$RUNNER_TEMP/x-tools" -type f -name '*-gcc' | head -n 1)"
+          test -n "$GCC_BIN"
+          echo "$(dirname "$GCC_BIN")" >> "$GITHUB_PATH"
+          echo "CROSS_PREFIX=$(basename "$GCC_BIN" | sed 's/gcc$//')" >> "$GITHUB_ENV"
+
+      - name: Build mipsle static target
+        run: |
+          make build TARGET=mipsle PROFILE=full BUILD_CLI=OFF
+          make build TARGET=mipsle PROFILE=edge-ws TLS_BACKEND=BUILTIN
+          test -f build/mipsle-full-none/agent/opslet
+          test ! -e build/mipsle-full-none/cli/opsctl
+          test -f build/mipsle-edge-ws-builtin/agent/opslet

@@ -1,0 +1,204 @@
+# opslet
+
+[English](README.md) | 简体中文
+
+基于 C11 的轻量级远程运维受控端（`opslet`）与命令行控制端（`opsctl`），零外部运行时依赖，面向服务器、边缘网关、嵌入式设备（如 MIPS / OpenWrt）与 Linux / Windows 主机，提供远程命令执行、流式输出交互与大文件传输能力。
+
+## 解决什么问题
+
+- **复杂网络与 NAT 穿透**：除正向直连(http/websocket)外，还支持受控端主动回连控制中心(http/websocket)，也支持通过 MQTT Broker 纳管。
+- **边缘与嵌入式资源受限**：纯 C11 实现，通过 CMake 选项与内置 Profile 在编译期按需裁剪传输协议与 TLS 后端，支持 Linux 静态 musl（`amd64` / `mipsle`）与 Windows MinGW-w64（`amd64`）单文件交叉编译。
+- **远程执行与大文件传输不可靠**：无 PTY 远程命令与脚本执行、流式输出、`stdin` 交互与进程树强杀；支持全协议分段 SHA-256 校验、原子落盘与断点续传（`--resume`）。
+- **跨网传输与权限安全**：默认启用全协议 AK/SK（`HMAC-SHA256`）双向校验与防重放，支持系统 OpenSSL / Mbed TLS / 内置轻量 TLS 1.3 与 mTLS，并提供 `--root-dir` 目录访问隔离。
+
+## 架构与通信方式
+
+### 模式一：正向直连
+
+面向本地/内网排障、脚本自动化与平台直连场景。控制侧通过 `HTTP / WebSocket` 主动连接 `opslet`，无需部署后端服务即可使用命令行控制端 `opsctl` 或单文件 Web 控制台直接操控节点，也可通过 Python / Node.js 控制台 SDK（`opslet-sdk` / `@opslet/sdk`）的 `DirectClient` 嵌入你的业务系统。
+
+```mermaid
+flowchart TB
+    ctl["opsctl / Control Hub (SDK)"]
+    a1["opslet"]
+    a2["opslet"]
+    a3["opslet"]
+
+    ctl -->|"HTTP / WebSocket"| a1
+    ctl -->|"HTTP / WebSocket"| a2
+    ctl -->|"HTTP / WebSocket"| a3
+```
+
+### 模式二：反向连接控制台
+
+面向受控端位于跨网或 NAT 后的平台集成与统一管理场景。由 `opslet` 通过 `HTTP / WebSocket` 主动回连控制中心，通过 Python / Node.js 控制台 SDK（`opslet-sdk` / `@opslet/sdk`）的 `ConsoleHub` 将控制能力嵌入你的业务系统。
+
+```mermaid
+flowchart TB
+    hub["Control Hub (SDK)"]
+    a1["opslet"]
+    a2["opslet"]
+    a3["opslet"]
+
+    hub ~~~ a1
+    hub ~~~ a2
+    hub ~~~ a3
+    a1 -->|"HTTP / WebSocket"| hub
+    a2 -->|"HTTP / WebSocket"| hub
+    a3 -->|"HTTP / WebSocket"| hub
+```
+
+### 模式三：MQTT 接入
+
+面向控制端与受控端均在各自内网，或大规模 IoT / 边缘集群集中纳管场景。双方共同接入 `MQTT Broker` 进行远程控制，可使用 `opsctl` 或单文件 Web 控制台直接操控，也可通过控制台 SDK 的 `MqttBridge` 多实例并发纳管。
+
+```mermaid
+flowchart TB
+    ctl["opsctl / Control Hub (SDK)"]
+    mqtt["MQTT Broker"]
+    a1["opslet"]
+    a2["opslet"]
+    a3["opslet"]
+
+    ctl ~~~ a1
+    ctl ~~~ a2
+    ctl ~~~ a3
+    ctl -->|"MQTT"| mqtt
+    a1 -->|"MQTT"| mqtt
+    a2 -->|"MQTT"| mqtt
+    a3 -->|"MQTT"| mqtt
+```
+
+## 快速开始
+
+### 1. 正向直连（`opsctl` 访问 `opslet`）
+
+适用于控制端可直接连通受控端的场景。
+
+**网络要求：`opsctl` 必须能够访问 `opslet` 的监听地址与端口。**
+
+启动 `opslet` 受控端：
+
+```bash
+opslet \
+  --id dev-node-1 \
+  --listen http://127.0.0.1:8380 \
+  --token my-secret-token
+```
+
+使用 `opsctl` 连接并操控节点：
+
+```bash
+export OPSLET_HOST=http://127.0.0.1:8380
+export OPSLET_TOKEN=my-secret-token
+
+# 查看节点信息与探测延迟
+opsctl info
+opsctl ping
+
+# 执行远程命令（自动优先走 WebSocket 流式输出）
+opsctl exec "uname -a"
+
+# 上传与下载文件（自动分段校验、原子落盘，支持 --resume 断点续传）
+opsctl put ./local.txt /tmp/remote.txt --mode 0644
+opsctl get /tmp/remote.txt ./downloaded.txt
+
+# 启动模拟连续会话（自动跟踪 cwd 与本地 export）
+opsctl shell
+```
+
+### 2. 反向连接控制台（`opslet` 访问控制台）
+
+适用于受控端位于内网或 NAT 后、控制侧无法主动连入受控端的场景。
+
+**网络要求：`opslet` 必须能够主动出站访问控制台（控制中心 SDK 提供的 `ConsoleHub`）地址**，控制台无需直连 `opslet`。
+
+启动 `opslet` 主动回连控制台（支持 WebSocket `ws://` / `wss://` 或 HTTP 轮询 `http://` / `https://`）：
+
+```bash
+opslet \
+  --id edge-node-1 \
+  --console ws://console.example.com:8443/v1/agent/ws \
+  --token my-secret-token
+```
+
+连接建立后，即可通过控制台（Python / Node.js 控制中心 SDK）向 `edge-node-1` 下发命令与收发文件。
+
+### 3. MQTT 接入（`opsctl` 与 `opslet` 均访问 MQTT Broker）
+
+适用于控制端与受控端均在各自内网、无法互相直连的场景。
+
+**网络要求：`opsctl` 和 `opslet` 都必须能够访问同一个 MQTT Broker。**
+
+```bash
+# 受控端接入 MQTT Broker
+opslet \
+  --id gw-node-1 \
+  --mqtt mqtt://127.0.0.1:1883 \
+  --token my-secret-token
+
+# 使用 opsctl 通过同一 Broker 远程探测
+opsctl \
+  -H mqtt://127.0.0.1:1883 \
+  -n gw-node-1 \
+  -t my-secret-token \
+  ping
+```
+
+### 4. 程序与发行包说明
+
+- **`opslet`**：受控端程序，部署在被管理的服务器、边缘网关或嵌入式设备上，提供远程命令执行与文件传输能力。
+- **`opsctl`**：命令行控制端，运行在运维本机或跳板机上，用于直连或通过 MQTT Broker 操控 `opslet` 节点。
+
+按目标平台可从 GitHub Releases 下载静态发布压缩包（`opslet-<version>-<os>-<arch>.tar.gz` / `.zip`），包内扁平提供 1 份全功能 `opsctl`（兼容以下全部 3 种 TLS 配置的受控端）与 3 份全协议 `opslet`（如需按 `direct` / `edge-http` / `edge-ws` / `iot-mqtt` 进一步裁剪单协议体积，见 [docs/guides/build-and-profiles.zh-CN.md](docs/guides/build-and-profiles.zh-CN.md)）：
+
+| 包内文件（Windows 带 `.exe`） | 说明与适用场景 |
+| :--- | :--- |
+| `opsctl` | 全功能静态控制端（内置 Mbed TLS + mTLS），按 URL 协议自动适配明文与加密受控端 |
+| `opslet-<os>-<arch>-tls-none` | 全协议无 TLS，体积最小，适合纯内网、隧道内或前置反代终结 TLS |
+| `opslet-<os>-<arch>-tls-builtin` | 全协议内置轻量 TLS 1.3，零外部依赖；仅加密、无 CA 证书链校验与 mTLS（私钥仅支持 SEC1 `secp256r1`） |
+| `opslet-<os>-<arch>-tls-mbedtls` | 全协议完整 Mbed TLS + mTLS，支持 CA/SAN 校验与双向认证，生产公网推荐 |
+
+## 配套生态
+
+`opslet` 配套的控制端与 SDK 作为独立仓库维护，共享同一套线协议与安全规范：
+
+- **Python SDK（`opslet-sdk`）**：[github.com/opslet/sdk-python](https://github.com/opslet/sdk-python)
+- **Node.js SDK（`@opslet/sdk`）**：[github.com/opslet/sdk-js](https://github.com/opslet/sdk-js)
+- **单文件 Web 控制台（`web-console`）**：[github.com/opslet/web-console](https://github.com/opslet/web-console)
+
+## 目录结构
+
+```text
+.
+├── core/                  # 公共静态库（线协议编解码、SHA-256、安全层、DNS、跨平台 PAL）
+├── agent/                 # opslet 受控端（事件循环、命令执行、文件传输、5 类传输适配器）
+├── cli/                   # opsctl 命令行控制端（多协议自适应、断点文件传输、模拟 shell）
+├── cmake/                 # CMake 编译选项、编译器标志与 musl / MinGW-w64 交叉编译工具链
+├── tests/                 # C 单元测试（安全层、日志、Windows UTF-8 归一化、配置解析）
+├── third_party/           # 第三方依赖（Mongoose）
+├── docs/                  # 使用指南、模块说明、协议与 API 参考文档
+├── CMakeLists.txt
+├── Makefile
+├── COPYRIGHT
+├── LICENSE
+├── SECURITY.md
+└── THIRD_PARTY_NOTICES.md
+```
+
+## 详细文档
+
+- 文档中心总览：[docs/README.zh-CN.md](docs/README.zh-CN.md)
+- 快速上手指南：[docs/guides/quick-start.zh-CN.md](docs/guides/quick-start.zh-CN.md)
+- 编译构建与裁剪 Profile：[docs/guides/build-and-profiles.zh-CN.md](docs/guides/build-and-profiles.zh-CN.md)
+- 部署与通信模式：[docs/guides/deployment-modes.zh-CN.md](docs/guides/deployment-modes.zh-CN.md)
+- 安全与加固指南：[docs/guides/security.zh-CN.md](docs/guides/security.zh-CN.md)
+- 模块架构说明：[docs/modules/README.zh-CN.md](docs/modules/README.zh-CN.md)
+- 协议、API 与配置参考：[docs/reference/README.zh-CN.md](docs/reference/README.zh-CN.md)
+- SDK 概览与选型：[docs/sdks/README.zh-CN.md](docs/sdks/README.zh-CN.md)
+
+## 许可证与安全
+
+- Copyright (C) 2026 ZhangTianJie `<ztj1993@gmail.com>`，详见 [COPYRIGHT](COPYRIGHT)。
+- 本项目遵循 `GPL-2.0-only` 开源许可证，详见 [LICENSE](LICENSE)；第三方组件与可选 TLS 后端（Mbed TLS / OpenSSL）许可说明详见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。
+- 如发现安全漏洞，请勿通过公开 Issue 披露，请按 [SECURITY.md](SECURITY.md) 指引私密报告。

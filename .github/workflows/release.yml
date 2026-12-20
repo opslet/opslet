@@ -1,0 +1,277 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  MBEDTLS_VERSION: "3.6.3"
+
+jobs:
+  build-linux-amd64:
+    name: Build linux-amd64 (static musl)
+    runs-on: ubuntu-latest
+    container:
+      image: alpine:3.21
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install Alpine static build dependencies
+        run: |
+          apk add --no-cache build-base cmake make tar gzip bzip2 curl file
+
+      - name: Resolve version
+        run: |
+          VERSION="${GITHUB_REF_NAME}"
+          if [ "${GITHUB_REF_TYPE}" != "tag" ]; then
+            VERSION="snapshot-$(printf '%s' "${GITHUB_SHA}" | cut -c1-7)"
+          fi
+          echo "VERSION=${VERSION}" >> "$GITHUB_ENV"
+
+      - name: Build static Mbed TLS
+        run: |
+          mkdir -p "$RUNNER_TEMP/mbedtls-src"
+          curl -fSL \
+            "https://github.com/Mbed-TLS/mbedtls/releases/download/mbedtls-${MBEDTLS_VERSION}/mbedtls-${MBEDTLS_VERSION}.tar.bz2" \
+            | tar -xj --strip-components=1 -C "$RUNNER_TEMP/mbedtls-src"
+          cmake -S "$RUNNER_TEMP/mbedtls-src" -B "$RUNNER_TEMP/mbedtls-build" \
+            -DCMAKE_BUILD_TYPE=MinSizeRel \
+            -DCMAKE_C_FLAGS_MINSIZEREL="-Os -DNDEBUG -ffunction-sections -fdata-sections -fno-unwind-tables -fno-asynchronous-unwind-tables" \
+            -DMBEDTLS_USER_CONFIG_FILE="$PWD/cmake/mbedtls_minimal_config.h" \
+            -DCMAKE_INSTALL_PREFIX="$RUNNER_TEMP/mbedtls-prefix" \
+            -DUSE_STATIC_MBEDTLS_LIBRARY=ON \
+            -DUSE_SHARED_MBEDTLS_LIBRARY=OFF \
+            -DENABLE_TESTING=OFF \
+            -DENABLE_PROGRAMS=OFF \
+            -DGEN_FILES=OFF
+          cmake --build "$RUNNER_TEMP/mbedtls-build" -j"$(nproc)"
+          cmake --install "$RUNNER_TEMP/mbedtls-build"
+
+      - name: Build static full variants (NONE, BUILTIN, MBEDTLS+mTLS)
+        run: |
+          make build PROFILE=full TLS_BACKEND=NONE BUILD_CLI=OFF \
+            CMAKE_ARGS="-DCMAKE_EXE_LINKER_FLAGS=-static"
+          make build PROFILE=full TLS_BACKEND=BUILTIN BUILD_CLI=OFF \
+            CMAKE_ARGS="-DCMAKE_EXE_LINKER_FLAGS=-static"
+          make build PROFILE=full TLS_BACKEND=MBEDTLS MTLS=ON \
+            CMAKE_ARGS="-DCMAKE_EXE_LINKER_FLAGS=-static -DCMAKE_PREFIX_PATH=$RUNNER_TEMP/mbedtls-prefix"
+          for bin in \
+            build/native-full-mbedtls/cli/opsctl \
+            build/native-full-none/agent/opslet \
+            build/native-full-builtin/agent/opslet \
+            build/native-full-mbedtls/agent/opslet; do
+            file "${bin}"
+            ! ldd "${bin}" 2>&1 | grep -q "=>"
+          done
+
+      - name: Package linux-amd64 archive
+        run: |
+          PKG="opslet-${VERSION}-linux-amd64"
+          STAGE="dist/${PKG}"
+          mkdir -p "${STAGE}"
+          cp LICENSE THIRD_PARTY_NOTICES.md "${STAGE}/"
+          cp build/native-full-mbedtls/cli/opsctl "${STAGE}/opsctl"
+          cp build/native-full-none/agent/opslet "${STAGE}/opslet-linux-amd64-tls-none"
+          cp build/native-full-builtin/agent/opslet "${STAGE}/opslet-linux-amd64-tls-builtin"
+          cp build/native-full-mbedtls/agent/opslet "${STAGE}/opslet-linux-amd64-tls-mbedtls"
+          tar -C dist -czf "dist/${PKG}.tar.gz" "${PKG}"
+          rm -rf "${STAGE}"
+          ls -lh "dist/${PKG}.tar.gz"
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-linux-amd64
+          path: dist/*.tar.gz
+          if-no-files-found: error
+
+  build-linux-mipsle:
+    name: Build linux-mipsle (static musl)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install build tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends cmake make xz-utils bzip2 curl tar gzip file binutils
+
+      - name: Resolve version
+        run: |
+          VERSION="${GITHUB_REF_NAME}"
+          if [ "${GITHUB_REF_TYPE}" != "tag" ]; then
+            VERSION="snapshot-$(printf '%s' "${GITHUB_SHA}" | cut -c1-7)"
+          fi
+          echo "VERSION=${VERSION}" >> "$GITHUB_ENV"
+
+      - name: Download mipsel musl soft-float toolchain
+        run: |
+          mkdir -p "$RUNNER_TEMP/x-tools"
+          curl -fSL \
+            https://github.com/cross-tools/musl-cross/releases/latest/download/mipsel-unknown-linux-muslsf.tar.xz \
+            | tar -xJ -C "$RUNNER_TEMP/x-tools"
+          GCC_BIN="$(find "$RUNNER_TEMP/x-tools" -type f -name '*-gcc' | head -n 1)"
+          test -n "$GCC_BIN"
+          echo "$(dirname "$GCC_BIN")" >> "$GITHUB_PATH"
+          echo "CROSS_PREFIX=$(basename "$GCC_BIN" | sed 's/gcc$//')" >> "$GITHUB_ENV"
+
+      - name: Cross-build static Mbed TLS
+        run: |
+          mkdir -p "$RUNNER_TEMP/mbedtls-src"
+          curl -fSL \
+            "https://github.com/Mbed-TLS/mbedtls/releases/download/mbedtls-${MBEDTLS_VERSION}/mbedtls-${MBEDTLS_VERSION}.tar.bz2" \
+            | tar -xj --strip-components=1 -C "$RUNNER_TEMP/mbedtls-src"
+          cmake -S "$RUNNER_TEMP/mbedtls-src" -B "$RUNNER_TEMP/mbedtls-build" \
+            -DCMAKE_TOOLCHAIN_FILE="$PWD/cmake/toolchains/linux-mipsle-musl.cmake" \
+            -DCMAKE_BUILD_TYPE=MinSizeRel \
+            -DCMAKE_C_FLAGS_MINSIZEREL="-Os -DNDEBUG -ffunction-sections -fdata-sections -fno-unwind-tables -fno-asynchronous-unwind-tables" \
+            -DMBEDTLS_USER_CONFIG_FILE="$PWD/cmake/mbedtls_minimal_config.h" \
+            -DCMAKE_INSTALL_PREFIX="$RUNNER_TEMP/mbedtls-prefix" \
+            -DUSE_STATIC_MBEDTLS_LIBRARY=ON \
+            -DUSE_SHARED_MBEDTLS_LIBRARY=OFF \
+            -DENABLE_TESTING=OFF \
+            -DENABLE_PROGRAMS=OFF \
+            -DGEN_FILES=OFF
+          cmake --build "$RUNNER_TEMP/mbedtls-build" -j"$(nproc)"
+          cmake --install "$RUNNER_TEMP/mbedtls-build"
+
+      - name: Build static full variants (NONE, BUILTIN, MBEDTLS+mTLS)
+        run: |
+          make build TARGET=mipsle PROFILE=full TLS_BACKEND=NONE BUILD_CLI=OFF
+          make build TARGET=mipsle PROFILE=full TLS_BACKEND=BUILTIN BUILD_CLI=OFF
+          make build TARGET=mipsle PROFILE=full TLS_BACKEND=MBEDTLS MTLS=ON \
+            CMAKE_ARGS="-DCMAKE_FIND_ROOT_PATH=$RUNNER_TEMP/mbedtls-prefix -DCMAKE_PREFIX_PATH=$RUNNER_TEMP/mbedtls-prefix"
+          for bin in \
+            build/mipsle-full-mbedtls/cli/opsctl \
+            build/mipsle-full-none/agent/opslet \
+            build/mipsle-full-builtin/agent/opslet \
+            build/mipsle-full-mbedtls/agent/opslet; do
+            file "${bin}"
+            file "${bin}" | grep -q "statically linked"
+            ! readelf -d "${bin}" 2>&1 | grep -q "(NEEDED)"
+          done
+
+      - name: Package linux-mipsle archive
+        run: |
+          PKG="opslet-${VERSION}-linux-mipsle"
+          STAGE="dist/${PKG}"
+          mkdir -p "${STAGE}"
+          cp LICENSE THIRD_PARTY_NOTICES.md "${STAGE}/"
+          cp build/mipsle-full-mbedtls/cli/opsctl "${STAGE}/opsctl"
+          cp build/mipsle-full-none/agent/opslet "${STAGE}/opslet-linux-mipsle-tls-none"
+          cp build/mipsle-full-builtin/agent/opslet "${STAGE}/opslet-linux-mipsle-tls-builtin"
+          cp build/mipsle-full-mbedtls/agent/opslet "${STAGE}/opslet-linux-mipsle-tls-mbedtls"
+          tar -C dist -czf "dist/${PKG}.tar.gz" "${PKG}"
+          rm -rf "${STAGE}"
+          ls -lh "dist/${PKG}.tar.gz"
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-linux-mipsle
+          path: dist/*.tar.gz
+          if-no-files-found: error
+
+  build-windows-amd64:
+    name: Build windows-amd64 (static MinGW)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install MinGW-w64 build tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends cmake make gcc-mingw-w64-x86-64 bzip2 curl zip
+
+      - name: Resolve version
+        run: |
+          VERSION="${GITHUB_REF_NAME}"
+          if [ "${GITHUB_REF_TYPE}" != "tag" ]; then
+            VERSION="snapshot-$(printf '%s' "${GITHUB_SHA}" | cut -c1-7)"
+          fi
+          echo "VERSION=${VERSION}" >> "$GITHUB_ENV"
+
+      - name: Cross-build static Mbed TLS
+        run: |
+          mkdir -p "$RUNNER_TEMP/mbedtls-src"
+          curl -fSL \
+            "https://github.com/Mbed-TLS/mbedtls/releases/download/mbedtls-${MBEDTLS_VERSION}/mbedtls-${MBEDTLS_VERSION}.tar.bz2" \
+            | tar -xj --strip-components=1 -C "$RUNNER_TEMP/mbedtls-src"
+          cmake -S "$RUNNER_TEMP/mbedtls-src" -B "$RUNNER_TEMP/mbedtls-build" \
+            -DCMAKE_TOOLCHAIN_FILE="$PWD/cmake/toolchains/windows-amd64-mingw.cmake" \
+            -DCMAKE_BUILD_TYPE=MinSizeRel \
+            -DCMAKE_C_FLAGS_MINSIZEREL="-Os -DNDEBUG -ffunction-sections -fdata-sections -fno-unwind-tables -fno-asynchronous-unwind-tables" \
+            -DMBEDTLS_USER_CONFIG_FILE="$PWD/cmake/mbedtls_minimal_config.h" \
+            -DCMAKE_INSTALL_PREFIX="$RUNNER_TEMP/mbedtls-prefix" \
+            -DUSE_STATIC_MBEDTLS_LIBRARY=ON \
+            -DUSE_SHARED_MBEDTLS_LIBRARY=OFF \
+            -DENABLE_TESTING=OFF \
+            -DENABLE_PROGRAMS=OFF \
+            -DGEN_FILES=OFF
+          cmake --build "$RUNNER_TEMP/mbedtls-build" -j"$(nproc)"
+          cmake --install "$RUNNER_TEMP/mbedtls-build"
+
+      - name: Build static full variants (NONE, BUILTIN, MBEDTLS+mTLS)
+        run: |
+          make build TARGET=win64 PROFILE=full TLS_BACKEND=NONE BUILD_CLI=OFF
+          make build TARGET=win64 PROFILE=full TLS_BACKEND=BUILTIN BUILD_CLI=OFF
+          make build TARGET=win64 PROFILE=full TLS_BACKEND=MBEDTLS MTLS=ON \
+            CMAKE_ARGS="-DCMAKE_FIND_ROOT_PATH=$RUNNER_TEMP/mbedtls-prefix -DCMAKE_PREFIX_PATH=$RUNNER_TEMP/mbedtls-prefix"
+
+      - name: Package windows-amd64 archive
+        run: |
+          PKG="opslet-${VERSION}-windows-amd64"
+          STAGE="dist/${PKG}"
+          mkdir -p "${STAGE}"
+          cp LICENSE THIRD_PARTY_NOTICES.md "${STAGE}/"
+          cp build/win64-full-mbedtls/cli/opsctl.exe "${STAGE}/opsctl.exe"
+          cp build/win64-full-none/agent/opslet.exe "${STAGE}/opslet-windows-amd64-tls-none.exe"
+          cp build/win64-full-builtin/agent/opslet.exe "${STAGE}/opslet-windows-amd64-tls-builtin.exe"
+          cp build/win64-full-mbedtls/agent/opslet.exe "${STAGE}/opslet-windows-amd64-tls-mbedtls.exe"
+          (cd dist && zip -r "${PKG}.zip" "${PKG}")
+          rm -rf "${STAGE}"
+          ls -lh "dist/${PKG}.zip"
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-windows-amd64
+          path: dist/*.zip
+          if-no-files-found: error
+
+  publish-release:
+    name: Publish GitHub Release
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [build-linux-amd64, build-linux-mipsle, build-windows-amd64]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Download all release archives
+        uses: actions/download-artifact@v4
+        with:
+          path: release-assets
+          merge-multiple: true
+
+      - name: Generate SHA256SUMS.txt
+        working-directory: release-assets
+        run: |
+          sha256sum opslet-*.tar.gz opslet-*.zip > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          generate_release_notes: true
+          files: |
+            release-assets/opslet-*.tar.gz
+            release-assets/opslet-*.zip
+            release-assets/SHA256SUMS.txt

@@ -1,0 +1,470 @@
+/* SPDX-License-Identifier: GPL-2.0-only */
+/* Copyright (C) 2026 ZhangTianJie <ztj1993@gmail.com> */
+
+#include "dispatcher.h"
+#include "opslet/config_defs.h"
+#include "opslet/log.h"
+#include "opslet/pal.h"
+#include "opslet/protocol.h"
+#include "opslet/sec.h"
+#include "transport/transport_mgr.h"
+#include "transport/ws_common.h"
+
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#define WS_SRV_MAX_CONNS              32u
+#define WS_SRV_MAX_UNAUTH_CONNS       16u
+#define WS_ONLY_MAX_RAW_CONNS         64u
+#define WS_ONLY_MAX_HDR_BUF           65536u
+#define WS_ONLY_HDR_TIMEOUT_MS        10000ULL
+#define WS_ONLY_DRAIN_TIMEOUT_MS      15000ULL
+#define WS_SRV_CTL_SEND_HIGH_WATER    (256u * 1024u)
+#define WS_SRV_CLOSE_DRAIN_TIMEOUT_MS 1000ULL
+#define WS_DIR_AAD_RX                 "ws-dir:c2a"
+#define WS_DIR_AAD_TX                 "ws-dir:a2c"
+#define WS_DIR_CHAN_ID                "ws-dir"
+
+typedef struct {
+    uint64_t accept_ms;
+    uint64_t last_active_ms;
+    bool     counted;
+} ws_only_conn_meta_t;
+
+typedef struct {
+    bool                  in_use;
+    unsigned long         mg_id;
+    struct mg_connection *conn;
+    transport_channel_t   ch;
+    bool                  sec_authed;
+    bool                  closing_sent;
+    uint64_t              upgrade_ms;
+    uint64_t              closing_ms;
+    opslet_sec_session_t  sec;
+} ws_srv_slot_t;
+
+typedef struct {
+    struct mg_connection  *listener;
+    const opslet_config_t *cfg;
+    uint32_t               raw_conns;
+    ws_srv_slot_t          slots[WS_SRV_MAX_CONNS];
+} ws_server_state_t;
+
+static ws_server_state_t g_wss;
+
+static ws_srv_slot_t *find_slot_by_mg_id(unsigned long mg_id) {
+    size_t i;
+    for (i = 0; i < WS_SRV_MAX_CONNS; i++) {
+        if (g_wss.slots[i].in_use && g_wss.slots[i].mg_id == mg_id) {
+            return &g_wss.slots[i];
+        }
+    }
+    return NULL;
+}
+
+static size_t count_unauth_ws_slots(void) {
+    size_t i;
+    size_t n = 0u;
+    for (i = 0u; i < WS_SRV_MAX_CONNS; i++) {
+        if (g_wss.slots[i].in_use && !g_wss.slots[i].sec_authed) {
+            n++;
+        }
+    }
+    return n;
+}
+
+static ws_srv_slot_t *alloc_ws_slot(void) {
+    size_t i;
+    for (i = 0; i < WS_SRV_MAX_CONNS; i++) {
+        if (!g_wss.slots[i].in_use) {
+            return &g_wss.slots[i];
+        }
+    }
+    return NULL;
+}
+
+static int ws_srv_send_ctrl(transport_channel_t *ch, const char *json_str, size_t len) {
+    ws_srv_slot_t *slot = (ws_srv_slot_t *) ch->impl;
+    if (slot == NULL || !slot->in_use || slot->closing_sent || !slot->sec_authed) {
+        return -1;
+    }
+    return opslet_ws_send_sec_ctrl(slot->conn, &slot->sec,
+                                   WS_DIR_AAD_TX, strlen(WS_DIR_AAD_TX),
+                                   json_str, len, NULL);
+}
+
+static int ws_srv_send_frame(transport_channel_t *ch, const opslet_frame_hdr_t *hdr,
+                             const void *payload) {
+    ws_srv_slot_t *slot = (ws_srv_slot_t *) ch->impl;
+    if (slot == NULL || !slot->in_use || slot->closing_sent || !slot->sec_authed) {
+        return -1;
+    }
+    return opslet_ws_send_sec_frame(slot->conn, &slot->sec,
+                                    WS_DIR_AAD_TX, strlen(WS_DIR_AAD_TX),
+                                    hdr, payload, NULL);
+}
+
+static bool ws_srv_can_write(transport_channel_t *ch) {
+    ws_srv_slot_t *slot = (ws_srv_slot_t *) ch->impl;
+    if (slot == NULL || !slot->in_use || slot->closing_sent) {
+        return false;
+    }
+    return ws_common_can_write(slot->conn);
+}
+
+/* Upgrade an HTTP request to WebSocket. Channel registration is deferred until
+ * the peer completes the binary AUTH_INIT handshake; unauthenticated links are
+ * closed with WS code 4401 on timeout. */
+void ws_server_handle_upgrade(struct mg_connection *c, struct mg_http_message *hm) {
+    struct mg_str *wskey;
+    struct mg_str *upgrade;
+    ws_srv_slot_t *slot;
+
+    if (mg_strcasecmp(hm->method, mg_str("GET")) != 0) {
+        mg_http_reply(c, 426, "Upgrade: websocket\r\nConnection: close\r\n",
+                      "WebSocket upgrade required\n");
+        c->is_draining = 1;
+        return;
+    }
+
+    upgrade = mg_http_get_header(hm, "Upgrade");
+    wskey = mg_http_get_header(hm, "Sec-WebSocket-Key");
+    if (wskey == NULL || upgrade == NULL || mg_strcasecmp(*upgrade, mg_str("websocket")) != 0) {
+        mg_http_reply(c, 426, "Upgrade: websocket\r\nConnection: close\r\n",
+                      "WebSocket upgrade required\n");
+        c->is_draining = 1;
+        return;
+    }
+
+    if (count_unauth_ws_slots() >= WS_SRV_MAX_UNAUTH_CONNS) {
+        OPSLET_LOGW("ws-srv", "unauthenticated connection limit reached conn=%llu max=%u",
+                    (unsigned long long) c->id, (unsigned) WS_SRV_MAX_UNAUTH_CONNS);
+        mg_http_reply(c, 503, "Connection: close\r\n",
+                      "too many unauthenticated websocket connections\n");
+        c->is_draining = 1;
+        return;
+    }
+
+    slot = alloc_ws_slot();
+    if (slot == NULL) {
+        OPSLET_LOGW("ws-srv", "session slot limit reached conn=%llu max=%u",
+                    (unsigned long long) c->id, (unsigned) WS_SRV_MAX_CONNS);
+        mg_http_reply(c, 503, "Connection: close\r\n", "too many websocket connections\n");
+        c->is_draining = 1;
+        return;
+    }
+
+    memset(slot, 0, sizeof(*slot));
+    slot->in_use = true;
+    slot->mg_id = c->id;
+    slot->conn = c;
+    slot->upgrade_ms = pal_time_ms();
+    slot->ch.kind = TRANSPORT_CH_WS_SRV;
+    slot->ch.can_stream = true;
+    slot->ch.default_stream = true;
+    slot->ch.use_http_xfer = false;
+    slot->ch.impl = slot;
+    slot->ch.send_ctrl = ws_srv_send_ctrl;
+    slot->ch.send_frame = ws_srv_send_frame;
+    slot->ch.can_write = ws_srv_can_write;
+
+    opslet_sec_session_init(&slot->sec, true);
+    slot->sec_authed = false;
+
+    mg_ws_upgrade(c, hm, NULL);
+}
+
+static void ws_srv_fail_auth(ws_srv_slot_t *slot) {
+    if (!slot->closing_sent) {
+        slot->closing_sent = true;
+        slot->closing_ms = pal_time_ms();
+        OPSLET_LOGW("ws-srv", "handshake auth failed conn=%llu code=4401",
+                    slot->conn != NULL ? (unsigned long long) slot->conn->id : 0ULL);
+        ws_common_send_close(slot->conn, 4401u);
+    }
+}
+
+/* Process WebSocket frames on server connections: handles initial AUTH_INIT,
+ * mid-session rekey AUTH_INIT (staged pending until first data record), and
+ * authenticated DATA_CTRL / DATA_FRAME dispatch. */
+void ws_server_handle_event(struct mg_connection *c, int ev, void *ev_data) {
+    ws_srv_slot_t *slot = find_slot_by_mg_id(c->id);
+    if (slot == NULL) {
+        return;
+    }
+
+    if (ev == MG_EV_WS_MSG) {
+        const struct mg_ws_message *wm = (const struct mg_ws_message *) ev_data;
+        if (slot->closing_sent) {
+            return;
+        }
+        if (wm == NULL || (wm->flags & 0x0Fu) != WEBSOCKET_OP_BINARY) {
+            ws_srv_fail_auth(slot);
+            return;
+        }
+        {
+            const opslet_config_t *cfg = dispatcher_config();
+            const uint8_t *pkt = (const uint8_t *) wm->data.buf;
+            size_t pkt_len = wm->data.len;
+            opslet_sec_rec_hdr_t hdr;
+            uint64_t now_ms = pal_time_ms();
+
+            if (cfg == NULL || !opslet_sec_rec_peek(pkt, pkt_len, &hdr, NULL, NULL)) {
+                if (!slot->sec_authed) {
+                    ws_srv_fail_auth(slot);
+                }
+                return;
+            }
+
+            if (!slot->sec_authed) {
+                uint8_t resp_pkt[OPSLET_SEC_OVERHEAD + OPSLET_SEC_NONCE_SIZE * 2u];
+                size_t resp_len = 0u;
+                if (hdr.flags != (uint8_t) OPSLET_SEC_REC_AUTH_INIT ||
+                    opslet_sec_session_handle_init(
+                        &slot->sec,
+                        cfg->token, strlen(cfg->token),
+                        WS_DIR_AAD_RX, strlen(WS_DIR_AAD_RX),
+                        WS_DIR_AAD_TX, strlen(WS_DIR_AAD_TX),
+                        WS_DIR_CHAN_ID, strlen(WS_DIR_CHAN_ID),
+                        NULL, true, now_ms,
+                        pkt, pkt_len,
+                        NULL, 0u,
+                        resp_pkt, sizeof(resp_pkt), &resp_len) != 0) {
+                    ws_srv_fail_auth(slot);
+                    return;
+                }
+                if (transport_mgr_register_channel(&slot->ch) == 0u) {
+                    ws_srv_fail_auth(slot);
+                    return;
+                }
+                slot->sec_authed = true;
+                OPSLET_LOGI("ws-srv", "session authenticated conn=%llu channel=%llu",
+                            (unsigned long long) c->id, (unsigned long long) slot->ch.id);
+                (void) opslet_ws_send_checked(c, resp_pkt, resp_len, WEBSOCKET_OP_BINARY);
+                return;
+            }
+
+            if (hdr.flags == (uint8_t) OPSLET_SEC_REC_AUTH_INIT) {
+                uint8_t resp_pkt[OPSLET_SEC_OVERHEAD + OPSLET_SEC_NONCE_SIZE * 2u];
+                size_t resp_len = 0u;
+                if (opslet_sec_session_handle_init(
+                        &slot->sec,
+                        cfg->token, strlen(cfg->token),
+                        WS_DIR_AAD_RX, strlen(WS_DIR_AAD_RX),
+                        WS_DIR_AAD_TX, strlen(WS_DIR_AAD_TX),
+                        WS_DIR_CHAN_ID, strlen(WS_DIR_CHAN_ID),
+                        NULL, false, now_ms,
+                        pkt, pkt_len,
+                        NULL, 0u,
+                        resp_pkt, sizeof(resp_pkt), &resp_len) == 0) {
+                    (void) opslet_ws_send_checked(c, resp_pkt, resp_len, WEBSOCKET_OP_BINARY);
+                }
+                return;
+            }
+
+            {
+                uint8_t rec_type = 0u;
+                const uint8_t *payload = NULL;
+                size_t payload_len = 0u;
+                if (opslet_sec_session_unwrap_data(
+                        &slot->sec,
+                        WS_DIR_AAD_RX, strlen(WS_DIR_AAD_RX),
+                        now_ms, pkt, pkt_len,
+                        &rec_type, &payload, &payload_len, NULL) == OPSLET_SEC_UNWRAP_OK) {
+                    if (rec_type == (uint8_t) OPSLET_SEC_REC_DATA_CTRL) {
+                        dispatcher_handle_ctrl(slot->ch.id, (const char *) payload, payload_len);
+                    } else if (rec_type == (uint8_t) OPSLET_SEC_REC_DATA_FRAME) {
+                        dispatcher_handle_frame(slot->ch.id, payload, payload_len);
+                    }
+                }
+            }
+        }
+    } else if (ev == MG_EV_WS_CTL) {
+        const struct mg_ws_message *wm = (const struct mg_ws_message *) ev_data;
+        if ((wm != NULL && wm->data.len > 125u) || c->send.len > WS_SRV_CTL_SEND_HIGH_WATER) {
+            c->is_closing = 1;
+        }
+    } else if (ev == MG_EV_CLOSE) {
+        uint64_t ch_id = slot->ch.id;
+        opslet_sec_session_reset(&slot->sec);
+        memset(slot, 0, sizeof(*slot));
+        if (ch_id != 0u) {
+            OPSLET_LOGI("ws-srv", "session closed channel=%llu", (unsigned long long) ch_id);
+            transport_mgr_unregister_channel(ch_id, true);
+        }
+    }
+}
+
+static void ws_only_ev_handler(struct mg_connection *c, int ev, void *ev_data) {
+    ws_only_conn_meta_t meta;
+
+    if (c->is_listening) {
+        return;
+    }
+    if (ev == MG_EV_ACCEPT) {
+        if (g_wss.raw_conns >= WS_ONLY_MAX_RAW_CONNS) {
+            c->is_closing = 1;
+            return;
+        }
+        memset(&meta, 0, sizeof(meta));
+        meta.accept_ms = pal_time_ms();
+        meta.last_active_ms = meta.accept_ms;
+        meta.counted = true;
+        memcpy(c->data, &meta, sizeof(meta));
+        g_wss.raw_conns++;
+        if (g_wss.cfg != NULL && mg_url_is_ssl(g_wss.cfg->listen_addr)) {
+            if (transport_tls_init_conn(c, g_wss.cfg->listen_addr, true) != 0 || c->is_closing) {
+                c->is_closing = 1;
+                return;
+            }
+        }
+    } else if (ev == MG_EV_READ || ev == MG_EV_WRITE) {
+        if (!c->is_websocket) {
+            memcpy(&meta, c->data, sizeof(meta));
+            if (meta.counted) {
+                meta.last_active_ms = pal_time_ms();
+                memcpy(c->data, &meta, sizeof(meta));
+            }
+            if (ev == MG_EV_READ) {
+                if (c->is_draining) {
+                    c->recv.len = 0u;
+                    return;
+                }
+                if (c->recv.len > WS_ONLY_MAX_HDR_BUF) {
+                    mg_http_reply(c, 413, "Connection: close\r\n", "Payload Too Large\n");
+                    c->is_draining = 1;
+                    c->pfn = NULL;
+                    c->recv.len = 0u;
+                    return;
+                }
+            }
+        }
+    } else if (ev == MG_EV_HTTP_HDRS) {
+        struct mg_http_message *hm = (struct mg_http_message *) ev_data;
+        bool has_cl = false;
+        uint64_t cl_val = 0u;
+        bool has_te = false;
+        int hdr_rc = dispatcher_validate_http_headers(hm, &has_cl, &cl_val, &has_te, NULL);
+        if (hdr_rc != 0 || has_te) {
+            int st_code = (hdr_rc != 0) ? hdr_rc : 400;
+            mg_http_reply(c, st_code, "Connection: close\r\n", "%s\n",
+                          st_code == 431 ? "Request Header Fields Too Large" : "Bad Request");
+            c->is_draining = 1;
+            c->pfn = NULL;
+            c->recv.len = 0u;
+            return;
+        }
+        if (has_cl && cl_val > WS_ONLY_MAX_HDR_BUF) {
+            mg_http_reply(c, 413, "Connection: close\r\n", "Payload Too Large\n");
+            c->is_draining = 1;
+            c->pfn = NULL;
+            c->recv.len = 0u;
+            return;
+        }
+    } else if (ev == MG_EV_HTTP_MSG) {
+        struct mg_http_message *hm = (struct mg_http_message *) ev_data;
+        if (mg_strcmp(hm->uri, mg_str("/v1/ws")) == 0) {
+            ws_server_handle_upgrade(c, hm);
+        } else {
+            mg_http_reply(c, 426, "Upgrade: websocket\r\nConnection: close\r\n",
+                          "Upgrade Required\n");
+            c->is_draining = 1;
+            c->pfn = NULL;
+        }
+    } else if (ev == MG_EV_POLL) {
+        if (!c->is_websocket && !c->is_closing) {
+            uint64_t now_ms = pal_time_ms();
+            memcpy(&meta, c->data, sizeof(meta));
+            if (meta.counted) {
+                if (c->is_draining) {
+                    if (now_ms >= meta.last_active_ms &&
+                        (now_ms - meta.last_active_ms) >= WS_ONLY_DRAIN_TIMEOUT_MS) {
+                        c->is_closing = 1;
+                    }
+                } else if (now_ms >= meta.accept_ms &&
+                           (now_ms - meta.accept_ms) >= WS_ONLY_HDR_TIMEOUT_MS) {
+                    c->is_closing = 1;
+                }
+            }
+        }
+    } else if (ev == MG_EV_WS_OPEN || ev == MG_EV_WS_MSG || ev == MG_EV_WS_CTL) {
+        ws_server_handle_event(c, ev, ev_data);
+    } else if (ev == MG_EV_CLOSE) {
+        memcpy(&meta, c->data, sizeof(meta));
+        if (meta.counted) {
+            if (g_wss.raw_conns > 0u) {
+                g_wss.raw_conns--;
+            }
+            memset(c->data, 0, sizeof(meta));
+        }
+        ws_server_handle_event(c, ev, ev_data);
+    }
+}
+
+static int ws_server_init(struct mg_mgr *mgr, const opslet_config_t *cfg) {
+    char listen_redacted[320];
+    memset(&g_wss, 0, sizeof(g_wss));
+    g_wss.cfg = cfg;
+    opslet_log_redact_url(cfg->listen_addr, listen_redacted, sizeof(listen_redacted));
+    g_wss.listener = mg_http_listen(mgr, cfg->listen_addr, ws_only_ev_handler, NULL);
+    if (g_wss.listener == NULL) {
+        OPSLET_LOGE("ws-srv", "failed to listen on '%s'", listen_redacted);
+        return -1;
+    }
+    OPSLET_LOGI("ws-srv", "listening on '%s' transport=%s", listen_redacted, "ws");
+    return 0;
+}
+
+void ws_server_tick_slots(uint64_t now_ms) {
+    size_t i;
+    for (i = 0; i < WS_SRV_MAX_CONNS; i++) {
+        ws_srv_slot_t *slot = &g_wss.slots[i];
+        if (!slot->in_use || slot->conn == NULL) {
+            continue;
+        }
+        if (slot->closing_sent) {
+            if (now_ms >= slot->closing_ms &&
+                (now_ms - slot->closing_ms) >= WS_SRV_CLOSE_DRAIN_TIMEOUT_MS) {
+                slot->conn->is_closing = 1;
+            }
+            continue;
+        }
+        if (slot->sec_authed) {
+            continue;
+        }
+        if (now_ms >= slot->upgrade_ms &&
+            (now_ms - slot->upgrade_ms) >= OPSLET_SEC_HANDSHAKE_TIMEOUT_MS) {
+            ws_srv_fail_auth(slot);
+        }
+    }
+}
+
+static void ws_server_tick(uint64_t now_ms) {
+    ws_server_tick_slots(now_ms);
+}
+
+void ws_server_cleanup_slots(void) {
+    size_t i;
+    for (i = 0; i < WS_SRV_MAX_CONNS; i++) {
+        if (g_wss.slots[i].in_use) {
+            uint64_t ch_id = g_wss.slots[i].ch.id;
+            opslet_sec_session_reset(&g_wss.slots[i].sec);
+            memset(&g_wss.slots[i], 0, sizeof(g_wss.slots[i]));
+            if (ch_id != 0u) {
+                transport_mgr_unregister_channel(ch_id, true);
+            }
+        }
+    }
+}
+
+static void ws_server_shutdown(void) {
+    ws_server_cleanup_slots();
+    g_wss.listener = NULL;
+}
+
+const transport_ops_t g_ws_server_ops = {
+    ws_server_init,
+    ws_server_tick,
+    ws_server_shutdown,
+};

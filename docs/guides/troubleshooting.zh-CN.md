@@ -1,0 +1,37 @@
+# 常见问题与排障
+
+[English](troubleshooting.md) | 简体中文
+
+## 1. 调试日志被静默，看不到报错详情
+
+- **现象**：加上 `-j` / `--json` 后终端看不到 `WARN` / `DEBUG` 过程日志。
+- **原因**：`--json` 模式会强制关闭运行期日志（等效 `--log-level off`），仅在 `stderr` 输出单行 JSON 错误对象。
+- **处理**：排障时临时去掉 `--json`，并加上 `--log-level debug`（例如 `opsctl --log-level debug ping`）。
+
+## 2. HTTP 返回 `401` 鉴权失败
+
+- **常见原因**：
+  1. 控制端与受控端 `--token` 不一致。
+  2. 两端系统时间偏差超过 `±300s`。HTTP 链路在 `401` 时会附带 `X-Opslet-Server-Ts` 供客户端自动校偏重试一次；若在 WebSocket / MQTT 握手或禁用自动校偏的环境中时间差过大，会直接失败。
+- **处理**：核对两端 Token，并在节点上同步 NTP 时间。
+
+## 3. `BUILTIN` TLS 后端启动或连接报错
+
+- **私钥被拒绝**：`BUILTIN` 仅支持 SEC1 格式的 `EC PRIVATE KEY`（`secp256r1`），不支持 RSA 或 PKCS#8 私钥；如使用通用证书请改用 `OPENSSL` 或 `MBEDTLS` 版本。
+- **传入 `--tls-client-ca` / `--tls-server-ca` / `opsctl --tls-ca` 报错**：`BUILTIN` 不支持 CA 证书链校验与 mTLS；如需校验服务端或客户端证书，请改用 `OPENSSL` 或 `MBEDTLS` 版本。
+
+## 4. MQTT 建连后无法控制节点或直接断开
+
+- **Broker ACL 拒绝订阅（`SUBACK 0x80`）**：`opsctl` 与 Web 控制台每次运行都会生成随机 `<ctrl_id>`，Broker ACL 必须放行 `<prefix>/<node_id>/c/+/...` 的 `+` 单层通配符，不能把 `ctrl_id` 写死。
+- **`--mqtt-prefix` 校验失败或收不到响应**：`--mqtt-prefix` 必须与受控端完全一致，且不能包含 `+`、`#`、`//` 或以 `/` 开头/结尾；控制端还必须传入正确的 `-n` / `--node-id`。
+
+## 5. 文件或命令报错 `4003 FORBIDDEN`
+
+- **常见原因**：受控端启用了 `--root-dir`，目标路径、`-C/--cwd` 或路径中的符号链接指向了根目录之外。
+- **处理**：检查传入路径与符号链接真实目标是否位于 `--root-dir` 之内；Windows 下确认路径未被解析到根目录以外的盘符或目录。
+
+## 6. `opsctl shell` 提示不支持
+
+- **现象**：连接节点时报错 `shell mode is not supported on Windows agents; use 'opsctl exec' instead`。
+- **原因**：`opsctl shell` 仅支持 Linux/POSIX 受控端。
+- **处理**：针对 Windows 受控端统一改用 `opsctl exec` 执行命令或脚本。

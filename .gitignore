@@ -1,0 +1,21 @@
+# Build directories & CMake/C artifacts
+build*/
+CMakeCache.txt
+CMakeFiles/
+cmake_install.cmake
+compile_commands.json
+*.o
+*.obj
+*.a
+*.lib
+*.so
+*.dylib
+*.dll
+*.exe
+
+# Runtime temp files & editor junk
+*.opslet.*.tmp
+.opslet_scr_*
+.DS_Store
+*.swp
+*~
