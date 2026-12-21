@@ -58,12 +58,12 @@ $ErrorActionPreference = 'Stop'
 $script:DefaultBaseUrl = 'https://github.com/opslet/opslet/releases'
 $script:DefaultListenAddr = 'http://0.0.0.0:8380'
 
-function Write-Log {
+function Write-InstallLog {
     param([string]$Message)
     [Console]::Out.WriteLine("[opslet-install] $Message")
 }
 
-function Write-WarnLog {
+function Write-InstallWarnLog {
     param([string]$Message)
     [Console]::Error.WriteLine("[opslet-install] warning: $Message")
 }
@@ -356,7 +356,7 @@ function Test-ArchiveChecksum {
     if ($actual -ne $expected) {
         Exit-WithError "SHA-256 checksum mismatch for $ArchiveName (expected $expected, got $actual)"
     }
-    Write-Log "verified SHA-256 checksum for $ArchiveName"
+    Write-InstallLog "verified SHA-256 checksum for $ArchiveName"
 }
 
 function Get-RandomToken {
@@ -475,7 +475,7 @@ function Invoke-BackupConfig {
         throw
     }
 
-    Write-Log "backed up existing config to $backupPath"
+    Write-InstallLog "backed up existing config to $backupPath"
     return $backupPath
 }
 
@@ -550,7 +550,7 @@ function Invoke-StopAgentProcess {
         try {
             Stop-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue
         } catch {
-            Write-WarnLog "could not stop scheduled task '${TaskName}': $($_.Exception.Message)"
+            Write-InstallWarnLog "could not stop scheduled task '${TaskName}': $($_.Exception.Message)"
         }
     }
 
@@ -573,12 +573,12 @@ function Invoke-StopAgentProcess {
         }
         if ($null -ne $procPath -and $null -ne $normTarget -and
             ([System.IO.Path]::GetFullPath($procPath).ToLowerInvariant() -eq $normTarget)) {
-            Write-Log "stopping running opslet process (PID $($proc.Id))"
+            Write-InstallLog "stopping running opslet process (PID $($proc.Id))"
             try {
                 Stop-Process -Id $proc.Id -Force -ErrorAction SilentlyContinue
                 $proc.WaitForExit(5000) | Out-Null
             } catch {
-                Write-WarnLog "failed waiting for PID $($proc.Id): $($_.Exception.Message)"
+                Write-InstallWarnLog "failed waiting for PID $($proc.Id): $($_.Exception.Message)"
             }
         }
     }
@@ -592,7 +592,7 @@ function Invoke-RestartAgentTask {
     )
     $existingTask = Get-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue
     if ($null -eq $existingTask) {
-        Write-WarnLog "Scheduled Task '$TaskName' not found; restart opslet manually"
+        Write-InstallWarnLog "Scheduled Task '$TaskName' not found; restart opslet manually"
         return
     }
 
@@ -609,9 +609,9 @@ function Invoke-RestartAgentTask {
     Start-Sleep -Seconds 1
     $taskInfo = Get-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue
     if ($null -ne $taskInfo -and $taskInfo.State -eq 'Running') {
-        Write-Log "restarted Windows Scheduled Task '$TaskName'"
+        Write-InstallLog "restarted Windows Scheduled Task '$TaskName'"
     } else {
-        Write-WarnLog "Scheduled Task '$TaskName' is not in Running state after restart; test foreground with: `"$resolvedExe`" -c `"$ConfigPath`""
+        Write-InstallWarnLog "Scheduled Task '$TaskName' is not in Running state after restart; test foreground with: `"$resolvedExe`" -c `"$ConfigPath`""
     }
 }
 
@@ -646,9 +646,9 @@ function Invoke-RegisterAgentTask {
     Start-Sleep -Seconds 1
     $taskInfo = Get-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue
     if ($null -ne $taskInfo -and $taskInfo.State -eq 'Running') {
-        Write-Log "Windows Scheduled Task '$TaskName' is running"
+        Write-InstallLog "Windows Scheduled Task '$TaskName' is running"
     } else {
-        Write-WarnLog "Scheduled Task '$TaskName' is not in Running state; test foreground with: `"$AgentExePath`" -c `"$ConfigPath`""
+        Write-InstallWarnLog "Scheduled Task '$TaskName' is not in Running state; test foreground with: `"$AgentExePath`" -c `"$ConfigPath`""
     }
 }
 
@@ -660,7 +660,7 @@ function Invoke-UpdateSystemPath {
     $subKey = 'SYSTEM\CurrentControlSet\Control\Session Manager\Environment'
     $regKey = [Microsoft.Win32.Registry]::LocalMachine.OpenSubKey($subKey, $true)
     if ($null -eq $regKey) {
-        Write-WarnLog 'unable to open system Environment registry key to update PATH'
+        Write-InstallWarnLog 'unable to open system Environment registry key to update PATH'
         return
     }
     try {
@@ -689,11 +689,11 @@ function Invoke-UpdateSystemPath {
             if (-not ($env:Path -split ';' | Where-Object { $_.TrimEnd('\').ToLowerInvariant() -eq $normDir })) {
                 $env:Path = if ([string]::IsNullOrEmpty($env:Path)) { $Dir } else { "$env:Path;$Dir" }
             }
-            Write-Log "added '$Dir' to system PATH (open a new shell for PATH changes to take effect)"
+            Write-InstallLog "added '$Dir' to system PATH (open a new shell for PATH changes to take effect)"
         } elseif ($Action -eq 'remove' -and $exists) {
             $newPath = $entries -join ';'
             $regKey.SetValue('Path', $newPath, [Microsoft.Win32.RegistryValueKind]::ExpandString)
-            Write-Log "removed '$Dir' from system PATH"
+            Write-InstallLog "removed '$Dir' from system PATH"
         }
     } finally {
         $regKey.Dispose()
@@ -730,7 +730,7 @@ function Invoke-VersionProbe {
             }
         }
     } catch {
-        Write-WarnLog "version check failed for ${ExePath}: $($_.Exception.Message)"
+        Write-InstallWarnLog "version check failed for ${ExePath}: $($_.Exception.Message)"
     } finally {
         if ($null -ne $proc) {
             $proc.Dispose()
@@ -965,15 +965,15 @@ $cliPath = Join-Path -Path $effBinDir -ChildPath 'opsctl.exe'
 
 if ($effUninstall) {
     if ($effDryRun) {
-        Write-Log '[dry-run] uninstall plan:'
-        Write-Log "  task name:    $effServiceName"
-        Write-Log "  bin dir:      $effBinDir"
-        Write-Log "  remove bins:  $agentPath, $cliPath (if present)"
-        Write-Log "  system PATH:  remove $effBinDir (if present)"
+        Write-InstallLog '[dry-run] uninstall plan:'
+        Write-InstallLog "  task name:    $effServiceName"
+        Write-InstallLog "  bin dir:      $effBinDir"
+        Write-InstallLog "  remove bins:  $agentPath, $cliPath (if present)"
+        Write-InstallLog "  system PATH:  remove $effBinDir (if present)"
         if ($effPurge) {
-            Write-Log "  purge config: $effConfig, ${effConfig}.bak.* (and parent directory if empty)"
+            Write-InstallLog "  purge config: $effConfig, ${effConfig}.bak.* (and parent directory if empty)"
         } else {
-            Write-Log "  keep config:  $effConfig"
+            Write-InstallLog "  keep config:  $effConfig"
         }
         return
     }
@@ -983,7 +983,7 @@ if ($effUninstall) {
         Confirm-Administrator -Reason "remove Scheduled Task '$effServiceName'"
         Invoke-StopAgentProcess -TaskName $effServiceName -AgentExePath $agentPath
         Unregister-ScheduledTask -TaskName $effServiceName -Confirm:$false
-        Write-Log "removed Windows Scheduled Task '$effServiceName'"
+        Write-InstallLog "removed Windows Scheduled Task '$effServiceName'"
     } else {
         Invoke-StopAgentProcess -TaskName $effServiceName -AgentExePath $agentPath
     }
@@ -994,7 +994,7 @@ if ($effUninstall) {
                 Confirm-Administrator -Reason "remove $bin"
             }
             Remove-Item -Path $bin -Force
-            Write-Log "removed $bin"
+            Write-InstallLog "removed $bin"
         }
     }
 
@@ -1018,13 +1018,13 @@ if ($effUninstall) {
         }
         if (Test-Path -Path $effConfig) {
             Remove-Item -Path $effConfig -Force
-            Write-Log "removed config file $effConfig"
+            Write-InstallLog "removed config file $effConfig"
         }
         if (-not [string]::IsNullOrEmpty($cfgDir) -and (Test-Path -Path $cfgDir -PathType Container)) {
             $backups = Get-ChildItem -Path $cfgDir -Filter "${cfgName}.bak.*" -File -ErrorAction SilentlyContinue
             foreach ($bak in $backups) {
                 Remove-Item -Path $bak.FullName -Force
-                Write-Log "removed config backup $($bak.FullName)"
+                Write-InstallLog "removed config backup $($bak.FullName)"
             }
             $remCfg = Get-ChildItem -Path $cfgDir -Force -ErrorAction SilentlyContinue
             if ($null -eq $remCfg -or @($remCfg).Count -eq 0) {
@@ -1032,10 +1032,10 @@ if ($effUninstall) {
             }
         }
     } elseif (Test-Path -Path $effConfig) {
-        Write-Log "kept existing config file $effConfig (pass -Purge to remove)"
+        Write-InstallLog "kept existing config file $effConfig (pass -Purge to remove)"
     }
 
-    Write-Log 'uninstall completed'
+    Write-InstallLog 'uninstall completed'
     return
 }
 
@@ -1052,7 +1052,7 @@ if ($effUpdateConfig) {
     }
 
     if (-not $hasAnyCfgSet -and $envUnsetKeys.Count -eq 0 -and $cliUnsetKeys.Count -eq 0) {
-        Write-Log 'no configuration changes specified; nothing to update'
+        Write-InstallLog 'no configuration changes specified; nothing to update'
         return
     }
 
@@ -1061,35 +1061,35 @@ if ($effUpdateConfig) {
         if ($canRead -and (Test-JsonConfigFile -Path $effConfig)) {
             Exit-WithError "-UpdateConfig only supports key=value config files; edit JSON $effConfig manually or use -ForceConfig"
         }
-        Write-Log '[dry-run] update-config plan:'
-        Write-Log "  config:       $effConfig"
+        Write-InstallLog '[dry-run] update-config plan:'
+        Write-InstallLog "  config:       $effConfig"
         if (-not $canRead) {
-            Write-Log "  note:         cannot read $effConfig without elevated privileges; format check skipped in dry-run"
+            Write-InstallLog "  note:         cannot read $effConfig without elevated privileges; format check skipped in dry-run"
         }
-        Write-Log "  backup:       ${effConfig}.bak.<YYYYMMDDHHMMSS>"
+        Write-InstallLog "  backup:       ${effConfig}.bak.<YYYYMMDDHHMMSS>"
         $printedUnset = New-Object System.Collections.Generic.HashSet[string]
         foreach ($mk in $managedKeys) {
             $res = Resolve-UpdateKeyAction -Key $mk -Sources $cfgSources -Values $cfgValues -EnvUnset $envUnsetKeys -CliUnset $cliUnsetKeys
             if ($res.Action -eq 'set') {
                 if ($mk -eq 'token' -or $mk -eq 'mqtt_pass') {
-                    Write-Log "  set $mk = <provided>"
+                    Write-InstallLog "  set $mk = <provided>"
                 } else {
-                    Write-Log "  set $mk = $($res.Value)"
+                    Write-InstallLog "  set $mk = $($res.Value)"
                 }
             } elseif ($res.Action -eq 'unset') {
-                Write-Log "  unset $mk"
+                Write-InstallLog "  unset $mk"
                 $null = $printedUnset.Add($mk)
             }
         }
         foreach ($uk in @($envUnsetKeys) + @($cliUnsetKeys)) {
             if ($printedUnset.Add($uk)) {
-                Write-Log "  unset $uk"
+                Write-InstallLog "  unset $uk"
             }
         }
         if ($effService) {
-            Write-Log "  service:      restart Scheduled Task '$effServiceName'"
+            Write-InstallLog "  service:      restart Scheduled Task '$effServiceName'"
         } else {
-            Write-Log '  service:      skip restart (-NoService)'
+            Write-InstallLog '  service:      skip restart (-NoService)'
         }
         return
     }
@@ -1156,7 +1156,7 @@ if ($effUpdateConfig) {
 
     $null = Invoke-BackupConfig -Path $effConfig
     Write-ConfigText -Path $effConfig -Lines $mergedArr
-    Write-Log "updated config file $effConfig"
+    Write-InstallLog "updated config file $effConfig"
 
     if ($effService) {
         Invoke-RestartAgentTask -TaskName $effServiceName -AgentExePath $agentPath -ConfigPath $effConfig
@@ -1165,7 +1165,7 @@ if ($effUpdateConfig) {
 }
 
 if ($envUnsetKeys.Count -gt 0 -or $cliUnsetKeys.Count -gt 0) {
-    Write-WarnLog '-Unset is only used with -UpdateConfig; ignoring'
+    Write-InstallWarnLog '-Unset is only used with -UpdateConfig; ignoring'
 }
 
 # --- Validate install parameters ---
@@ -1190,7 +1190,7 @@ if (-not $effInstallAgent -and -not $effInstallCli) {
 if ($null -eq $effService) {
     $effService = $effInstallAgent
 } elseif (-not $effInstallAgent -and $effService) {
-    Write-WarnLog 'ignoring -Service because opslet agent installation is disabled'
+    Write-InstallWarnLog 'ignoring -Service because opslet agent installation is disabled'
     $effService = $false
 }
 
@@ -1201,53 +1201,53 @@ if ([string]::IsNullOrEmpty($cfgValues['listen']) -and
 }
 
 if ($effDryRun) {
-    Write-Log '[dry-run] install plan:'
-    Write-Log '  platform:      windows-amd64'
+    Write-InstallLog '[dry-run] install plan:'
+    Write-InstallLog '  platform:      windows-amd64'
     if (-not [string]::IsNullOrEmpty($effArchive)) {
-        Write-Log "  source:        local archive $effArchive"
+        Write-InstallLog "  source:        local archive $effArchive"
     } else {
-        Write-Log "  source:        $effBaseUrl (version=$effVersion)"
+        Write-InstallLog "  source:        $effBaseUrl (version=$effVersion)"
         if ($effSkipVerify) {
-            Write-Log '  verify:        skipped (-SkipVerify)'
+            Write-InstallLog '  verify:        skipped (-SkipVerify)'
         } else {
-            Write-Log '  verify:        SHA256SUMS.txt'
+            Write-InstallLog '  verify:        SHA256SUMS.txt'
         }
     }
-    Write-Log "  tls variant:   $effTls"
-    Write-Log "  install agent: $effInstallAgent -> $agentPath"
-    Write-Log "  install cli:   $effInstallCli -> $cliPath"
-    Write-Log "  system PATH:   add=$effAddPath"
+    Write-InstallLog "  tls variant:   $effTls"
+    Write-InstallLog "  install agent: $effInstallAgent -> $agentPath"
+    Write-InstallLog "  install cli:   $effInstallCli -> $cliPath"
+    Write-InstallLog "  system PATH:   add=$effAddPath"
     if ($effInstallAgent) {
         if ((Test-Path -Path $effConfig) -and -not $effForceConfig) {
-            Write-Log "  config:        preserve existing $effConfig"
+            Write-InstallLog "  config:        preserve existing $effConfig"
         } else {
             if (Test-Path -Path $effConfig) {
-                Write-Log "  backup:        ${effConfig}.bak.<YYYYMMDDHHMMSS>"
+                Write-InstallLog "  backup:        ${effConfig}.bak.<YYYYMMDDHHMMSS>"
             }
-            Write-Log "  config:        write $effConfig"
+            Write-InstallLog "  config:        write $effConfig"
             if (-not [string]::IsNullOrEmpty($cfgValues['token'])) {
-                Write-Log '    token       = <provided>'
+                Write-InstallLog '    token       = <provided>'
             } elseif ((Test-Path -Path $effConfig) -and $effForceConfig -and $cfgSources['token'] -eq 0) {
-                Write-Log '    token       = <inherit from existing config or auto-generate 64-hex>'
+                Write-InstallLog '    token       = <inherit from existing config or auto-generate 64-hex>'
             } else {
-                Write-Log '    token       = <auto-generated 64-hex>'
+                Write-InstallLog '    token       = <auto-generated 64-hex>'
             }
             foreach ($key in $cfgValues.Keys) {
                 if ($key -eq 'token') { continue }
                 $val = $cfgValues[$key]
                 if (-not [string]::IsNullOrEmpty($val)) {
                     if ($key -eq 'mqtt_pass') {
-                        Write-Log '    mqtt_pass   = <provided>'
+                        Write-InstallLog '    mqtt_pass   = <provided>'
                     } else {
-                        Write-Log "    $key = $val"
+                        Write-InstallLog "    $key = $val"
                     }
                 }
             }
         }
         if ($effService) {
-            Write-Log "  service:       Windows Scheduled Task '$effServiceName' (NT AUTHORITY\SYSTEM, AtStartup)"
+            Write-InstallLog "  service:       Windows Scheduled Task '$effServiceName' (NT AUTHORITY\SYSTEM, AtStartup)"
         } else {
-            Write-Log '  service:       disabled (-NoService)'
+            Write-InstallLog '  service:       disabled (-NoService)'
         }
     }
     return
@@ -1290,7 +1290,7 @@ try {
             Exit-WithError "local archive not found: $resolvedArchive"
         }
         $archiveFile = $resolvedArchive
-        Write-WarnLog "installing from local archive ${archiveFile}; skipping remote SHA256SUMS.txt verification"
+        Write-InstallWarnLog "installing from local archive ${archiveFile}; skipping remote SHA256SUMS.txt verification"
     } else {
         Invoke-EnableTls12
         $resolvedVersion = $effVersion
@@ -1303,19 +1303,19 @@ try {
         $archiveFile = Join-Path -Path $tmpDir -ChildPath $archiveName
         $sumsFile = Join-Path -Path $tmpDir -ChildPath 'SHA256SUMS.txt'
 
-        Write-Log "downloading $archiveUrl"
+        Write-InstallLog "downloading $archiveUrl"
         Invoke-FileDownload -Uri $archiveUrl -OutFile $archiveFile
 
         if ($effSkipVerify) {
-            Write-WarnLog 'skipping SHA-256 verification (-SkipVerify)'
+            Write-InstallWarnLog 'skipping SHA-256 verification (-SkipVerify)'
         } else {
-            Write-Log "downloading $sumsUrl"
+            Write-InstallLog "downloading $sumsUrl"
             Invoke-FileDownload -Uri $sumsUrl -OutFile $sumsFile
             Test-ArchiveChecksum -ArchiveFile $archiveFile -ArchiveName $archiveName -SumsFile $sumsFile
         }
     }
 
-    Write-Log 'extracting archive'
+    Write-InstallLog 'extracting archive'
     Expand-Archive -Path $archiveFile -DestinationPath $extractDir -Force
 
     if (-not (Test-Path -Path $effBinDir)) {
@@ -1331,7 +1331,7 @@ try {
 
         Invoke-StopAgentProcess -TaskName $effServiceName -AgentExePath $agentPath
         Copy-Item -Path $agentSrc -Destination $agentPath -Force
-        Write-Log "installed opslet ($effTls) to $agentPath"
+        Write-InstallLog "installed opslet ($effTls) to $agentPath"
     }
 
     if ($effInstallCli) {
@@ -1340,7 +1340,7 @@ try {
             Exit-WithError "expected CLI binary 'opsctl.exe' not found in archive"
         }
         Copy-Item -Path $cliSrc -Destination $cliPath -Force
-        Write-Log "installed opsctl to $cliPath"
+        Write-InstallLog "installed opsctl to $cliPath"
     }
 
     if ($effAddPath) {
@@ -1350,18 +1350,18 @@ try {
     if ($effInstallAgent) {
         if ((Test-Path -Path $effConfig) -and -not $effForceConfig) {
             $configAction = 'preserved'
-            Write-Log "preserving existing config file $effConfig (pass -UpdateConfig or -ForceConfig to modify)"
+            Write-InstallLog "preserving existing config file $effConfig (pass -UpdateConfig or -ForceConfig to modify)"
         } else {
             if (Test-Path -Path $effConfig -PathType Leaf) {
                 if ($cfgSources['token'] -eq 0) {
                     if (Test-JsonConfigFile -Path $effConfig) {
-                        Write-WarnLog "existing config $effConfig is JSON; cannot inherit token automatically, generating a new random token"
+                        Write-InstallWarnLog "existing config $effConfig is JSON; cannot inherit token automatically, generating a new random token"
                     } else {
                         $existingLines = [System.IO.File]::ReadAllLines($effConfig, [System.Text.Encoding]::UTF8)
                         $oldTok = Get-ConfigKvValue -Lines $existingLines -Key 'token'
                         if (-not [string]::IsNullOrEmpty($oldTok)) {
                             $cfgValues['token'] = $oldTok
-                            Write-Log "reusing existing token from $effConfig"
+                            Write-InstallLog "reusing existing token from $effConfig"
                         }
                     }
                 }
@@ -1377,7 +1377,7 @@ try {
             }
             Write-OpsletConfig -Path $effConfig -Entries $entries
             $configAction = 'written'
-            Write-Log "wrote config file $effConfig"
+            Write-InstallLog "wrote config file $effConfig"
         }
 
         if ($effService) {
@@ -1395,26 +1395,26 @@ try {
 if ($effInstallAgent) {
     $agentVer = Invoke-VersionProbe -ExePath $agentPath
     if (-not [string]::IsNullOrEmpty($agentVer)) {
-        Write-Log "agent version: $agentVer"
+        Write-InstallLog "agent version: $agentVer"
     }
 }
 
 if ($effInstallCli) {
     $cliVer = Invoke-VersionProbe -ExePath $cliPath
     if (-not [string]::IsNullOrEmpty($cliVer)) {
-        Write-Log "cli version:   $cliVer"
+        Write-InstallLog "cli version:   $cliVer"
     }
 }
 
-Write-Log 'installation complete'
+Write-InstallLog 'installation complete'
 if ($effInstallAgent) {
-    Write-Log "config path:   $effConfig ($configAction)"
+    Write-InstallLog "config path:   $effConfig ($configAction)"
     if ($effService) {
-        Write-Log "task cmds:     Get-ScheduledTask -TaskName '$effServiceName'; Start-ScheduledTask -TaskName '$effServiceName'; Stop-ScheduledTask -TaskName '$effServiceName'"
+        Write-InstallLog "task cmds:     Get-ScheduledTask -TaskName '$effServiceName'; Start-ScheduledTask -TaskName '$effServiceName'; Stop-ScheduledTask -TaskName '$effServiceName'"
     }
     if (-not [string]::IsNullOrEmpty($generatedToken)) {
         [Console]::Out.WriteLine('')
-        Write-Log "generated random token (saved to ${effConfig}, shown once):"
+        Write-InstallLog "generated random token (saved to ${effConfig}, shown once):"
         [Console]::Out.WriteLine("  $generatedToken")
     }
 }
