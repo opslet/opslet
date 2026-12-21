@@ -256,16 +256,25 @@ jobs:
     permissions:
       contents: write
     steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
       - name: Download all release archives
         uses: actions/download-artifact@v4
         with:
           path: release-assets
           merge-multiple: true
 
+      - name: Stage installer scripts
+        run: |
+          cp scripts/install.sh release-assets/install.sh
+          cp scripts/install.ps1 release-assets/install.ps1
+          chmod 0755 release-assets/install.sh
+
       - name: Generate SHA256SUMS.txt
         working-directory: release-assets
         run: |
-          sha256sum opslet-*.tar.gz opslet-*.zip > SHA256SUMS.txt
+          sha256sum opslet-*.tar.gz opslet-*.zip install.sh install.ps1 > SHA256SUMS.txt
           cat SHA256SUMS.txt
 
       - name: Create GitHub Release
@@ -275,4 +284,6 @@ jobs:
           files: |
             release-assets/opslet-*.tar.gz
             release-assets/opslet-*.zip
+            release-assets/install.sh
+            release-assets/install.ps1
             release-assets/SHA256SUMS.txt

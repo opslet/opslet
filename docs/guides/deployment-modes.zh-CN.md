@@ -207,6 +207,8 @@ cors_origin = https://ops.example.com
 
 ## 4. 生产服务托管与反向代理示例
 
+> 提示：一键安装脚本（[installation.zh-CN.md](./installation.zh-CN.md)）已内置 `systemd`、OpenWrt `procd` 与 Windows 计划任务托管。安装脚本在 `systemd` 下默认以 `root` 运行，如需按下方手动示例使用专用低权限账号，传入 `--user opslet`（或 `OPSLET_INSTALL_USER=opslet`）即可。
+
 ### 4.1 Linux `systemd` 托管示例
 
 生产环境建议创建专用低权限系统账号（如 `opslet`），配合权限为 `0600` 的配置文件托管运行：

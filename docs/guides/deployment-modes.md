@@ -207,6 +207,8 @@ Every configuration key also maps to an `OPSLET_*` environment variable (precede
 
 ## 4. Production Service Supervision & Reverse Proxy Examples
 
+> Tip: The one-click installers ([installation.md](./installation.md)) automatically set up `systemd`, OpenWrt `procd`, or a Windows Scheduled Task. Note that `install.sh` defaults `systemd` services to `root` (pass `--user opslet` / `OPSLET_INSTALL_USER=opslet` to run under a dedicated low-privilege account as shown in the manual example below).
+
 ### 4.1 Linux `systemd` Service
 
 In production, run `opslet` under a dedicated low-privilege system account (e.g. `opslet`) with a `0600` config file:

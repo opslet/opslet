@@ -2,7 +2,7 @@
 
 English | [简体中文](windows.zh-CN.md)
 
-This guide covers the capabilities of `opsctl.exe` and `opslet.exe` on Windows, and the key behavioral differences between Windows and Linux/POSIX agents in command execution, file permissions, and process management.
+This guide covers the capabilities of `opsctl.exe` and `opslet.exe` on Windows, and the key behavioral differences between Windows and Linux/POSIX agents in command execution, file permissions, and process management. For automated Windows installation and Scheduled Task supervision via `install.ps1`, see [installation.md](./installation.md).
 
 ---
 

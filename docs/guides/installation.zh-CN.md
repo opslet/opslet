@@ -1,0 +1,261 @@
+# 一键安装指南
+
+[English](installation.md) | 简体中文
+
+`opslet` 提供零额外依赖的一键安装脚本，支持标准 Linux（`systemd`）、OpenWrt（`procd`）、无 init 容器环境以及 Windows（`amd64`，计划任务托管）。两个脚本随每次 GitHub Release 作为顶层附件同步发布，并纳入 `SHA256SUMS.txt` 校验清单。
+
+---
+
+## 1. 快速安装
+
+### Linux / OpenWrt（POSIX `sh`）
+
+```sh
+curl -fsSL https://github.com/opslet/opslet/releases/latest/download/install.sh | sudo sh
+```
+
+或使用 `wget`（常见于精简 Linux 与 OpenWrt）：
+
+```sh
+wget -qO- https://github.com/opslet/opslet/releases/latest/download/install.sh | sh
+```
+
+### Windows（管理员权限 PowerShell）
+
+```powershell
+irm https://github.com/opslet/opslet/releases/latest/download/install.ps1 | iex
+```
+
+---
+
+## 2. 默认行为说明
+
+不传额外参数直接运行安装脚本时，默认执行以下操作：
+
+- **安装组件**：仅安装 `opslet` 受控端；默认不安装 `opsctl`（可通过 `--install-cli` 或 `OPSLET_INSTALL_CLI=1` 启用）。
+- **TLS 变体**：默认安装 `tls-builtin` 变体并统一命名为 `opslet`（Windows 为 `opslet.exe`），可通过 `--tls none|builtin|mbedtls` 或 `OPSLET_INSTALL_TLS` 切换。
+  > `tls-builtin` 提供零外部依赖的轻量 TLS 1.3 加密，但不做 CA 证书链校验与 mTLS，且服务端私钥仅支持 SEC1 `secp256r1`。若生产公网需要 CA 校验、RSA 私钥或双向认证，请显式指定 `OPSLET_INSTALL_TLS=mbedtls`。
+- **完整性校验**：自动下载同版本发布压缩包与 `SHA256SUMS.txt` 并完成 SHA-256 校验后再解压安装。
+- **配置文件**：
+  - 路径：Linux / OpenWrt 为 `/etc/opslet/opslet.conf`，Windows 为 `%ProgramData%\opslet\opslet.conf`（使用系统默认文件创建权限）。
+  - 未传入 `token` 时，自动生成 64 位十六进制随机强密钥写入配置，并在安装末尾打印一次。
+  - 未传入 `listen`、`console`、`mqtt` 中的任意一项时，显式写入 `listen = http://0.0.0.0:8380`。
+  - 重复执行或升级时默认保留已有 `opslet.conf`，仅在传入 `--update-config` / `-UpdateConfig` 或 `--force-config` / `-ForceConfig` 时修改。
+  - 修改已有 `opslet.conf` 前，脚本自动在同目录生成时间戳备份（`<配置文件>.bak.<年月日时分秒>`）。
+- **二进制目录**：标准 Linux 为 `/usr/local/bin`，OpenWrt 为 `/usr/bin`，Windows 为 `%ProgramFiles%\opslet`（默认加入系统 `PATH`）。
+- **服务托管**：
+  - **Linux（`systemd`）**：注册并启动 `opslet.service`，默认以 `root` 运行（可通过 `--user` / `OPSLET_INSTALL_USER` 指定其他账号，不存在时自动创建系统账号）。
+  - **OpenWrt（`procd`）**：写入、启用并重启 `/etc/init.d/opslet`。
+  - **Windows**：注册并启动名为 `opslet` 的计划任务（开机以 `NT AUTHORITY\SYSTEM` 启动、无执行时长限制、异常自动重启）。
+  - **容器 / 无 init 环境**：完成二进制与配置文件落盘，并打印手动启动命令。
+
+---
+
+## 3. 常用安装示例
+
+### 安装 `opslet` + `opsctl`（Mbed TLS + 反向 WebSocket 接入）
+
+Linux / OpenWrt（通过环境变量控制）：
+
+```sh
+curl -fsSL https://github.com/opslet/opslet/releases/latest/download/install.sh \
+  | sudo env \
+    OPSLET_INSTALL_TLS=mbedtls \
+    OPSLET_INSTALL_CLI=1 \
+    OPSLET_NODE_ID=edge-01 \
+    OPSLET_CONSOLE=wss://console.example.com:8443/v1/agent/ws \
+    OPSLET_TLS_CLIENT_CA=/etc/opslet/ca.pem \
+    OPSLET_TOKEN=replace-with-strong-token \
+    sh
+```
+
+Linux / OpenWrt（通过 `sh -s --` 传递参数，指定低权限用户并接入 MQTT）：
+
+```sh
+curl -fsSL https://github.com/opslet/opslet/releases/latest/download/install.sh \
+  | sudo sh -s -- \
+    --tls mbedtls \
+    --install-cli \
+    --user opslet \
+    --node-id edge-01 \
+    --mqtt mqtts://broker.example.com:8883 \
+    --tls-client-ca /etc/opslet/ca.pem \
+    --token replace-with-strong-token
+```
+
+Windows（通过环境变量配合 `irm | iex`）：
+
+```powershell
+$env:OPSLET_INSTALL_TLS = 'mbedtls'
+$env:OPSLET_INSTALL_CLI = '1'
+$env:OPSLET_NODE_ID = 'win-node-01'
+$env:OPSLET_CONSOLE = 'wss://console.example.com:8443/v1/agent/ws'
+$env:OPSLET_TLS_CLIENT_CA = 'C:\ProgramData\opslet\ca.pem'
+$env:OPSLET_TOKEN = 'replace-with-strong-token'
+irm https://github.com/opslet/opslet/releases/latest/download/install.ps1 | iex
+```
+
+### 仅安装 `opsctl` 控制端（免受控端、免 root/管理员）
+
+Linux（安装到 `~/.local/bin`）：
+
+```sh
+curl -fsSL https://github.com/opslet/opslet/releases/latest/download/install.sh \
+  | sh -s -- --no-agent --install-cli --bin-dir "$HOME/.local/bin"
+```
+
+Windows（安装到 `%LOCALAPPDATA%\opslet\bin`，普通用户即可执行）：
+
+```powershell
+$env:OPSLET_INSTALL_AGENT = '0'
+$env:OPSLET_INSTALL_CLI = '1'
+$env:OPSLET_INSTALL_ADD_PATH = '0'
+$env:OPSLET_INSTALL_BIN_DIR = "$env:LOCALAPPDATA\opslet\bin"
+irm https://github.com/opslet/opslet/releases/latest/download/install.ps1 | iex
+```
+
+### 预览安装计划（`--dry-run`）
+
+```sh
+curl -fsSL https://github.com/opslet/opslet/releases/latest/download/install.sh \
+  | sh -s -- --dry-run --tls mbedtls --install-cli
+```
+
+---
+
+## 4. 参数与环境变量参考
+
+所有选项均同时支持环境变量与命令行参数，优先级为：**脚本默认值 < 环境变量 < 命令行参数**。布尔型环境变量不区分大小写地接受 `1`/`0`/`true`/`false`/`yes`/`no`/`on`/`off`。
+
+### 4.1 安装行为控制项（`OPSLET_INSTALL_*`）
+
+| 环境变量 | `install.sh` 参数 | `install.ps1` 参数 | 默认值与说明 |
+| :--- | :--- | :--- | :--- |
+| `OPSLET_INSTALL_VERSION` | `--version <ver>` | `-Version <ver>` | `latest`；可指定发布标签（如 `v0.1.0`） |
+| `OPSLET_INSTALL_TLS` | `--tls <variant>` | `-Tls <variant>` | `builtin`；可选 `none`、`builtin`、`mbedtls` |
+| `OPSLET_INSTALL_AGENT` | `--install-agent` / `--no-agent` | `-InstallAgent` / `-NoAgent` | `1`；是否安装 `opslet` 受控端 |
+| `OPSLET_INSTALL_CLI` | `--install-cli` / `--no-cli` | `-InstallCli` / `-NoCli` | `0`；是否安装 `opsctl` 控制端 |
+| `OPSLET_INSTALL_BIN_DIR` | `--bin-dir <dir>` | `-BinDir <dir>` | `/usr/local/bin`（Linux）、`/usr/bin`（OpenWrt）、`%ProgramFiles%\opslet`（Windows） |
+| `OPSLET_INSTALL_CONFIG` | `--config <path>` | `-Config <path>` | `/etc/opslet/opslet.conf`（Linux/OpenWrt）、`%ProgramData%\opslet\opslet.conf`（Windows） |
+| `OPSLET_INSTALL_UPDATE_CONFIG` | `--update-config` | `-UpdateConfig` | `0`；跳过下载，对已有 `key=value` 配置增量合并（先生成时间戳备份）并重启服务 |
+| `OPSLET_INSTALL_UNSET` | `--unset <keys>` | `-Unset <keys>` | 空；配合 `--update-config` 删除逗号分隔的 `snake_case` 配置键（`install.sh` 支持重复传 `--unset`，`install.ps1` 使用 `-Unset a,b`） |
+| `OPSLET_INSTALL_FORCE_CONFIG` | `--force-config` | `-ForceConfig` | `0`；备份旧配置并强制重写（未传 `--token`/`OPSLET_TOKEN` 时自动沿用旧配置中的 `token`） |
+| `OPSLET_INSTALL_SERVICE` | `--service` / `--no-service` | `-Service` / `-NoService` | 安装受控端或 `--update-config` 时默认 `1`（后者控制是否重启服务），否则为 `0` |
+| `OPSLET_INSTALL_SERVICE_NAME` | `--service-name <name>` | `-ServiceName <name>` | `opslet`；`systemd` 单元、`procd` 脚本或计划任务名称 |
+| `OPSLET_INSTALL_USER` | `--user <name>` | — | `root`；`systemd` 服务运行用户（不存在时自动创建） |
+| `OPSLET_INSTALL_BASE_URL` | `--base-url <url>` | `-BaseUrl <url>` | `https://github.com/opslet/opslet/releases`；自定义镜像或内网源基址 |
+| `OPSLET_INSTALL_ARCHIVE` | `--archive <path>` | `-Archive <path>` | 空；指定本地 `.tar.gz` / `.zip` 发布包执行离线安装 |
+| `OPSLET_INSTALL_SKIP_VERIFY` | `--skip-verify` | `-SkipVerify` | `0`；跳过远端 `SHA256SUMS.txt` 校验 |
+| `OPSLET_INSTALL_ADD_PATH` | — | `-AddPath` / `-NoPath` | `1`（仅 Windows）；是否将安装目录加入系统 `PATH` |
+| `OPSLET_INSTALL_UNINSTALL` | `--uninstall` | `-Uninstall` | `0`；停止并删除服务及已安装二进制 |
+| `OPSLET_INSTALL_PURGE` | `--purge` | `-Purge` | `0`；配合卸载一并删除配置文件、`<config>.bak.*` 备份及空配置目录 |
+| `OPSLET_INSTALL_DRY_RUN` | `--dry-run` | `-DryRun` | `0`；仅打印执行计划，不修改系统 |
+
+### 4.2 受控端运行配置项（复用 `OPSLET_*`）
+
+安装脚本直接复用 `opslet` 标准的 `OPSLET_*` 环境变量及对应命令行选项写入 `opslet.conf`：
+
+| 环境变量 | `install.sh` 参数 | `install.ps1` 参数 | 配置文件键 |
+| :--- | :--- | :--- | :--- |
+| `OPSLET_TOKEN` | `--token <str>` | `-Token <str>` | `token`（未指定时自动生成 64 位随机密钥） |
+| `OPSLET_NODE_ID` | `--id`、`--node-id <str>` | `-NodeId <str>` | `node_id` |
+| `OPSLET_LISTEN` | `--listen <url>` | `-Listen <url>` | `listen`（三类传输均未指定时默认写入 `http://0.0.0.0:8380`） |
+| `OPSLET_CONSOLE` | `--console <url>` | `-Console <url>` | `console` |
+| `OPSLET_MQTT` | `--mqtt <url>` | `-Mqtt <url>` | `mqtt` |
+| `OPSLET_MQTT_USER` | `--mqtt-user <str>` | `-MqttUser <str>` | `mqtt_user` |
+| `OPSLET_MQTT_PASS` | `--mqtt-pass <str>` | `-MqttPass <str>` | `mqtt_pass` |
+| `OPSLET_MQTT_PREFIX` | `--mqtt-prefix <str>` | `-MqttPrefix <str>` | `mqtt_prefix` |
+| `OPSLET_ROOT_DIR` | `--root-dir <dir>` | `-RootDir <dir>` | `root_dir` |
+| `OPSLET_DNS` | `--dns <addr>` | `-Dns <addr>` | `dns` |
+| `OPSLET_LOG_LEVEL` | `--log-level <level>` | `-LogLevel <level>` | `log_level` |
+| `OPSLET_CORS_ORIGIN` | `--cors-origin <str>` | `-CorsOrigin <str>` | `cors_origin` |
+| `OPSLET_TLS_SERVER_CERT` | `--tls-server-cert <path>` | `-TlsServerCert <path>` | `tls_server_cert` |
+| `OPSLET_TLS_SERVER_KEY` | `--tls-server-key <path>` | `-TlsServerKey <path>` | `tls_server_key` |
+| `OPSLET_TLS_SERVER_CA` | `--tls-server-ca <path>` | `-TlsServerCa <path>` | `tls_server_ca` |
+| `OPSLET_TLS_CLIENT_CA` | `--tls-client-ca <path>` | `-TlsClientCa <path>` | `tls_client_ca` |
+| `OPSLET_TLS_CLIENT_CERT` | `--tls-client-cert <path>` | `-TlsClientCert <path>` | `tls_client_cert` |
+| `OPSLET_TLS_CLIENT_KEY` | `--tls-client-key <path>` | `-TlsClientKey <path>` | `tls_client_key` |
+| `OPSLET_TLS_INSECURE` | `--tls-insecure` / `--no-tls-insecure` | `-TlsInsecure` / `-NoTlsInsecure` | `tls_insecure` |
+
+全部配置键含义与校验约束见 [../reference/cli-and-config.zh-CN.md](../reference/cli-and-config.zh-CN.md)。
+
+---
+
+## 5. 服务管理命令
+
+- **Linux（`systemd`）**：
+  ```sh
+  sudo systemctl status opslet
+  sudo systemctl restart opslet
+  sudo journalctl -u opslet -f
+  ```
+- **OpenWrt（`procd`）**：
+  ```sh
+  /etc/init.d/opslet status
+  /etc/init.d/opslet restart
+  logread -e opslet
+  ```
+- **Windows（计划任务）**：
+  ```powershell
+  Get-ScheduledTask -TaskName opslet
+  Start-ScheduledTask -TaskName opslet
+  Stop-ScheduledTask -TaskName opslet
+  ```
+  如需在 Windows 前台查看实时日志排障，可先停止计划任务后手动启动：
+  ```powershell
+  & "$env:ProgramFiles\opslet\opslet.exe" -c "$env:ProgramData\opslet\opslet.conf"
+  ```
+
+---
+
+## 6. 修改配置、升级、自定义镜像与离线安装
+
+- **增量修改配置（免重新下载）**：传入 `--update-config`（`-UpdateConfig` / `OPSLET_INSTALL_UPDATE_CONFIG=1`），仅更新或删除指定配置键，保留注释及其他已有配置（包括原 `token`），自动在同目录备份旧文件（`<配置文件>.bak.<年月日时分秒>`）并重启服务：
+  ```sh
+  # Linux / OpenWrt：保留原 token，移除默认 listen 并切换为反向 WebSocket
+  curl -fsSL https://github.com/opslet/opslet/releases/latest/download/install.sh \
+    | sudo sh -s -- --update-config --unset listen --console wss://console.example.com:8443/v1/agent/ws
+
+  # Windows（管理员 PowerShell）：仅调整日志级别并重启任务
+  $env:OPSLET_INSTALL_UPDATE_CONFIG = '1'
+  $env:OPSLET_LOG_LEVEL = 'debug'
+  irm https://github.com/opslet/opslet/releases/latest/download/install.ps1 | iex
+  Remove-Item Env:OPSLET_INSTALL_UPDATE_CONFIG, Env:OPSLET_LOG_LEVEL -ErrorAction SilentlyContinue
+  ```
+  命令行下也可通过传空值清除单键（如 `--listen ""`），或用 `--unset listen,cors_origin`（`OPSLET_INSTALL_UNSET=listen,cors_origin`）一次清除多个键。
+- **整文件重写配置**：安装时传入 `--force-config`（`-ForceConfig`）会先备份旧配置再重写整个 `opslet.conf`；若未显式传入 `--token` / `OPSLET_TOKEN`，脚本自动继承旧 `key=value` 配置中的 `token`，避免误重置密钥。
+- **原地升级**：重新执行安装脚本（可配合 `--version <tag>` 指定版本或 `--tls mbedtls` 切换 TLS 变体）。脚本会自动替换二进制文件（Windows 会先停止已有计划任务和占用进程）、保留现有 `opslet.conf` 并重启服务。
+- **自定义镜像 / 内网源**：传入 `--base-url <url>`（或 `OPSLET_INSTALL_BASE_URL`），目标地址按 `<base-url>/download/<version>/opslet-<version>-<os>-<arch>.<ext>` 与 `SHA256SUMS.txt` 提供文件即可。若静态镜像不支持 `/latest` 重定向，需同时指定 `--version <tag>`。
+- **离线归档安装**：将发布压缩包拷贝至目标主机后，通过 `--archive <path>`（或 `OPSLET_INSTALL_ARCHIVE`）直接安装：
+  ```sh
+  sudo sh install.sh --archive ./opslet-v0.1.0-linux-mipsle.tar.gz --tls builtin
+  ```
+
+---
+
+## 7. 卸载
+
+卸载服务与已安装二进制文件（默认保留 `opslet.conf`）：
+
+```sh
+# Linux / OpenWrt
+curl -fsSL https://github.com/opslet/opslet/releases/latest/download/install.sh | sudo sh -s -- --uninstall
+
+# Windows（管理员 PowerShell）
+$env:OPSLET_INSTALL_UNINSTALL = '1'
+irm https://github.com/opslet/opslet/releases/latest/download/install.ps1 | iex
+Remove-Item Env:OPSLET_INSTALL_UNINSTALL -ErrorAction SilentlyContinue
+```
+
+如需连同配置文件、`<config>.bak.*` 备份及空配置目录一并清理，额外传入 `--purge`（`OPSLET_INSTALL_PURGE=1`）：
+
+```sh
+# Linux / OpenWrt
+curl -fsSL https://github.com/opslet/opslet/releases/latest/download/install.sh | sudo sh -s -- --uninstall --purge
+
+# Windows（管理员 PowerShell）
+$env:OPSLET_INSTALL_UNINSTALL = '1'
+$env:OPSLET_INSTALL_PURGE = '1'
+irm https://github.com/opslet/opslet/releases/latest/download/install.ps1 | iex
+Remove-Item Env:OPSLET_INSTALL_UNINSTALL, Env:OPSLET_INSTALL_PURGE -ErrorAction SilentlyContinue
+```

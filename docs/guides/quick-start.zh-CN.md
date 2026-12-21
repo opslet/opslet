@@ -6,7 +6,26 @@
 
 ---
 
-## 1. 下载二进制程序
+## 1. 安装或下载二进制程序
+
+### 方式一：一键脚本安装（推荐）
+
+自动完成 SHA-256 校验、默认配置与随机 Token 生成以及后台服务托管（示例额外启用 `--install-cli` 同时安装 `opsctl`）：
+
+```sh
+# Linux / OpenWrt（POSIX sh）
+curl -fsSL https://github.com/opslet/opslet/releases/latest/download/install.sh | sudo sh -s -- --install-cli
+```
+
+```powershell
+# Windows（管理员权限 PowerShell）
+$env:OPSLET_INSTALL_CLI = '1'
+irm https://github.com/opslet/opslet/releases/latest/download/install.ps1 | iex
+```
+
+完整参数、环境变量（`OPSLET_INSTALL_*` 与 `OPSLET_*`）、TLS 变体选择、升级与卸载说明见 [installation.zh-CN.md](./installation.zh-CN.md)。
+
+### 方式二：手动下载发布压缩包
 
 前往项目的 GitHub Releases 页面下载对应平台的发布压缩包（Linux `amd64` / `mipsle` 为 `.tar.gz`，Windows `amd64` 为 `.zip`），解压后即可直接运行，无需额外配置运行库：
 

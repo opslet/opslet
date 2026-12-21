@@ -123,3 +123,40 @@ jobs:
           test -f build/mipsle-full-none/agent/opslet
           test ! -e build/mipsle-full-none/cli/opsctl
           test -f build/mipsle-edge-ws-builtin/agent/opslet
+
+  lint-install-scripts:
+    name: Lint Install Scripts (sh & PowerShell)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Check POSIX sh syntax and shellcheck
+        run: |
+          sh -n scripts/install.sh
+          shellcheck -s sh scripts/install.sh
+
+      - name: Check PowerShell syntax and PSScriptAnalyzer
+        shell: pwsh
+        run: |
+          $tokens = $null
+          $errors = $null
+          [System.Management.Automation.Language.Parser]::ParseFile(
+            (Resolve-Path scripts/install.ps1).Path,
+            [ref]$tokens,
+            [ref]$errors
+          ) | Out-Null
+          if ($errors.Count -gt 0) {
+            foreach ($err in $errors) {
+              [Console]::Error.WriteLine($err.ToString())
+            }
+            exit 1
+          }
+          if (-not (Get-Module -ListAvailable -Name PSScriptAnalyzer)) {
+            Install-Module -Name PSScriptAnalyzer -Repository PSGallery -Scope CurrentUser -Force -SkipPublisherCheck
+          }
+          $results = Invoke-ScriptAnalyzer -Path scripts/install.ps1 -Severity Error,Warning
+          if ($results) {
+            $results | Format-List RuleName, Severity, Line, Message
+            exit 1
+          }

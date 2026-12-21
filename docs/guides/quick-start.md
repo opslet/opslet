@@ -6,7 +6,26 @@ This guide walks operators and developers through downloading `opslet` binaries 
 
 ---
 
-## 1. Download Binaries
+## 1. Install or Download Binaries
+
+### Option A: One-Click Installer (Recommended)
+
+Install the `opslet` agent and `opsctl` CLI with SHA-256 verification and automatic service setup:
+
+```sh
+# Linux / OpenWrt (POSIX sh)
+curl -fsSL https://github.com/opslet/opslet/releases/latest/download/install.sh | sudo sh -s -- --install-cli
+```
+
+```powershell
+# Windows (elevated PowerShell)
+$env:OPSLET_INSTALL_CLI = '1'
+irm https://github.com/opslet/opslet/releases/latest/download/install.ps1 | iex
+```
+
+For full options, environment variables (`OPSLET_INSTALL_*` and `OPSLET_*`), TLS variant selection, upgrades, and uninstallation, see [installation.md](./installation.md).
+
+### Option B: Manual Release Archive Download
 
 Download the release archive for your platform from GitHub Releases (`.tar.gz` for Linux `amd64` / `mipsle`, `.zip` for Windows `amd64`). Extract and run directly with no runtime dependencies to install:
 

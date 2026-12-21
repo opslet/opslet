@@ -73,6 +73,22 @@ flowchart TB
     a3 -->|"MQTT"| mqtt
 ```
 
+## Installation
+
+Install the `opslet` agent (default `tls-builtin`, auto-generated token, and system service supervision) with a single command:
+
+```sh
+# Linux / OpenWrt (POSIX sh)
+curl -fsSL https://github.com/opslet/opslet/releases/latest/download/install.sh | sudo sh
+```
+
+```powershell
+# Windows (elevated PowerShell)
+irm https://github.com/opslet/opslet/releases/latest/download/install.ps1 | iex
+```
+
+To also install `opsctl`, choose another TLS variant (`none` / `mbedtls`), pass `OPSLET_*` config options, or uninstall, see [docs/guides/installation.md](docs/guides/installation.md).
+
 ## Quick Start
 
 ### 1. Direct Connection (`opsctl` -> `opslet`)
@@ -179,6 +195,7 @@ Companion clients and SDKs for `opslet` are maintained in separate repositories 
 ├── agent/                 # opslet agent (event loop, command execution, file transfer, 5 transport adapters)
 ├── cli/                   # opsctl CLI control client (adaptive multi-protocol, resumable transfer, simulated shell)
 ├── cmake/                 # CMake build options, compiler flags, and musl / MinGW-w64 cross-compile toolchains
+├── scripts/               # One-click install scripts (POSIX sh for Linux/OpenWrt, PowerShell for Windows)
 ├── tests/                 # C unit tests (security layer, logging, Windows UTF-8 normalization, config parsing)
 ├── third_party/           # Third-party dependencies (Mongoose)
 ├── docs/                  # User guides, module internals, protocol and API reference docs
@@ -193,6 +210,7 @@ Companion clients and SDKs for `opslet` are maintained in separate repositories 
 ## Documentation
 
 - Documentation overview: [docs/README.md](docs/README.md)
+- One-click installation guide: [docs/guides/installation.md](docs/guides/installation.md)
 - Quick start guide: [docs/guides/quick-start.md](docs/guides/quick-start.md)
 - Build & profile pruning guide: [docs/guides/build-and-profiles.md](docs/guides/build-and-profiles.md)
 - Deployment & communication modes: [docs/guides/deployment-modes.md](docs/guides/deployment-modes.md)

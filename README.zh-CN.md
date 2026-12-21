@@ -73,6 +73,22 @@ flowchart TB
     a3 -->|"MQTT"| mqtt
 ```
 
+## 一键安装
+
+使用一键安装脚本即可自动下载校验、生成默认配置与随机 Token，并注册启动后台服务（默认仅安装 `tls-builtin` 受控端，不安装 `opsctl`）：
+
+```sh
+# Linux / OpenWrt（POSIX sh）
+curl -fsSL https://github.com/opslet/opslet/releases/latest/download/install.sh | sudo sh
+```
+
+```powershell
+# Windows（管理员权限 PowerShell）
+irm https://github.com/opslet/opslet/releases/latest/download/install.ps1 | iex
+```
+
+如需同时安装 `opsctl`、切换 TLS 变体（`none` / `mbedtls`）、通过环境变量自定义接入配置或卸载，见 [docs/guides/installation.zh-CN.md](docs/guides/installation.zh-CN.md)。
+
 ## 快速开始
 
 ### 1. 正向直连（`opsctl` 访问 `opslet`）
@@ -179,6 +195,7 @@ opsctl \
 ├── agent/                 # opslet 受控端（事件循环、命令执行、文件传输、5 类传输适配器）
 ├── cli/                   # opsctl 命令行控制端（多协议自适应、断点文件传输、模拟 shell）
 ├── cmake/                 # CMake 编译选项、编译器标志与 musl / MinGW-w64 交叉编译工具链
+├── scripts/               # 一键安装脚本（Linux/OpenWrt POSIX sh 与 Windows PowerShell）
 ├── tests/                 # C 单元测试（安全层、日志、Windows UTF-8 归一化、配置解析）
 ├── third_party/           # 第三方依赖（Mongoose）
 ├── docs/                  # 使用指南、模块说明、协议与 API 参考文档
@@ -193,6 +210,7 @@ opsctl \
 ## 详细文档
 
 - 文档中心总览：[docs/README.zh-CN.md](docs/README.zh-CN.md)
+- 一键安装指南：[docs/guides/installation.zh-CN.md](docs/guides/installation.zh-CN.md)
 - 快速上手指南：[docs/guides/quick-start.zh-CN.md](docs/guides/quick-start.zh-CN.md)
 - 编译构建与裁剪 Profile：[docs/guides/build-and-profiles.zh-CN.md](docs/guides/build-and-profiles.zh-CN.md)
 - 部署与通信模式：[docs/guides/deployment-modes.zh-CN.md](docs/guides/deployment-modes.zh-CN.md)

@@ -2,7 +2,7 @@
 
 [English](windows.md) | 简体中文
 
-本文说明 `opsctl.exe` 与 `opslet.exe` 在 Windows 平台下的能力边界，以及 Windows 受控端与 Linux/POSIX 受控端在命令执行、文件权限和进程管理上的主要差异。
+本文说明 `opsctl.exe` 与 `opslet.exe` 在 Windows 平台下的能力边界，以及 Windows 受控端与 Linux/POSIX 受控端在命令执行、文件权限和进程管理上的主要差异。Windows 下通过 `install.ps1` 一键安装及计划任务后台托管，见 [installation.zh-CN.md](./installation.zh-CN.md)。
 
 ---
 
