@@ -167,6 +167,52 @@ bool opslet_sec_valid_ctrl_id(const char *s, size_t len) {
     return true;
 }
 
+static char sec_sanitize_mqtt_cid_char(char c) {
+    unsigned char ch = (unsigned char) c;
+    if ((ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') ||
+        (ch >= '0' && ch <= '9') || ch == '-' || ch == '_') {
+        return c;
+    }
+    return '-';
+}
+
+int opslet_sec_format_mqtt_client_id(const char *mqtt_prefix, const char *node_id,
+                                     char *out_buf, size_t out_cap) {
+    const char *pfx = (mqtt_prefix != NULL && mqtt_prefix[0] != '\0') ? mqtt_prefix : "opslet";
+    size_t plen;
+    size_t nlen;
+    size_t out_len;
+    size_t pos;
+    size_t i;
+
+    if (node_id == NULL || out_buf == NULL) {
+        return -1;
+    }
+    plen = strlen(pfx);
+    nlen = strlen(node_id);
+    if (!opslet_sec_valid_mqtt_prefix(pfx, plen) ||
+        !opslet_sec_valid_node_id(node_id, nlen)) {
+        return -1;
+    }
+
+    out_len = 8u + plen + nlen;
+    if (out_len > OPSLET_SEC_MAX_MQTT_CLIENT_ID_LEN || out_cap < out_len + 1u) {
+        return -1;
+    }
+
+    memcpy(out_buf, "opslet-", 7u);
+    pos = 7u;
+    for (i = 0u; i < plen; i++) {
+        out_buf[pos++] = sec_sanitize_mqtt_cid_char(pfx[i]);
+    }
+    out_buf[pos++] = '-';
+    for (i = 0u; i < nlen; i++) {
+        out_buf[pos++] = sec_sanitize_mqtt_cid_char(node_id[i]);
+    }
+    out_buf[pos] = '\0';
+    return (int) out_len;
+}
+
 bool opslet_sec_parse_u64_strict(const char *s, size_t len, uint64_t *out_val) {
     uint64_t acc = 0;
     size_t i;

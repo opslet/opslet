@@ -101,7 +101,7 @@ opslet \
 ```
 
 运行特点：
-- **多控制端并发**：使用 MQTT 3.1.1（`clean_session=true`，Client ID 为 `opslet-<node_id>`），单条连接支持最多 `16` 个控制端并发操作同一节点；`MqttBridge` 多实例、`opsctl` 与 Web 控制台可同时接入，互不干扰。
+- **多控制端并发**：使用 MQTT 3.1.1（`clean_session=true`，Client ID 为 `opslet-<safe_prefix>-<safe_node_id>`，归一化至 `[A-Za-z0-9_-]`、最长 `262` 字节），单条连接支持最多 `16` 个控制端并发操作同一节点；`MqttBridge` 多实例、`opsctl` 与 Web 控制台可同时接入，互不干扰。
 - **在线状态与断线恢复**：上线后向 `<prefix>/<node_id>/status` 发布保留消息并配置遗嘱消息（LWT）；受控端重启或会话过期后，控制端支持自动重握手恢复。
 - **双层安全边界**：除 Broker 层的用户名/密码、TLS/mTLS 与 Topic ACL 外，应用层始终基于 `--token` 执行握手与 `HMAC-SHA256` 双向校验。
 

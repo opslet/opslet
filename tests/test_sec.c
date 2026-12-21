@@ -104,6 +104,151 @@ static void test_validators(void) {
     CHECK(!opslet_sec_valid_mqtt_prefix("a\x1f" "b", 3));
 }
 
+static bool is_mqtt_cid_charset_only(const char *s) {
+    size_t i;
+    if (s == NULL || s[0] == '\0') {
+        return false;
+    }
+    for (i = 0u; s[i] != '\0'; i++) {
+        unsigned char ch = (unsigned char) s[i];
+        bool ok = (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') ||
+                  (ch >= '0' && ch <= '9') || ch == '-' || ch == '_';
+        if (!ok) {
+            return false;
+        }
+    }
+    return true;
+}
+
+static void test_mqtt_client_id(void) {
+    char cid_a[264];
+    char cid_b[264];
+    char pfx127[128];
+    char pfx127_alt[128];
+    char node127[128];
+    char node127_alt[128];
+    char over128[129];
+    char exact263[263];
+    char short262[262];
+    size_t i;
+    int n;
+
+    memset(pfx127, 'p', 127);
+    pfx127[0] = 'P';
+    pfx127[126] = 'X';
+    pfx127[127] = '\0';
+    memcpy(pfx127_alt, pfx127, sizeof(pfx127));
+    pfx127_alt[126] = 'Z';
+
+    memset(node127, 'n', 127);
+    node127[0] = 'N';
+    node127[126] = 'Y';
+    node127[127] = '\0';
+    memcpy(node127_alt, node127, sizeof(node127));
+    node127_alt[126] = 'W';
+
+    memset(over128, 'x', 128);
+    over128[128] = '\0';
+
+    /* Default/empty prefix equivalence and deterministic output */
+    n = opslet_sec_format_mqtt_client_id(NULL, "gw-01", cid_a, sizeof(cid_a));
+    CHECK_INT_EQ(n, 19);
+    CHECK(strcmp(cid_a, "opslet-opslet-gw-01") == 0);
+    CHECK(is_mqtt_cid_charset_only(cid_a));
+
+    n = opslet_sec_format_mqtt_client_id("", "gw-01", cid_b, sizeof(cid_b));
+    CHECK_INT_EQ(n, 19);
+    CHECK(strcmp(cid_a, cid_b) == 0);
+
+    n = opslet_sec_format_mqtt_client_id("opslet", "gw-01", cid_b, sizeof(cid_b));
+    CHECK_INT_EQ(n, 19);
+    CHECK(strcmp(cid_a, cid_b) == 0);
+
+    /* Cross-prefix isolation with identical node_id */
+    n = opslet_sec_format_mqtt_client_id("custom-ns", "gw-01", cid_b, sizeof(cid_b));
+    CHECK_INT_EQ(n, 22);
+    CHECK(strcmp(cid_b, "opslet-custom-ns-gw-01") == 0);
+    CHECK(strcmp(cid_a, cid_b) != 0);
+
+    n = opslet_sec_format_mqtt_client_id("custom-ns", "gw-01", cid_a, sizeof(cid_a));
+    CHECK_INT_EQ(n, 22);
+    CHECK(strcmp(cid_a, cid_b) == 0);
+
+    /* Minimum 1-char identifiers */
+    n = opslet_sec_format_mqtt_client_id("a", "b", cid_a, sizeof(cid_a));
+    CHECK_INT_EQ(n, 10);
+    CHECK(strcmp(cid_a, "opslet-a-b") == 0);
+
+    /* Character normalization to [A-Za-z0-9_-] */
+    n = opslet_sec_format_mqtt_client_id("corp/prod.v1:east@1", "node.01:eth_0-A",
+                                         cid_a, sizeof(cid_a));
+    CHECK_INT_EQ(n, 42);
+    CHECK(strcmp(cid_a, "opslet-corp-prod-v1-east-1-node-01-eth_0-A") == 0);
+    CHECK(is_mqtt_cid_charset_only(cid_a));
+
+    /* Max-length prefix (127) + short node_id (5): zero truncation, tail difference preserved */
+    n = opslet_sec_format_mqtt_client_id(pfx127, "gw-01", cid_a, sizeof(cid_a));
+    CHECK_INT_EQ(n, 140);
+    CHECK_INT_EQ(strlen(cid_a), 140);
+    CHECK(cid_a[7] == 'P' && cid_a[133] == 'X');
+    CHECK(strcmp(cid_a + 134, "-gw-01") == 0);
+    n = opslet_sec_format_mqtt_client_id(pfx127_alt, "gw-01", cid_b, sizeof(cid_b));
+    CHECK_INT_EQ(n, 140);
+    CHECK(strcmp(cid_a, cid_b) != 0);
+
+    /* Short prefix (6) + max-length node_id (127): zero truncation, tail difference preserved */
+    n = opslet_sec_format_mqtt_client_id("opslet", node127, cid_a, sizeof(cid_a));
+    CHECK_INT_EQ(n, 141);
+    CHECK_INT_EQ(strlen(cid_a), 141);
+    CHECK(strncmp(cid_a, "opslet-opslet-", 14) == 0);
+    CHECK(cid_a[14] == 'N' && cid_a[140] == 'Y');
+    n = opslet_sec_format_mqtt_client_id("opslet", node127_alt, cid_b, sizeof(cid_b));
+    CHECK_INT_EQ(n, 141);
+    CHECK(strcmp(cid_a, cid_b) != 0);
+
+    /* Max-length prefix (127) + max-length node_id (127): full 262 bytes preserved verbatim */
+    n = opslet_sec_format_mqtt_client_id(pfx127, node127, cid_a, sizeof(cid_a));
+    CHECK_INT_EQ(n, (int) OPSLET_SEC_MAX_MQTT_CLIENT_ID_LEN);
+    CHECK_INT_EQ(strlen(cid_a), 262);
+    CHECK(strncmp(cid_a, "opslet-", 7) == 0);
+    CHECK(cid_a[7] == 'P' && cid_a[133] == 'X');
+    CHECK(cid_a[134] == '-');
+    CHECK(cid_a[135] == 'N' && cid_a[261] == 'Y');
+    for (i = 1u; i < 126u; i++) {
+        CHECK(cid_a[7u + i] == 'p');
+        CHECK(cid_a[135u + i] == 'n');
+    }
+
+    /* Invalid inputs and tight buffer capacities (with zero-write check on failure) */
+    CHECK_INT_EQ(opslet_sec_format_mqtt_client_id("/ops", "gw-01", cid_a, sizeof(cid_a)), -1);
+    CHECK_INT_EQ(opslet_sec_format_mqtt_client_id("ops/", "gw-01", cid_a, sizeof(cid_a)), -1);
+    CHECK_INT_EQ(opslet_sec_format_mqtt_client_id("a//b", "gw-01", cid_a, sizeof(cid_a)), -1);
+    CHECK_INT_EQ(opslet_sec_format_mqtt_client_id("a+b", "gw-01", cid_a, sizeof(cid_a)), -1);
+    CHECK_INT_EQ(opslet_sec_format_mqtt_client_id("a#b", "gw-01", cid_a, sizeof(cid_a)), -1);
+    CHECK_INT_EQ(opslet_sec_format_mqtt_client_id("a b", "gw-01", cid_a, sizeof(cid_a)), -1);
+    CHECK_INT_EQ(opslet_sec_format_mqtt_client_id("a\x1f" "b", "gw-01", cid_a, sizeof(cid_a)), -1);
+    CHECK_INT_EQ(opslet_sec_format_mqtt_client_id(over128, "gw-01", cid_a, sizeof(cid_a)), -1);
+
+    CHECK_INT_EQ(opslet_sec_format_mqtt_client_id("opslet", NULL, cid_a, sizeof(cid_a)), -1);
+    CHECK_INT_EQ(opslet_sec_format_mqtt_client_id("opslet", "", cid_a, sizeof(cid_a)), -1);
+    CHECK_INT_EQ(opslet_sec_format_mqtt_client_id("opslet", "a/b", cid_a, sizeof(cid_a)), -1);
+    CHECK_INT_EQ(opslet_sec_format_mqtt_client_id("opslet", "a b", cid_a, sizeof(cid_a)), -1);
+    CHECK_INT_EQ(opslet_sec_format_mqtt_client_id("opslet", "a\x1f" "b", cid_a, sizeof(cid_a)), -1);
+    CHECK_INT_EQ(opslet_sec_format_mqtt_client_id("opslet", over128, cid_a, sizeof(cid_a)), -1);
+
+    CHECK_INT_EQ(opslet_sec_format_mqtt_client_id("opslet", "gw-01", NULL, 264), -1);
+    CHECK_INT_EQ(opslet_sec_format_mqtt_client_id("opslet", "gw-01", cid_a, 0), -1);
+    cid_a[0] = '!';
+    CHECK_INT_EQ(opslet_sec_format_mqtt_client_id("opslet", "gw-01", cid_a, 19), -1);
+    CHECK(cid_a[0] == '!');
+    CHECK_INT_EQ(opslet_sec_format_mqtt_client_id("opslet", "gw-01", cid_a, 20), 19);
+    short262[0] = '!';
+    CHECK_INT_EQ(opslet_sec_format_mqtt_client_id(pfx127, node127, short262, sizeof(short262)), -1);
+    CHECK(short262[0] == '!');
+    CHECK_INT_EQ(opslet_sec_format_mqtt_client_id(pfx127, node127, exact263, sizeof(exact263)), 262);
+    CHECK_INT_EQ(strlen(exact263), 262);
+}
+
 static void test_max_channel_handshake_and_isolation(void) {
     const char *sk = "test-shared-secret-0123456789";
     char prefix[128];
@@ -421,6 +566,7 @@ static void test_max_channel_handshake_and_isolation(void) {
 
 int main(void) {
     test_validators();
+    test_mqtt_client_id();
     test_max_channel_handshake_and_isolation();
 
     if (g_failures != 0) {

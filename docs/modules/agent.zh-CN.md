@@ -94,7 +94,7 @@
 
 - **反向 HTTP 四子连接机制**：`poll`（短连接，自适应退避，挂起超时 `35s`）、`reply`（短连接，队列上限 `64` 条，失败按 `1s..30s` 指数退避重试）、`frames`（HTTP/1.1 Keep-Alive `15s` 复用；命令输出缓冲上限 `512 KiB`，满 `16 KiB` / `200ms` / EOF 冲刷；文件下载按 `http_pull_chunk_size` 批量打包；最多重试 `3` 次）、`file`（HTTP/1.1 Keep-Alive `15s` 复用；按 `http_pull_chunk_size` 默认 `512 KiB` Range 分段拉取并逐段校验 SHA-256 与 `X-File-Mtime`，单段最多重试 `3` 次，队列上限 `8`）。
 - **反向 WS 心跳与重连**：建连超时 `15s`，握手后发送 `sys.hello`；空闲 `25s` 发送 Ping / `10s` Pong 超时；断线重连退避 `1s..60s`（`±20%` 抖动）。
-- **MQTT 并发、QoS 与防洪**：使用 MQTT 3.1.1（`client_id=opslet-<node_id>`，`keepalive=30s`，空闲 `20s` Ping / `10s` 超时）；控制与文件帧走 QoS 1，`STDOUT`/`STDERR` 帧走 QoS 0；`status` 保留消息配 LWT；单条连接维护 `16` 个并发控制端槽位，订阅并校验 `SUBACK` 后才发布 `online:true`；收到 `AUTH_INIT` 先验 `SK` MAC 再分配槽位，空闲槽位按 `15s pending / 60s 活跃保护窗 / 300s 空闲` 分级淘汰；收到未知 `sid` 时经双层限速（单槽 `>=1s`、全局 `4 次/1s`）签发 `AUTH_RESET`。
+- **MQTT 并发、QoS 与防洪**：使用 MQTT 3.1.1（`client_id=opslet-<safe_prefix>-<safe_node_id>`，非 `[A-Za-z0-9_-]` 字符替换为 `-`，最长 `262` 字节；`keepalive=30s`，空闲 `20s` Ping / `10s` 超时）；控制与文件帧走 QoS 1，`STDOUT`/`STDERR` 帧走 QoS 0；`status` 保留消息配 LWT；单条连接维护 `16` 个并发控制端槽位，订阅并校验 `SUBACK` 后才发布 `online:true`；收到 `AUTH_INIT` 先验 `SK` MAC 再分配槽位，空闲槽位按 `15s pending / 60s 活跃保护窗 / 300s 空闲` 分级淘汰；收到未知 `sid` 时经双层限速（单槽 `>=1s`、全局 `4 次/1s`）签发 `AUTH_RESET`。
 - **出站域名解析**：反向出站链路在未配置 `--dns` / `OPSLET_DNS` 时默认走异步主机解析并保留原始 `Host:` 头与 TLS SNI——反向 WS 与 MQTT 每次重连自动重解析，反向 HTTP 4 条子连接共享 `30s` 短 TTL 缓存且任意子连接建连失败即失效重解析；显式配置 `--dns` 时改走指定 UDP DNS 服务器。
 
 各接口路径、请求体和 Topic 规范详见 [../reference/api.zh-CN.md](../reference/api.zh-CN.md)。

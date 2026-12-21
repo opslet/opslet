@@ -76,7 +76,7 @@ typedef struct {
     uint64_t               connect_start_ms;
     uint64_t               sub_start_ms;
 
-    char                   client_id[160];
+    char                   client_id[264];
     char                   topic_status[MQTT_TOPIC_BUF_SIZE];
     char                   topic_sub_ctrl[MQTT_TOPIC_BUF_SIZE];
     char                   topic_sub_stream[MQTT_TOPIC_BUF_SIZE];
@@ -1026,7 +1026,10 @@ static int mqtt_client_init(struct mg_mgr *mgr, const opslet_config_t *cfg) {
     g_mq.backoff_ms = MQTT_BACKOFF_MIN_MS;
     g_mq.rng_state = (uint32_t) (pal_wall_time_ms() ^ 0xA5A5A5A5u);
 
-    snprintf(g_mq.client_id, sizeof(g_mq.client_id), "opslet-%s", cfg->node_id);
+    if (opslet_sec_format_mqtt_client_id(pfx, cfg->node_id,
+                                         g_mq.client_id, sizeof(g_mq.client_id)) < 0) {
+        return -1;
+    }
     n = snprintf(g_mq.topic_prefix_c, sizeof(g_mq.topic_prefix_c),
                  "%s/%s/c/", pfx, cfg->node_id);
     if (n <= 0 || (size_t) n >= sizeof(g_mq.topic_prefix_c)) {

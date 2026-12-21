@@ -40,9 +40,10 @@ extern "C" {
 #define OPSLET_SEC_HANDSHAKE_TIMEOUT_MS 5000ULL    /* 5 seconds */
 #define OPSLET_SEC_REKEY_SEQ            (1ULL << 63)
 
-#define OPSLET_SEC_MAX_NODE_ID_LEN      127u
-#define OPSLET_SEC_MAX_CTRL_ID_LEN      64u
-#define OPSLET_SEC_MAX_MQTT_PREFIX_LEN  127u
+#define OPSLET_SEC_MAX_NODE_ID_LEN        127u
+#define OPSLET_SEC_MAX_CTRL_ID_LEN        64u
+#define OPSLET_SEC_MAX_MQTT_PREFIX_LEN    127u
+#define OPSLET_SEC_MAX_MQTT_CLIENT_ID_LEN 262u
 #define OPSLET_SEC_RESET_PKT_SIZE       (OPSLET_SEC_OVERHEAD + OPSLET_SEC_NONCE_SIZE) /* 52 bytes */
 #define OPSLET_SEC_NONCE_CACHE_CAP      2048u
 #define OPSLET_SEC_NONCE_FLOOR_CAP      128u
@@ -86,6 +87,8 @@ bool opslet_sec_ct_equal(const void *a, const void *b, size_t len);
 bool opslet_sec_valid_node_id(const char *s, size_t len);
 bool opslet_sec_valid_mqtt_prefix(const char *s, size_t len);
 bool opslet_sec_valid_ctrl_id(const char *s, size_t len);
+int  opslet_sec_format_mqtt_client_id(const char *mqtt_prefix, const char *node_id,
+                                      char *out_buf, size_t out_cap);
 
 void opslet_sec_hex_encode(const uint8_t *src, size_t src_len, char *out_hex);
 bool opslet_sec_valid_lower_hex(const char *s, size_t len, size_t expected_len);

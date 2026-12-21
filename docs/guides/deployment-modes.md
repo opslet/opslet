@@ -101,7 +101,7 @@ opslet \
 ```
 
 Operational characteristics:
-- **Multi-controller concurrency**: Uses MQTT 3.1.1 (`clean_session=true`, Client ID `opslet-<node_id>`). A single agent connection supports up to `16` concurrent controllers; multiple `MqttBridge` instances, `opsctl`, and the Web Console can operate the same node simultaneously without interfering.
+- **Multi-controller concurrency**: Uses MQTT 3.1.1 (`clean_session=true`, Client ID `opslet-<safe_prefix>-<safe_node_id>`, normalized to `[A-Za-z0-9_-]`, max `262` bytes). A single agent connection supports up to `16` concurrent controllers; multiple `MqttBridge` instances, `opsctl`, and the Web Console can operate the same node simultaneously without interfering.
 - **Presence & reconnect recovery**: Publishes a retained online status message to `<prefix>/<node_id>/status` and registers a Last Will and Testament (LWT). After an agent restart or session expiration, controllers automatically re-handshake and recover.
 - **Two-layer security boundary**: Beyond broker-level username/password, TLS/mTLS, and Topic ACLs, the application layer always performs a handshake and bidirectional `HMAC-SHA256` verification using `--token`.
 
