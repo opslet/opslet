@@ -23,6 +23,7 @@ param(
     [string]$BaseUrl,
     [string]$Archive,
     [switch]$SkipVerify,
+    [switch]$Insecure,
     [switch]$AddPath,
     [switch]$NoPath,
     [switch]$Uninstall,
@@ -106,6 +107,8 @@ Installer parameters (with OPSLET_INSTALL_* environment variables):
                                default: https://github.com/opslet/opslet/releases)
   -Archive <path>              Install offline from a local .zip release archive (env: OPSLET_INSTALL_ARCHIVE)
   -SkipVerify                  Skip SHA-256 verification (env: OPSLET_INSTALL_SKIP_VERIFY, default: 0)
+  -Insecure                    Skip HTTPS certificate verification when downloading release files;
+                               does not set agent tls_insecure (env: OPSLET_INSTALL_INSECURE, default: 0)
   -AddPath / -NoPath           Add BinDir to system PATH (env: OPSLET_INSTALL_ADD_PATH, default: 1)
   -Uninstall                   Uninstall Scheduled Task and binaries (env: OPSLET_INSTALL_UNINSTALL, default: 0)
   -Purge                       With -Uninstall, also remove config file, <config>.bak.* backups,
@@ -268,11 +271,87 @@ function Invoke-EnableTls12 {
     [Net.ServicePointManager]::SecurityProtocol = $protocols
 }
 
+function Get-InsecureCertValidationCallback {
+    if (-not ('OpsletInstallerInsecureTls' -as [type])) {
+        Add-Type -TypeDefinition @'
+using System.Net.Security;
+public static class OpsletInstallerInsecureTls {
+    public static readonly RemoteCertificateValidationCallback Callback =
+        delegate { return true; };
+}
+'@
+    }
+    return [OpsletInstallerInsecureTls]::Callback
+}
+
 function Resolve-LatestVersion {
-    param([string]$ReleaseBaseUrl)
+    param(
+        [string]$ReleaseBaseUrl,
+        [bool]$Insecure = $false
+    )
     $latestUrl = "$ReleaseBaseUrl/latest"
     $finalUri = $null
     $body = $null
+
+    if ($Insecure -and $PSVersionTable.PSVersion.Major -ge 6) {
+        $handler = $null
+        $client = $null
+        try {
+            $handler = New-Object System.Net.Http.HttpClientHandler
+            $handler.AllowAutoRedirect = $true
+            $handler.ServerCertificateCustomValidationCallback = [System.Net.Http.HttpClientHandler]::DangerousAcceptAnyServerCertificateValidator
+            $client = New-Object System.Net.Http.HttpClient($handler)
+            $client.Timeout = [TimeSpan]::FromSeconds(30)
+            $client.DefaultRequestHeaders.UserAgent.ParseAdd('opslet-installer')
+            foreach ($method in @('HEAD', 'GET')) {
+                $reqMsg = $null
+                $resp = $null
+                try {
+                    $reqMsg = New-Object System.Net.Http.HttpRequestMessage(([System.Net.Http.HttpMethod]::new($method)), $latestUrl)
+                    $resp = $client.SendAsync($reqMsg).GetAwaiter().GetResult()
+                    $statusCode = [int]$resp.StatusCode
+                    if ($statusCode -ge 300 -and $statusCode -lt 400 -and $null -ne $resp.Headers.Location) {
+                        $loc = $resp.Headers.Location
+                        if (-not $loc.IsAbsoluteUri -and $null -ne $resp.RequestMessage -and $null -ne $resp.RequestMessage.RequestUri) {
+                            $loc = New-Object System.Uri($resp.RequestMessage.RequestUri, $loc)
+                        }
+                        $finalUri = $loc.OriginalString
+                        if ($finalUri -match '/tag/([^/?#]+)') {
+                            return $Matches[1]
+                        }
+                    }
+                    $null = $resp.EnsureSuccessStatusCode()
+                    if ($null -ne $resp.RequestMessage -and $null -ne $resp.RequestMessage.RequestUri) {
+                        $finalUri = $resp.RequestMessage.RequestUri.AbsoluteUri
+                    }
+                    if ($method -eq 'GET' -and ($null -eq $finalUri -or $finalUri -notmatch '/tag/([^/?#]+)')) {
+                        $body = $resp.Content.ReadAsStringAsync().GetAwaiter().GetResult()
+                    }
+                    if ($null -ne $finalUri -and $finalUri -match '/tag/([^/?#]+)') {
+                        return $Matches[1]
+                    }
+                    if (-not [string]::IsNullOrEmpty($body) -and $body -match '/releases/tag/([^"''/?#&<>\s]+)') {
+                        return $Matches[1]
+                    }
+                } catch {
+                    if ($method -eq 'GET') {
+                        Exit-WithError "failed to resolve latest release tag from ${latestUrl}: $($_.Exception.Message)"
+                    }
+                } finally {
+                    if ($null -ne $resp) { $resp.Dispose() }
+                    if ($null -ne $reqMsg) { $reqMsg.Dispose() }
+                }
+            }
+        } finally {
+            if ($null -ne $client) {
+                $client.Dispose()
+            } elseif ($null -ne $handler) {
+                $handler.Dispose()
+            }
+        }
+
+        Exit-WithError "failed to parse release tag from '$finalUri'; specify -Version <tag> explicitly"
+    }
 
     foreach ($method in @('HEAD', 'GET')) {
         try {
@@ -313,7 +392,8 @@ function Resolve-LatestVersion {
 function Invoke-FileDownload {
     param(
         [string]$Uri,
-        [string]$OutFile
+        [string]$OutFile,
+        [bool]$Insecure = $false
     )
     $oldProgress = $ProgressPreference
     $ProgressPreference = 'SilentlyContinue'
@@ -324,6 +404,8 @@ function Invoke-FileDownload {
         }
         if ($PSVersionTable.PSVersion.Major -lt 6) {
             $params['UseBasicParsing'] = $true
+        } elseif ($Insecure) {
+            $params['SkipCertificateCheck'] = $true
         }
         Invoke-WebRequest @params
     } catch {
@@ -868,6 +950,11 @@ $envVal = Get-EnvString -Name 'OPSLET_INSTALL_SKIP_VERIFY'
 if (-not [string]::IsNullOrEmpty($envVal)) { $effSkipVerify = ConvertTo-StrictBool -Name 'OPSLET_INSTALL_SKIP_VERIFY' -Raw $envVal }
 if ($SkipVerify) { $effSkipVerify = $true }
 
+$effInsecure = $false
+$envVal = Get-EnvString -Name 'OPSLET_INSTALL_INSECURE'
+if (-not [string]::IsNullOrEmpty($envVal)) { $effInsecure = ConvertTo-StrictBool -Name 'OPSLET_INSTALL_INSECURE' -Raw $envVal }
+if ($Insecure) { $effInsecure = $true }
+
 $effAddPath = $true
 $envVal = Get-EnvString -Name 'OPSLET_INSTALL_ADD_PATH'
 if (-not [string]::IsNullOrEmpty($envVal)) { $effAddPath = ConvertTo-StrictBool -Name 'OPSLET_INSTALL_ADD_PATH' -Raw $envVal }
@@ -1207,6 +1294,9 @@ if ($effDryRun) {
         Write-InstallLog "  source:        local archive $effArchive"
     } else {
         Write-InstallLog "  source:        $effBaseUrl (version=$effVersion)"
+        if ($effInsecure) {
+            Write-InstallLog '  https verify:  disabled (-Insecure)'
+        }
         if ($effSkipVerify) {
             Write-InstallLog '  verify:        skipped (-SkipVerify)'
         } else {
@@ -1293,25 +1383,45 @@ try {
         Write-InstallWarnLog "installing from local archive ${archiveFile}; skipping remote SHA256SUMS.txt verification"
     } else {
         Invoke-EnableTls12
-        $resolvedVersion = $effVersion
-        if ($effVersion -eq 'latest') {
-            $resolvedVersion = Resolve-LatestVersion -ReleaseBaseUrl $effBaseUrl
+        $prevCertCallback = $null
+        $changedCertCallback = $false
+        $insecureCertCallback = $null
+        if ($effInsecure) {
+            Write-InstallWarnLog 'HTTPS certificate verification is disabled (-Insecure)'
+            if ($PSVersionTable.PSVersion.Major -lt 6) {
+                $insecureCertCallback = Get-InsecureCertValidationCallback
+            }
         }
-        $archiveName = "opslet-${resolvedVersion}-windows-amd64.zip"
-        $archiveUrl = "$effBaseUrl/download/$resolvedVersion/$archiveName"
-        $sumsUrl = "$effBaseUrl/download/$resolvedVersion/SHA256SUMS.txt"
-        $archiveFile = Join-Path -Path $tmpDir -ChildPath $archiveName
-        $sumsFile = Join-Path -Path $tmpDir -ChildPath 'SHA256SUMS.txt'
+        try {
+            if ($null -ne $insecureCertCallback) {
+                $prevCertCallback = [Net.ServicePointManager]::ServerCertificateValidationCallback
+                $changedCertCallback = $true
+                [Net.ServicePointManager]::ServerCertificateValidationCallback = $insecureCertCallback
+            }
+            $resolvedVersion = $effVersion
+            if ($effVersion -eq 'latest') {
+                $resolvedVersion = Resolve-LatestVersion -ReleaseBaseUrl $effBaseUrl -Insecure $effInsecure
+            }
+            $archiveName = "opslet-${resolvedVersion}-windows-amd64.zip"
+            $archiveUrl = "$effBaseUrl/download/$resolvedVersion/$archiveName"
+            $sumsUrl = "$effBaseUrl/download/$resolvedVersion/SHA256SUMS.txt"
+            $archiveFile = Join-Path -Path $tmpDir -ChildPath $archiveName
+            $sumsFile = Join-Path -Path $tmpDir -ChildPath 'SHA256SUMS.txt'
 
-        Write-InstallLog "downloading $archiveUrl"
-        Invoke-FileDownload -Uri $archiveUrl -OutFile $archiveFile
+            Write-InstallLog "downloading $archiveUrl"
+            Invoke-FileDownload -Uri $archiveUrl -OutFile $archiveFile -Insecure $effInsecure
 
-        if ($effSkipVerify) {
-            Write-InstallWarnLog 'skipping SHA-256 verification (-SkipVerify)'
-        } else {
-            Write-InstallLog "downloading $sumsUrl"
-            Invoke-FileDownload -Uri $sumsUrl -OutFile $sumsFile
-            Test-ArchiveChecksum -ArchiveFile $archiveFile -ArchiveName $archiveName -SumsFile $sumsFile
+            if ($effSkipVerify) {
+                Write-InstallWarnLog 'skipping SHA-256 verification (-SkipVerify)'
+            } else {
+                Write-InstallLog "downloading $sumsUrl"
+                Invoke-FileDownload -Uri $sumsUrl -OutFile $sumsFile -Insecure $effInsecure
+                Test-ArchiveChecksum -ArchiveFile $archiveFile -ArchiveName $archiveName -SumsFile $sumsFile
+            }
+        } finally {
+            if ($changedCertCallback) {
+                [Net.ServicePointManager]::ServerCertificateValidationCallback = $prevCertCallback
+            }
         }
     }
 

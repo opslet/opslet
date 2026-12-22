@@ -76,6 +76,8 @@ Installer options (with OPSLET_INSTALL_* environment variables):
                                default: https://github.com/opslet/opslet/releases)
   --archive <path>             Install offline from a local .tar.gz release archive (env: OPSLET_INSTALL_ARCHIVE)
   --skip-verify                Skip SHA-256 verification (env: OPSLET_INSTALL_SKIP_VERIFY, default: 0)
+  --insecure                   Skip HTTPS certificate verification when downloading release files;
+                               does not set agent tls_insecure (env: OPSLET_INSTALL_INSECURE, default: 0)
   --uninstall                  Uninstall opslet service and binaries (env: OPSLET_INSTALL_UNINSTALL, default: 0)
   --purge                      With --uninstall, also remove config file, <config>.bak.* backups,
                                and empty config dir (env: OPSLET_INSTALL_PURGE, default: 0)
@@ -286,13 +288,25 @@ download_file() {
     _df_url="$1"
     _df_dst="$2"
     if [ "$DOWNLOADER" = "curl" ]; then
-        curl -fsSL --connect-timeout 15 --max-time 300 -o "$_df_dst" "$_df_url" \
+        set -- -fsSL --connect-timeout 15 --max-time 300
+        if [ "$INSECURE" = "1" ]; then
+            set -- "$@" -k
+        fi
+        curl "$@" -o "$_df_dst" "$_df_url" \
             || die "failed to download ${_df_url} (check network or set https_proxy, or use --base-url <mirror> / --archive <path>)"
     elif [ "$DOWNLOADER" = "uclient-fetch" ]; then
-        uclient-fetch -q -T 30 -O "$_df_dst" "$_df_url" \
+        set -- -q -T 30
+        if [ "$INSECURE" = "1" ]; then
+            set -- "$@" --no-check-certificate
+        fi
+        uclient-fetch "$@" -O "$_df_dst" "$_df_url" \
             || die "failed to download ${_df_url} (check network or set https_proxy, or use --base-url <mirror> / --archive <path>)"
     elif [ "$DOWNLOADER" = "wget" ]; then
-        wget -q -T 30 -O "$_df_dst" "$_df_url" \
+        set -- -q -T 30
+        if [ "$INSECURE" = "1" ]; then
+            set -- "$@" --no-check-certificate
+        fi
+        wget "$@" -O "$_df_dst" "$_df_url" \
             || die "failed to download ${_df_url} (check network or set https_proxy, or use --base-url <mirror> / --archive <path>)"
     else
         die "none of curl, uclient-fetch, or wget is available; install one or use --archive for offline installation"
@@ -319,22 +333,34 @@ resolve_latest_version() {
     _rl_ver=""
 
     if [ "$DOWNLOADER" = "curl" ]; then
-        _rl_final="$(curl -fsSL --connect-timeout 15 --max-time 30 -o /dev/null -w '%{url_effective}' "$_rl_latest_url" 2>/dev/null || true)"
+        set -- -fsSL --connect-timeout 15 --max-time 30
+        if [ "$INSECURE" = "1" ]; then
+            set -- "$@" -k
+        fi
+        _rl_final="$(curl "$@" -o /dev/null -w '%{url_effective}' "$_rl_latest_url" 2>/dev/null || true)"
         _rl_ver="$(extract_tag_from_url "$_rl_final")"
         if [ -z "$_rl_ver" ]; then
-            _rl_ver="$(curl -fsSL --connect-timeout 15 --max-time 30 "$_rl_latest_url" 2>/dev/null | sed -n 's|.*/releases/tag/\([^"'\''/?#&<>[:space:]]*\).*|\1|p' | head -n 1 || true)"
+            _rl_ver="$(curl "$@" "$_rl_latest_url" 2>/dev/null | sed -n 's|.*/releases/tag/\([^"'\''/?#&<>[:space:]]*\).*|\1|p' | head -n 1 || true)"
         fi
     elif [ "$DOWNLOADER" = "uclient-fetch" ]; then
-        _rl_final="$(uclient-fetch -T 30 -O /dev/null "$_rl_latest_url" 2>&1 | sed -n 's/^Redirected to \([^[:space:]]*\).*/\1/p' | tr -d '\r' | tail -n 1 || true)"
+        set -- -T 30
+        if [ "$INSECURE" = "1" ]; then
+            set -- "$@" --no-check-certificate
+        fi
+        _rl_final="$(uclient-fetch "$@" -O /dev/null "$_rl_latest_url" 2>&1 | sed -n 's/^Redirected to \([^[:space:]]*\).*/\1/p' | tr -d '\r' | tail -n 1 || true)"
         _rl_ver="$(extract_tag_from_url "$_rl_final")"
         if [ -z "$_rl_ver" ]; then
-            _rl_ver="$(uclient-fetch -q -T 30 -O - "$_rl_latest_url" 2>/dev/null | sed -n 's|.*/releases/tag/\([^"'\''/?#&<>[:space:]]*\).*|\1|p' | head -n 1 || true)"
+            _rl_ver="$(uclient-fetch -q "$@" -O - "$_rl_latest_url" 2>/dev/null | sed -n 's|.*/releases/tag/\([^"'\''/?#&<>[:space:]]*\).*|\1|p' | head -n 1 || true)"
         fi
     elif [ "$DOWNLOADER" = "wget" ]; then
-        _rl_final="$(wget -qS -T 30 --spider "$_rl_latest_url" 2>&1 | sed -n 's/^[[:space:]]*[Ll]ocation:[[:space:]]*//p' | tr -d '\r' | tail -n 1 || true)"
+        set -- -T 30
+        if [ "$INSECURE" = "1" ]; then
+            set -- "$@" --no-check-certificate
+        fi
+        _rl_final="$(wget -qS "$@" --spider "$_rl_latest_url" 2>&1 | sed -n 's/^[[:space:]]*[Ll]ocation:[[:space:]]*//p' | tr -d '\r' | tail -n 1 || true)"
         _rl_ver="$(extract_tag_from_url "$_rl_final")"
         if [ -z "$_rl_ver" ]; then
-            _rl_ver="$(wget -q -T 30 -O - "$_rl_latest_url" 2>/dev/null | sed -n 's|.*/releases/tag/\([^"'\''/?#&<>[:space:]]*\).*|\1|p' | head -n 1 || true)"
+            _rl_ver="$(wget -q "$@" -O - "$_rl_latest_url" 2>/dev/null | sed -n 's|.*/releases/tag/\([^"'\''/?#&<>[:space:]]*\).*|\1|p' | head -n 1 || true)"
         fi
     else
         die "none of curl, uclient-fetch, or wget is available; install one or use --archive for offline installation"
@@ -1047,6 +1073,9 @@ print_dry_run() {
         log_info "  source:        local archive ${ARCHIVE_PATH}"
     else
         log_info "  source:        ${BASE_URL} (version=${VERSION})"
+        if [ "$INSECURE" = "1" ]; then
+            log_info "  https verify:  disabled (--insecure)"
+        fi
         if [ "$SKIP_VERIFY" = "1" ]; then
             log_info "  verify:        skipped (--skip-verify)"
         else
@@ -1156,6 +1185,11 @@ SKIP_VERIFY="0"
 _env_raw="${OPSLET_INSTALL_SKIP_VERIFY:-}"
 if [ -n "$_env_raw" ]; then
     SKIP_VERIFY="$(parse_bool OPSLET_INSTALL_SKIP_VERIFY "$_env_raw")"
+fi
+INSECURE="0"
+_env_raw="${OPSLET_INSTALL_INSECURE:-}"
+if [ -n "$_env_raw" ]; then
+    INSECURE="$(parse_bool OPSLET_INSTALL_INSECURE "$_env_raw")"
 fi
 UNINSTALL="0"
 _env_raw="${OPSLET_INSTALL_UNINSTALL:-}"
@@ -1303,6 +1337,10 @@ while [ "$#" -gt 0 ]; do
         --skip-verify)
             reject_flag_value "$_opt" "$_has_eq"
             SKIP_VERIFY="1"
+            ;;
+        --insecure)
+            reject_flag_value "$_opt" "$_has_eq"
+            INSECURE="1"
             ;;
         --uninstall)
             reject_flag_value "$_opt" "$_has_eq"
@@ -1569,6 +1607,9 @@ if [ -n "$ARCHIVE_PATH" ]; then
     log_warn "installing from local archive ${ARCHIVE_FILE}; skipping remote SHA256SUMS.txt verification"
 else
     detect_downloader
+    if [ "$INSECURE" = "1" ]; then
+        log_warn "HTTPS certificate verification is disabled (--insecure)"
+    fi
     if [ "$VERSION" = "latest" ]; then
         resolve_latest_version
     else

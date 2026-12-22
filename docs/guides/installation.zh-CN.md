@@ -146,6 +146,7 @@ curl -fsSL https://github.com/opslet/opslet/releases/latest/download/install.sh 
 | `OPSLET_INSTALL_BASE_URL` | `--base-url <url>` | `-BaseUrl <url>` | `https://github.com/opslet/opslet/releases`；自定义镜像或内网源基址 |
 | `OPSLET_INSTALL_ARCHIVE` | `--archive <path>` | `-Archive <path>` | 空；指定本地 `.tar.gz` / `.zip` 发布包执行离线安装 |
 | `OPSLET_INSTALL_SKIP_VERIFY` | `--skip-verify` | `-SkipVerify` | `0`；跳过远端 `SHA256SUMS.txt` 校验 |
+| `OPSLET_INSTALL_INSECURE` | `--insecure` | `-Insecure` | `0`；跳过安装脚本下载阶段的 HTTPS 证书校验（不会写入 `opslet.conf` 的 `tls_insecure`） |
 | `OPSLET_INSTALL_ADD_PATH` | — | `-AddPath` / `-NoPath` | `1`（仅 Windows）；是否将安装目录加入系统 `PATH` |
 | `OPSLET_INSTALL_UNINSTALL` | `--uninstall` | `-Uninstall` | `0`；停止并删除服务及已安装二进制 |
 | `OPSLET_INSTALL_PURGE` | `--purge` | `-Purge` | `0`；配合卸载一并删除配置文件、`<config>.bak.*` 备份及空配置目录 |
@@ -226,6 +227,24 @@ curl -fsSL https://github.com/opslet/opslet/releases/latest/download/install.sh 
 - **整文件重写配置**：安装时传入 `--force-config`（`-ForceConfig`）会先备份旧配置再重写整个 `opslet.conf`；若未显式传入 `--token` / `OPSLET_TOKEN`，脚本自动继承旧 `key=value` 配置中的 `token`，避免误重置密钥。
 - **原地升级**：重新执行安装脚本（可配合 `--version <tag>` 指定版本或 `--tls mbedtls` 切换 TLS 变体）。脚本会自动替换二进制文件（Windows 会先停止已有计划任务和占用进程）、保留现有 `opslet.conf` 并重启服务。
 - **自定义镜像 / 内网源**：传入 `--base-url <url>`（或 `OPSLET_INSTALL_BASE_URL`），目标地址按 `<base-url>/download/<version>/opslet-<version>-<os>-<arch>.<ext>` 与 `SHA256SUMS.txt` 提供文件即可。若静态镜像不支持 `/latest` 重定向，需同时指定 `--version <tag>`。
+- **自签证书内网源 / 缺少 CA 根证书的精简设备**：仅建议在可信内网且不便安装 CA 证书时使用，传入 `--insecure`（`-Insecure` / `OPSLET_INSTALL_INSECURE=1`）跳过安装脚本下载阶段的 HTTPS 校验（外层拉取脚本本身需配合 `-k` / `--no-check-certificate` / `-SkipCertificateCheck`）。该选项不会影响 `opslet.conf` 中的 `tls_insecure`：
+  ```sh
+  # Linux / OpenWrt（curl）
+  curl -fsSLk https://mirror.internal/opslet/releases/latest/download/install.sh \
+    | sudo sh -s -- --insecure --base-url https://mirror.internal/opslet/releases
+
+  # OpenWrt / 精简 Linux（wget）
+  wget --no-check-certificate -qO- https://mirror.internal/opslet/releases/latest/download/install.sh \
+    | sh -s -- --insecure --base-url https://mirror.internal/opslet/releases
+  ```
+  ```powershell
+  # Windows（PowerShell 7+）
+  $env:OPSLET_INSTALL_INSECURE = '1'
+  $env:OPSLET_INSTALL_BASE_URL = 'https://mirror.internal/opslet/releases'
+  irm -SkipCertificateCheck https://mirror.internal/opslet/releases/latest/download/install.ps1 | iex
+  Remove-Item Env:OPSLET_INSTALL_INSECURE, Env:OPSLET_INSTALL_BASE_URL -ErrorAction SilentlyContinue
+  ```
+  在 Windows PowerShell 5.1 下（`Invoke-RestMethod` 不支持 `-SkipCertificateCheck`），可先下载脚本到本地（如 `curl.exe -fsSLk -o install.ps1 https://mirror.internal/opslet/releases/latest/download/install.ps1`），再执行 `.\install.ps1 -Insecure -BaseUrl https://mirror.internal/opslet/releases`。
 - **离线归档安装**：将发布压缩包拷贝至目标主机后，通过 `--archive <path>`（或 `OPSLET_INSTALL_ARCHIVE`）直接安装：
   ```sh
   sudo sh install.sh --archive ./opslet-v0.1.0-linux-mipsle.tar.gz --tls builtin

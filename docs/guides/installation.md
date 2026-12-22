@@ -146,6 +146,7 @@ Every option can be controlled via environment variables or CLI flags. Precedenc
 | `OPSLET_INSTALL_BASE_URL` | `--base-url <url>` | `-BaseUrl <url>` | `https://github.com/opslet/opslet/releases`; custom mirror or internal release host |
 | `OPSLET_INSTALL_ARCHIVE` | `--archive <path>` | `-Archive <path>` | Empty; offline installation from a local `.tar.gz` / `.zip` archive |
 | `OPSLET_INSTALL_SKIP_VERIFY` | `--skip-verify` | `-SkipVerify` | `0`; skip remote `SHA256SUMS.txt` verification |
+| `OPSLET_INSTALL_INSECURE` | `--insecure` | `-Insecure` | `0`; skip HTTPS certificate verification when downloading release files (does not set agent `tls_insecure` in `opslet.conf`) |
 | `OPSLET_INSTALL_ADD_PATH` | — | `-AddPath` / `-NoPath` | `1` (Windows only); add `BinDir` to system `PATH` |
 | `OPSLET_INSTALL_UNINSTALL` | `--uninstall` | `-Uninstall` | `0`; stop/remove service and installed binaries |
 | `OPSLET_INSTALL_PURGE` | `--purge` | `-Purge` | `0`; with uninstall, also remove config file, `<config>.bak.*` backups, and empty config dir |
@@ -226,6 +227,24 @@ For full configuration semantics and validation rules, see [../reference/cli-and
 - **Full config rewrite**: Pass `--force-config` (`-ForceConfig`) during installation to back up and rewrite `opslet.conf` from scratch; if `--token` / `OPSLET_TOKEN` is omitted, the existing `token` from the previous `key=value` config is preserved automatically.
 - **Upgrade in place**: Re-run the installer (optionally pinning `--version <tag>` or switching `--tls mbedtls`). Binaries are replaced cleanly (on Windows the existing task and `opslet.exe` process are stopped first), the existing `opslet.conf` is preserved, and the service is restarted.
 - **Custom mirror / internal server**: Pass `--base-url <url>` (or `OPSLET_INSTALL_BASE_URL`) pointing to a host mirroring `<base-url>/download/<version>/opslet-<version>-<os>-<arch>.<ext>` and `SHA256SUMS.txt`. When using a static mirror without `/latest` redirect support, pass `--version <tag>` explicitly.
+- **Self-signed HTTPS mirrors / minimal hosts without CA bundles**: Only in trusted networks where installing CA certificates is impractical, pass `--insecure` (`-Insecure` / `OPSLET_INSTALL_INSECURE=1`) to skip HTTPS certificate verification during installer downloads (and add `-k` / `--no-check-certificate` / `-SkipCertificateCheck` to the outer command fetching the script itself). This does not modify `tls_insecure` in `opslet.conf`:
+  ```sh
+  # Linux / OpenWrt (curl)
+  curl -fsSLk https://mirror.internal/opslet/releases/latest/download/install.sh \
+    | sudo sh -s -- --insecure --base-url https://mirror.internal/opslet/releases
+
+  # OpenWrt / minimal Linux (wget)
+  wget --no-check-certificate -qO- https://mirror.internal/opslet/releases/latest/download/install.sh \
+    | sh -s -- --insecure --base-url https://mirror.internal/opslet/releases
+  ```
+  ```powershell
+  # Windows (PowerShell 7+)
+  $env:OPSLET_INSTALL_INSECURE = '1'
+  $env:OPSLET_INSTALL_BASE_URL = 'https://mirror.internal/opslet/releases'
+  irm -SkipCertificateCheck https://mirror.internal/opslet/releases/latest/download/install.ps1 | iex
+  Remove-Item Env:OPSLET_INSTALL_INSECURE, Env:OPSLET_INSTALL_BASE_URL -ErrorAction SilentlyContinue
+  ```
+  On Windows PowerShell 5.1 (`Invoke-RestMethod` does not support `-SkipCertificateCheck`), download the script first (e.g. with `curl.exe -fsSLk -o install.ps1 https://mirror.internal/opslet/releases/latest/download/install.ps1`) and then run `.\install.ps1 -Insecure -BaseUrl https://mirror.internal/opslet/releases`.
 - **Offline archive**: Transfer the release `.tar.gz` or `.zip` file to the target host and pass `--archive <path>` (or `OPSLET_INSTALL_ARCHIVE`):
   ```sh
   sudo sh install.sh --archive ./opslet-v0.1.0-linux-mipsle.tar.gz --tls builtin
