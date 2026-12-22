@@ -4,16 +4,115 @@
 
 <h1 align="center">opslet</h1>
 
+<p align="center">
+  <strong>通过 MQTT 穿透双端 NAT 纳管设备 —— 零依赖纯 C11 单文件受控端，无需公网 IP、无需 VPN、无需部署服务端。</strong>
+</p>
+
 <p align="center"><a href="README.md">English</a> | 简体中文</p>
 
-基于 C11 的轻量级远程运维受控端（`opslet`）与命令行控制端（`opsctl`），零外部运行时依赖，面向服务器、边缘网关、嵌入式设备（如 MIPS / OpenWrt）与 Linux / Windows 主机，提供远程命令执行、流式输出交互与大文件传输能力。
+`opslet` 是一套面向服务器、边缘网关与嵌入式设备（含 MIPS / OpenWrt）的轻量级远程运维受控端（`opslet`）与命令行工具（`opsctl`）。通过 **MQTT 双端 NAT 穿透**、反向回连或直连模式，直接使用**单文件 Web 控制台**、**`opsctl` CLI** 或 **Python / Node.js SDK**，即可完成流式远程命令执行与大文件断点续传。
 
-## 解决什么问题
+## 核心特性
 
-- **复杂网络与 NAT 穿透**：除正向直连(http/websocket)外，还支持受控端主动回连控制中心(http/websocket)，也支持通过 MQTT Broker 纳管。
-- **边缘与嵌入式资源受限**：纯 C11 实现，通过 CMake 选项与内置 Profile 在编译期按需裁剪传输协议与 TLS 后端，支持 Linux 静态 musl（`amd64` / `mipsle`）与 Windows MinGW-w64（`amd64`）单文件交叉编译。
-- **远程执行与大文件传输不可靠**：无 PTY 远程命令与脚本执行、流式输出、`stdin` 交互与进程树强杀；支持全协议分段 SHA-256 校验、原子落盘与断点续传（`--resume`）。
-- **跨网传输与权限安全**：默认启用全协议 AK/SK（`HMAC-SHA256`）双向校验与防重放，支持系统 OpenSSL / Mbed TLS / 内置轻量 TLS 1.3 与 mTLS，并提供 `--root-dir` 目录访问隔离。
+- **双端 NAT 穿透，零后端即管**：受控端与单文件 Web 控制台（或 `opsctl`）接入同一个 MQTT Broker 即可跨内网直控，无需公网 IP、端口映射、VPN 或自建后端；同时内置反向回连与正向直连模式。
+- **纯 C11 单文件，零运行时依赖**：编译期按需裁剪传输协议与 TLS 后端（无 TLS / 内置轻量 TLS 1.3 / Mbed TLS / OpenSSL），提供 Linux 静态 musl（`amd64`、`mipsle` / OpenWrt）与 Windows（`amd64`）单文件二进制。
+- **可靠的远程执行与大文件传输**：支持流式输出、`stdin` 交互与进程树强杀；全协议（含 MQTT）支持分段 SHA-256 校验、原子落盘与断点续传（`--resume`）。
+- **跨网默认安全**：默认强制全协议 AK/SK（`HMAC-SHA256`）双向认证与防重放，配合 TLS / mTLS 与 `--root-dir` 目录隔离，即便经由共享 MQTT Broker 也能防止伪造注入。
+- **开箱即用，也可嵌入平台**：零散设备直接用单文件 Web 控制台或 `opsctl` 操控；规模化纳管可通过官方 Python（`opslet-sdk`）/ Node.js（`@opslet/sdk`）SDK 嵌入自有业务系统。
+
+## 30 秒快速体验（MQTT 双端 NAT 穿透）
+
+无需公网 IP、无需端口映射、无需自建任何服务端——在目标主机安装受控端后，配合公共测试 MQTT Broker 与在线单文件 Web 控制台，即可立即体验跨双端 NAT 纳管：
+
+### 1. 安装并启动受控端，生成预填链接
+
+根据受控端系统运行对应命令。安装脚本会自动生成随机 Token 并在末尾打印，同时输出一条带预填参数的 Web 控制台链接（链接中不含 Token）：
+
+**Linux**
+
+```sh
+PREFIX="opslet-demo-$(openssl rand -hex 4)"
+curl -fsSL https://github.com/opslet/opslet/releases/latest/download/install.sh \
+  | sudo sh -s -- \
+    --id demo-node \
+    --mqtt mqtts://broker.emqx.io:8883 \
+    --mqtt-prefix "$PREFIX" \
+  && printf '\nWeb 控制台预填链接：\nhttps://opslet.github.io/web-console/#add?transport=mqtt&endpoint=wss://broker.emqx.io:8084/mqtt&node=demo-node&prefix=%s&name=demo-node\n' "$PREFIX"
+```
+
+**OpenWrt**（需固件支持 HTTPS，即 `libustream` + `ca-bundle`；极简固件请使用 `--archive` 离线安装）
+
+```sh
+PREFIX="opslet-demo-$(dd if=/dev/urandom bs=4 count=1 2>/dev/null | hexdump -ve '1/1 "%02x"')"
+uclient-fetch -qO- https://github.com/opslet/opslet/releases/latest/download/install.sh \
+  | sh -s -- \
+    --id demo-node \
+    --mqtt mqtts://broker.emqx.io:8883 \
+    --mqtt-prefix "$PREFIX" \
+  && printf '\nWeb 控制台预填链接：\nhttps://opslet.github.io/web-console/#add?transport=mqtt&endpoint=wss://broker.emqx.io:8084/mqtt&node=demo-node&prefix=%s&name=demo-node\n' "$PREFIX"
+```
+
+**Windows**（请以管理员身份打开 PowerShell 执行）
+
+```powershell
+$env:OPSLET_NODE_ID = 'demo-node'
+$env:OPSLET_MQTT = 'mqtts://broker.emqx.io:8883'
+$env:OPSLET_MQTT_PREFIX = "opslet-demo-$([guid]::NewGuid().ToString('N').Substring(0, 8))"
+irm https://github.com/opslet/opslet/releases/latest/download/install.ps1 | iex
+Write-Host "`nWeb 控制台预填链接："
+Write-Host "https://opslet.github.io/web-console/#add?transport=mqtt&endpoint=wss://broker.emqx.io:8084/mqtt&node=demo-node&prefix=${env:OPSLET_MQTT_PREFIX}&name=demo-node"
+```
+
+### 2. 打开链接，粘贴 Token 即可控制
+
+1. 在浏览器中打开第 1 步输出的预填链接，页面会自动弹出「添加节点」表单，并预填好相关配置和节点名称。
+2. 粘贴第 1 步输出的随机 **Token**，点击 **保存** 并连接节点。
+3. 连接成功后，即可在浏览器中直接执行流式命令、交互输入 Stdin，或拖拽上传/下载大文件。
+
+### 3. 体验结束：一键清理，或切换自建 Broker
+
+彻底卸载并清理配置：
+
+```sh
+# Linux
+curl -fsSL https://github.com/opslet/opslet/releases/latest/download/install.sh \
+  | sudo sh -s -- --uninstall --purge
+
+# OpenWrt
+uclient-fetch -qO- https://github.com/opslet/opslet/releases/latest/download/install.sh \
+  | sh -s -- --uninstall --purge
+```
+
+```powershell
+# Windows（管理员权限 PowerShell）
+$env:OPSLET_INSTALL_UNINSTALL = '1'; $env:OPSLET_INSTALL_PURGE = '1'
+irm https://github.com/opslet/opslet/releases/latest/download/install.ps1 | iex
+```
+
+或保留现有 Token，直接切换到自建 Mosquitto / EMQX 进入生产：
+
+```sh
+# Linux
+curl -fsSL https://github.com/opslet/opslet/releases/latest/download/install.sh \
+  | sudo sh -s -- --update-config --mqtt mqtts://your-broker.example.com:8883 --unset mqtt_prefix
+
+# OpenWrt
+uclient-fetch -qO- https://github.com/opslet/opslet/releases/latest/download/install.sh \
+  | sh -s -- --update-config --mqtt mqtts://your-broker.example.com:8883 --unset mqtt_prefix
+```
+
+```powershell
+# Windows（管理员权限 PowerShell）
+$env:OPSLET_INSTALL_UPDATE_CONFIG = '1'
+$env:OPSLET_MQTT = 'mqtts://your-broker.example.com:8883'
+$env:OPSLET_INSTALL_UNSET = 'mqtt_prefix'
+irm https://github.com/opslet/opslet/releases/latest/download/install.ps1 | iex
+```
+
+> **关于公共 MQTT Broker 的安全说明**
+>
+> - **链路与防伪造**：默认使用 `mqtts://`（8883）与 `wss://`（8084）加密传输，并强制启用全协议 AK/SK（`HMAC-SHA256`）双向认证与防重放；配合随机 `--mqtt-prefix` 及 `client_id` 前缀隔离，共享 Broker 上的其他用户无法撞车或注入命令。
+> - **适用边界**：`broker.emqx.io` 为公开共享测试服务且无 ACL 隔离，Broker 运营方仍可见消息载荷。**仅限快速体验，切勿用于生产环境或传输敏感数据**；生产使用请切换为自建 Mosquitto / EMQX 或私有云 MQTT。
 
 ## 架构与通信方式
 

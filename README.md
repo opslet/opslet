@@ -4,16 +4,115 @@
 
 <h1 align="center">opslet</h1>
 
+<p align="center">
+  <strong>Manage Linux, Windows &amp; OpenWrt devices behind double NAT — via MQTT, with a zero-dependency C11 agent and no server to deploy.</strong>
+</p>
+
 <p align="center">English | <a href="README.zh-CN.md">简体中文</a></p>
 
-Lightweight C11-based remote operations agent (`opslet`) and CLI control client (`opsctl`) with zero external runtime dependencies. Built for servers, edge gateways, embedded devices (such as MIPS / OpenWrt), and Linux / Windows hosts, providing remote command execution, streaming interactive I/O, and large-file transfer.
+`opslet` is a lightweight C11 remote operations agent (`opslet`) and CLI (`opsctl`) for servers, edge gateways, and embedded devices (including MIPS / OpenWrt). Run streaming commands and transfer large files with resumable SHA-256 verification directly from a **single-file Web Console**, the **`opsctl` CLI**, or embeddable **Python / Node.js SDKs** — over MQTT, reverse outbound connections, or direct HTTP/WebSocket.
 
-## Problems Solved
+## Highlights
 
-- **Complex networks & NAT traversal**: In addition to Direct Connection (HTTP/WebSocket), the agent supports outbound Reverse Console Connection (HTTP/WebSocket) to a control hub as well as management over an MQTT Broker.
-- **Resource-constrained edge & embedded targets**: Pure C11 implementation with compile-time transport and TLS backend pruning via CMake options and built-in profiles. Supports single-binary cross-compilation for static Linux musl (`amd64` / `mipsle`) and Windows MinGW-w64 (`amd64`).
-- **Unreliable remote execution & large-file transfer**: Non-PTY remote command and script execution, streaming output, `stdin` interaction, and process-tree termination; chunked SHA-256 verification across all transports, atomic write, and resumable transfer (`--resume`).
-- **Cross-network transport & access security**: Mandatory cross-protocol AK/SK (`HMAC-SHA256`) mutual authentication and anti-replay by default; supports system OpenSSL / Mbed TLS / built-in lightweight TLS 1.3 and mTLS, plus `--root-dir` directory isolation.
+- **Double-NAT management with zero backend**: Point both `opslet` and the browser-based single-file Web Console (or `opsctl`) at any MQTT broker to manage devices across separate private networks — no public IP, port forwarding, VPN, or control server required. Direct HTTP/WS and Reverse Console modes are also built in.
+- **Zero-dependency C11 single binary**: Pure C11 with compile-time protocol and TLS pruning (`none` / built-in TLS 1.3 / Mbed TLS / OpenSSL). Ships as static binaries for Linux musl (`amd64`, `mipsle` / OpenWrt) and Windows (`amd64`).
+- **Reliable remote exec & large-file transfer**: Streaming stdout/stderr, interactive `stdin`, and full process-tree termination; chunked SHA-256 verification, atomic writes, and resumable transfers (`--resume`) across every transport — including MQTT.
+- **Secure over untrusted networks by default**: Mandatory cross-protocol AK/SK (`HMAC-SHA256`) mutual authentication and anti-replay protection out of the box, plus TLS / mTLS and `--root-dir` filesystem isolation.
+- **Standalone or embeddable**: Use immediately with `opsctl` or the offline single-file Web Console, or integrate fleet management into your own platform via the Python (`opslet-sdk`) and Node.js (`@opslet/sdk`) SDKs.
+
+## Try It in 30 Seconds (Double-NAT via MQTT)
+
+No public IP, no port forwarding, and no server to deploy — install the agent on any target host and pair the public EMQX test broker with the hosted single-file Web Console to manage machines behind double NAT right away:
+
+### 1. Install and start the agent, then get a prefilled console link
+
+Run the command for your target platform. The installer automatically generates a random token, prints it at the end, and outputs a prefilled Web Console link (the link does not include the token):
+
+**Linux**
+
+```sh
+PREFIX="opslet-demo-$(openssl rand -hex 4)"
+curl -fsSL https://github.com/opslet/opslet/releases/latest/download/install.sh \
+  | sudo sh -s -- \
+    --id demo-node \
+    --mqtt mqtts://broker.emqx.io:8883 \
+    --mqtt-prefix "$PREFIX" \
+  && printf '\nWeb Console prefill link:\nhttps://opslet.github.io/web-console/#add?transport=mqtt&endpoint=wss://broker.emqx.io:8084/mqtt&node=demo-node&prefix=%s&name=demo-node\n' "$PREFIX"
+```
+
+**OpenWrt** (requires HTTPS support in firmware, i.e., `libustream` + `ca-bundle`; for minimal firmware, install offline with `--archive`)
+
+```sh
+PREFIX="opslet-demo-$(dd if=/dev/urandom bs=4 count=1 2>/dev/null | hexdump -ve '1/1 "%02x"')"
+uclient-fetch -qO- https://github.com/opslet/opslet/releases/latest/download/install.sh \
+  | sh -s -- \
+    --id demo-node \
+    --mqtt mqtts://broker.emqx.io:8883 \
+    --mqtt-prefix "$PREFIX" \
+  && printf '\nWeb Console prefill link:\nhttps://opslet.github.io/web-console/#add?transport=mqtt&endpoint=wss://broker.emqx.io:8084/mqtt&node=demo-node&prefix=%s&name=demo-node\n' "$PREFIX"
+```
+
+**Windows** (run in elevated PowerShell)
+
+```powershell
+$env:OPSLET_NODE_ID = 'demo-node'
+$env:OPSLET_MQTT = 'mqtts://broker.emqx.io:8883'
+$env:OPSLET_MQTT_PREFIX = "opslet-demo-$([guid]::NewGuid().ToString('N').Substring(0, 8))"
+irm https://github.com/opslet/opslet/releases/latest/download/install.ps1 | iex
+Write-Host "`nWeb Console prefill link:"
+Write-Host "https://opslet.github.io/web-console/#add?transport=mqtt&endpoint=wss://broker.emqx.io:8084/mqtt&node=demo-node&prefix=${env:OPSLET_MQTT_PREFIX}&name=demo-node"
+```
+
+### 2. Open the link, paste the Token, and connect
+
+1. Open the prefilled link from step 1 in your browser. The "Add Node" dialog opens automatically with the connection settings and node name prefilled.
+2. Paste the random **Token** printed in step 1, click **Save**, and connect to the node.
+3. Once connected, run streaming commands, send interactive `stdin`, or drag-and-drop large file transfers right from your browser.
+
+### 3. Clean up — or switch to your own broker
+
+Uninstall completely and purge configuration:
+
+```sh
+# Linux
+curl -fsSL https://github.com/opslet/opslet/releases/latest/download/install.sh \
+  | sudo sh -s -- --uninstall --purge
+
+# OpenWrt
+uclient-fetch -qO- https://github.com/opslet/opslet/releases/latest/download/install.sh \
+  | sh -s -- --uninstall --purge
+```
+
+```powershell
+# Windows (elevated PowerShell)
+$env:OPSLET_INSTALL_UNINSTALL = '1'; $env:OPSLET_INSTALL_PURGE = '1'
+irm https://github.com/opslet/opslet/releases/latest/download/install.ps1 | iex
+```
+
+Or keep your existing token and switch to a self-hosted Mosquitto / EMQX broker for production:
+
+```sh
+# Linux
+curl -fsSL https://github.com/opslet/opslet/releases/latest/download/install.sh \
+  | sudo sh -s -- --update-config --mqtt mqtts://your-broker.example.com:8883 --unset mqtt_prefix
+
+# OpenWrt
+uclient-fetch -qO- https://github.com/opslet/opslet/releases/latest/download/install.sh \
+  | sh -s -- --update-config --mqtt mqtts://your-broker.example.com:8883 --unset mqtt_prefix
+```
+
+```powershell
+# Windows (elevated PowerShell)
+$env:OPSLET_INSTALL_UPDATE_CONFIG = '1'
+$env:OPSLET_MQTT = 'mqtts://your-broker.example.com:8883'
+$env:OPSLET_INSTALL_UNSET = 'mqtt_prefix'
+irm https://github.com/opslet/opslet/releases/latest/download/install.ps1 | iex
+```
+
+> **Public MQTT broker notice**
+>
+> - **Transport & anti-spoofing**: Uses `mqtts://` (8883) and `wss://` (8084) encryption with mandatory cross-protocol AK/SK (`HMAC-SHA256`) mutual authentication and anti-replay protection. Together with a random `--mqtt-prefix` and `client_id` prefix isolation, other users on the shared broker cannot collide with or inject commands into your node.
+> - **Scope**: `broker.emqx.io` is a shared public test broker without ACL isolation and its operator can still observe payloads. **For quick evaluation only — do not use for production workloads or sensitive data.** Switch to a self-hosted Mosquitto / EMQX or private MQTT broker for production.
 
 ## Architecture & Communication Modes
 
