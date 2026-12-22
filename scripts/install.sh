@@ -108,10 +108,16 @@ Agent config options written to opslet.conf (reuse OPSLET_* environment variable
 EOF
 }
 
+to_lower() {
+    # BusyBox tr on OpenWrt may be built without FEATURE_TR_CLASSES ([:upper:]/[:lower:]).
+    # shellcheck disable=SC2018,SC2019
+    printf '%s' "$1" | LC_ALL=C tr 'A-Z' 'a-z'
+}
+
 parse_bool() {
     _pb_name="$1"
     _pb_raw="$2"
-    _pb_lc="$(printf '%s' "$_pb_raw" | tr '[:upper:]' '[:lower:]')"
+    _pb_lc="$(to_lower "$_pb_raw")"
     case "$_pb_lc" in
         1|true|yes|on)
             printf '1'
@@ -267,6 +273,8 @@ detect_init_system() {
 detect_downloader() {
     if command -v curl >/dev/null 2>&1; then
         DOWNLOADER="curl"
+    elif command -v uclient-fetch >/dev/null 2>&1; then
+        DOWNLOADER="uclient-fetch"
     elif command -v wget >/dev/null 2>&1; then
         DOWNLOADER="wget"
     else
@@ -278,11 +286,16 @@ download_file() {
     _df_url="$1"
     _df_dst="$2"
     if [ "$DOWNLOADER" = "curl" ]; then
-        curl -fsSL -o "$_df_dst" "$_df_url" || die "failed to download ${_df_url}"
+        curl -fsSL --connect-timeout 15 --max-time 300 -o "$_df_dst" "$_df_url" \
+            || die "failed to download ${_df_url} (check network or set https_proxy, or use --base-url <mirror> / --archive <path>)"
+    elif [ "$DOWNLOADER" = "uclient-fetch" ]; then
+        uclient-fetch -q -T 30 -O "$_df_dst" "$_df_url" \
+            || die "failed to download ${_df_url} (check network or set https_proxy, or use --base-url <mirror> / --archive <path>)"
     elif [ "$DOWNLOADER" = "wget" ]; then
-        wget -q -O "$_df_dst" "$_df_url" || die "failed to download ${_df_url}"
+        wget -q -T 30 -O "$_df_dst" "$_df_url" \
+            || die "failed to download ${_df_url} (check network or set https_proxy, or use --base-url <mirror> / --archive <path>)"
     else
-        die "neither curl nor wget is available; install one or use --archive for offline installation"
+        die "none of curl, uclient-fetch, or wget is available; install one or use --archive for offline installation"
     fi
 }
 
@@ -290,6 +303,8 @@ extract_tag_from_url() {
     case "$1" in
         */tag/*)
             _et_ver="${1##*/tag/}"
+            _et_ver="${_et_ver%% *}"
+            _et_ver="${_et_ver%%"$TAB"*}"
             _et_ver="${_et_ver%%\?*}"
             _et_ver="${_et_ver%%#*}"
             _et_ver="${_et_ver%%/*}"
@@ -304,23 +319,29 @@ resolve_latest_version() {
     _rl_ver=""
 
     if [ "$DOWNLOADER" = "curl" ]; then
-        _rl_final="$(curl -fsSL -o /dev/null -w '%{url_effective}' "$_rl_latest_url" 2>/dev/null || true)"
+        _rl_final="$(curl -fsSL --connect-timeout 15 --max-time 30 -o /dev/null -w '%{url_effective}' "$_rl_latest_url" 2>/dev/null || true)"
         _rl_ver="$(extract_tag_from_url "$_rl_final")"
         if [ -z "$_rl_ver" ]; then
-            _rl_ver="$(curl -fsSL "$_rl_latest_url" 2>/dev/null | sed -n 's|.*/releases/tag/\([^"'\''/?#&<>[:space:]]*\).*|\1|p' | head -n 1 || true)"
+            _rl_ver="$(curl -fsSL --connect-timeout 15 --max-time 30 "$_rl_latest_url" 2>/dev/null | sed -n 's|.*/releases/tag/\([^"'\''/?#&<>[:space:]]*\).*|\1|p' | head -n 1 || true)"
+        fi
+    elif [ "$DOWNLOADER" = "uclient-fetch" ]; then
+        _rl_final="$(uclient-fetch -T 30 -O /dev/null "$_rl_latest_url" 2>&1 | sed -n 's/^Redirected to \([^[:space:]]*\).*/\1/p' | tr -d '\r' | tail -n 1 || true)"
+        _rl_ver="$(extract_tag_from_url "$_rl_final")"
+        if [ -z "$_rl_ver" ]; then
+            _rl_ver="$(uclient-fetch -q -T 30 -O - "$_rl_latest_url" 2>/dev/null | sed -n 's|.*/releases/tag/\([^"'\''/?#&<>[:space:]]*\).*|\1|p' | head -n 1 || true)"
         fi
     elif [ "$DOWNLOADER" = "wget" ]; then
-        _rl_final="$(wget -qS --spider "$_rl_latest_url" 2>&1 | sed -n 's/^[[:space:]]*[Ll]ocation:[[:space:]]*//p' | tr -d '\r' | tail -n 1 || true)"
+        _rl_final="$(wget -qS -T 30 --spider "$_rl_latest_url" 2>&1 | sed -n 's/^[[:space:]]*[Ll]ocation:[[:space:]]*//p' | tr -d '\r' | tail -n 1 || true)"
         _rl_ver="$(extract_tag_from_url "$_rl_final")"
         if [ -z "$_rl_ver" ]; then
-            _rl_ver="$(wget -q -O - "$_rl_latest_url" 2>/dev/null | sed -n 's|.*/releases/tag/\([^"'\''/?#&<>[:space:]]*\).*|\1|p' | head -n 1 || true)"
+            _rl_ver="$(wget -q -T 30 -O - "$_rl_latest_url" 2>/dev/null | sed -n 's|.*/releases/tag/\([^"'\''/?#&<>[:space:]]*\).*|\1|p' | head -n 1 || true)"
         fi
     else
-        die "neither curl nor wget is available; install one or use --archive for offline installation"
+        die "none of curl, uclient-fetch, or wget is available; install one or use --archive for offline installation"
     fi
 
     if [ -z "$_rl_ver" ]; then
-        die "failed to resolve latest release tag from ${_rl_latest_url}; specify --version <tag> explicitly"
+        die "failed to resolve latest release tag from ${_rl_latest_url}; specify --version <tag>, set https_proxy, or use --base-url <mirror> / --archive <path>"
     fi
     check_no_crlf "resolved version" "$_rl_ver"
     RESOLVED_VERSION="$_rl_ver"
@@ -355,8 +376,8 @@ verify_checksum() {
         die "no SHA-256 verification tool found (sha256sum/shasum/openssl); install one or pass --skip-verify"
     fi
 
-    _vc_expected_lc="$(printf '%s' "$_vc_expected" | tr '[:upper:]' '[:lower:]')"
-    _vc_actual_lc="$(printf '%s' "$_vc_actual" | tr '[:upper:]' '[:lower:]')"
+    _vc_expected_lc="$(to_lower "$_vc_expected")"
+    _vc_actual_lc="$(to_lower "$_vc_actual")"
     if [ "$_vc_expected_lc" != "$_vc_actual_lc" ]; then
         die "SHA-256 checksum mismatch for ${_vc_name} (expected ${_vc_expected_lc}, got ${_vc_actual_lc})"
     fi
@@ -713,7 +734,11 @@ restart_existing_service() {
         fi
     elif [ "$INIT_SYSTEM" = "procd" ]; then
         if [ -x "/etc/init.d/${SERVICE_NAME}" ]; then
-            "/etc/init.d/${SERVICE_NAME}" restart
+            if "/etc/init.d/${SERVICE_NAME}" running >/dev/null 2>&1; then
+                "/etc/init.d/${SERVICE_NAME}" restart
+            else
+                "/etc/init.d/${SERVICE_NAME}" start
+            fi
             sleep 1
             if "/etc/init.d/${SERVICE_NAME}" running >/dev/null 2>&1; then
                 log_info "restarted OpenWrt procd service '${SERVICE_NAME}'"
@@ -936,7 +961,11 @@ start_service() {
 EOF
     chmod 0755 "$_ip_init"
     "$_ip_init" enable
-    "$_ip_init" restart
+    if "$_ip_init" running >/dev/null 2>&1; then
+        "$_ip_init" restart
+    else
+        "$_ip_init" start
+    fi
     sleep 1
     if "$_ip_init" running >/dev/null 2>&1; then
         log_info "OpenWrt procd service '${SERVICE_NAME}' is running"
@@ -1447,7 +1476,7 @@ check_no_crlf "--version" "$VERSION"
 check_no_crlf "--base-url" "$BASE_URL"
 check_no_crlf "--archive" "$ARCHIVE_PATH"
 
-TLS_VARIANT="$(printf '%s' "$TLS_VARIANT" | tr '[:upper:]' '[:lower:]')"
+TLS_VARIANT="$(to_lower "$TLS_VARIANT")"
 case "$TLS_VARIANT" in
     none|builtin|mbedtls) ;;
     *)
