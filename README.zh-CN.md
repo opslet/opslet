@@ -114,6 +114,22 @@ irm https://github.com/opslet/opslet/releases/latest/download/install.ps1 | iex
 > - **链路与防伪造**：默认使用 `mqtts://`（8883）与 `wss://`（8084）加密传输，并强制启用全协议 AK/SK（`HMAC-SHA256`）双向认证与防重放；配合随机 `--mqtt-prefix` 及 `client_id` 前缀隔离，共享 Broker 上的其他用户无法撞车或注入命令。
 > - **适用边界**：`broker.emqx.io` 为公开共享测试服务且无 ACL 隔离，Broker 运营方仍可见消息载荷。**仅限快速体验，切勿用于生产环境或传输敏感数据**；生产使用请切换为自建 Mosquitto / EMQX 或私有云 MQTT。
 
+## 为什么选择 opslet
+
+| 能力维度 | opslet | SSH + frp | Tailscale | rtty | Ansible |
+| :--- | :---: | :---: | :---: | :---: | :---: |
+| 跨双端 NAT（免自建专有中继服务端） | ✅ | ❌ | ✅ | ❌ | ❌ |
+| 轻量 C 单文件（低配 OpenWrt 友好） | ✅ | ❌ | ❌ | ✅ | ❌ |
+| 跨平台覆盖（Linux / Windows / OpenWrt） | ✅ | ⚠️ | ⚠️ | ❌ | ❌ |
+| 大文件断点续传（分段 SHA-256 校验） | ✅ | ⚠️ | ❌ | ❌ | ❌ |
+| 零后端单文件 Web 控制台 | ✅ | ❌ | ❌ | ❌ | ❌ |
+| 平台集成 SDK（Python / Node.js） | ✅ | ❌ | ❌ | ❌ | ⚠️ |
+| 全屏交互式 PTY 终端（`vim` / `htop`） | ❌ | ✅ | ✅ | ✅ | ❌ |
+| 三层虚拟组网 / 任意端口转发 | ❌ | ✅ | ✅ | ❌ | ❌ |
+| 声明式配置编排 | ❌ | ❌ | ❌ | ❌ | ✅ |
+
+> ✅ 原生支持 · ⚠️ 部分支持或需额外配置/工具 · ❌ 不支持或非设计目标（`opslet` 跨双端 NAT 复用任意标准 MQTT Broker，无需自建专有服务端）
+
 ## 架构与通信方式
 
 ### 模式一：正向直连

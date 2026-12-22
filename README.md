@@ -114,6 +114,22 @@ irm https://github.com/opslet/opslet/releases/latest/download/install.ps1 | iex
 > - **Transport & anti-spoofing**: Uses `mqtts://` (8883) and `wss://` (8084) encryption with mandatory cross-protocol AK/SK (`HMAC-SHA256`) mutual authentication and anti-replay protection. Together with a random `--mqtt-prefix` and `client_id` prefix isolation, other users on the shared broker cannot collide with or inject commands into your node.
 > - **Scope**: `broker.emqx.io` is a shared public test broker without ACL isolation and its operator can still observe payloads. **For quick evaluation only — do not use for production workloads or sensitive data.** Switch to a self-hosted Mosquitto / EMQX or private MQTT broker for production.
 
+## Why opslet
+
+| Capability | opslet | SSH + frp | Tailscale | rtty | Ansible |
+| :--- | :---: | :---: | :---: | :---: | :---: |
+| Double-NAT traversal (no custom relay server) | ✅ | ❌ | ✅ | ❌ | ❌ |
+| Tiny C single binary (OpenWrt / embedded friendly) | ✅ | ❌ | ❌ | ✅ | ❌ |
+| Cross-platform (Linux / Windows / OpenWrt) | ✅ | ⚠️ | ⚠️ | ❌ | ❌ |
+| Resumable large-file transfer (chunked SHA-256) | ✅ | ⚠️ | ❌ | ❌ | ❌ |
+| Zero-backend single-file Web Console | ✅ | ❌ | ❌ | ❌ | ❌ |
+| Embeddable platform SDKs (Python / Node.js) | ✅ | ❌ | ❌ | ❌ | ⚠️ |
+| Full interactive PTY terminal (`vim` / `htop`) | ❌ | ✅ | ✅ | ✅ | ❌ |
+| L3 mesh VPN / arbitrary port forwarding | ❌ | ✅ | ✅ | ❌ | ❌ |
+| Declarative configuration orchestration | ❌ | ❌ | ❌ | ❌ | ✅ |
+
+> ✅ Native support · ⚠️ Partial support or extra setup/tools required · ❌ Unsupported or out of scope (`opslet` reuses any standard MQTT broker for double-NAT traversal, with no custom relay server to deploy)
+
 ## Architecture & Communication Modes
 
 ### Mode 1: Direct Connection
