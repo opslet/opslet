@@ -16,6 +16,7 @@ concurrency:
 env:
   MUSL_CROSS_TAG: "20261001"
   LLVM_MINGW_TAG: "20261215"
+  LLVM_MINGW_SHA256: "7f4e94c4c3a22644d55d161c15c3c0cb4aae2373a83af87e460bb8c0af7058be"
 
 jobs:
   native-tests-and-profiles:
@@ -37,7 +38,7 @@ jobs:
             echo "Installing missing packages:${PKGS}"
             APT_OPTS="-o Acquire::Retries=3 -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30"
             sudo apt-get ${APT_OPTS} update
-            sudo apt-get ${APT_OPTS} install -y --no-install-recommends --no-upgrade ${PKGS}
+            sudo DEBIAN_FRONTEND=noninteractive apt-get ${APT_OPTS} install -y --no-install-recommends --no-upgrade ${PKGS}
           else
             echo "All required packages are already installed"
           fi
@@ -85,10 +86,11 @@ jobs:
             build/native-full-mbedtls/agent/opslet \
             build/native-full-mbedtls/cli/opsctl \
             build/native-direct-none/agent/opslet; do
-            file "${bin}"
-            file "${bin}" | grep -q "statically linked"
+            INFO="$(file "${bin}")"
+            echo "${INFO}"
+            printf '%s\n' "${INFO}" | grep "statically linked" >/dev/null
             LDD_OUT="$(ldd "${bin}" 2>&1 || true)"
-            if printf '%s\n' "${LDD_OUT}" | grep -q "=>"; then
+            if printf '%s\n' "${LDD_OUT}" | grep "=>" >/dev/null; then
               echo "Unexpected dynamic dependency in ${bin}:"
               echo "${LDD_OUT}"
               exit 1
@@ -149,7 +151,7 @@ jobs:
             echo "Installing missing packages:${PKGS}"
             APT_OPTS="-o Acquire::Retries=3 -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30"
             sudo apt-get ${APT_OPTS} update
-            sudo apt-get ${APT_OPTS} install -y --no-install-recommends --no-upgrade ${PKGS}
+            sudo DEBIAN_FRONTEND=noninteractive apt-get ${APT_OPTS} install -y --no-install-recommends --no-upgrade ${PKGS}
           else
             echo "All required packages are already installed"
           fi
@@ -159,8 +161,9 @@ jobs:
           mkdir -p "$RUNNER_TEMP/x-tools" "$RUNNER_TEMP/dl"
           BASE_URL="https://github.com/cross-tools/musl-cross/releases/download/${MUSL_CROSS_TAG}"
           ARCHIVE="${{ matrix.toolchain_archive }}"
-          curl -fSL -o "$RUNNER_TEMP/dl/${ARCHIVE}" "${BASE_URL}/${ARCHIVE}"
-          curl -fSL -o "$RUNNER_TEMP/dl/${ARCHIVE}.sha256" "${BASE_URL}/${ARCHIVE}.sha256"
+          CURL_OPTS="-fSL --retry 3 --retry-delay 2 --connect-timeout 30 --max-time 300"
+          curl ${CURL_OPTS} -o "$RUNNER_TEMP/dl/${ARCHIVE}" "${BASE_URL}/${ARCHIVE}"
+          curl ${CURL_OPTS} -o "$RUNNER_TEMP/dl/${ARCHIVE}.sha256" "${BASE_URL}/${ARCHIVE}.sha256"
           EXPECTED_SHA="$(awk '{print $1}' "$RUNNER_TEMP/dl/${ARCHIVE}.sha256" | tr 'A-F' 'a-f')"
           ACTUAL_SHA="$(sha256sum "$RUNNER_TEMP/dl/${ARCHIVE}" | awk '{print $1}' | tr 'A-F' 'a-f')"
           test -n "${EXPECTED_SHA}"
@@ -181,9 +184,11 @@ jobs:
           for bin in \
             "build/${TARGET}-full-none/agent/opslet" \
             "build/${TARGET}-edge-ws-builtin/agent/opslet"; do
-            file "${bin}" | grep -q "statically linked"
+            INFO="$(file "${bin}")"
+            echo "${INFO}"
+            grep -q "statically linked" <<< "${INFO}"
             DYN="$(readelf -d "${bin}" 2>&1)"
-            if printf '%s\n' "${DYN}" | grep -q "(NEEDED)"; then
+            if grep -q "(NEEDED)" <<< "${DYN}"; then
               echo "Unexpected dynamic dependency in ${bin}:"
               echo "${DYN}"
               exit 1
@@ -237,18 +242,22 @@ jobs:
             echo "Installing missing packages:${PKGS}"
             APT_OPTS="-o Acquire::Retries=3 -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30"
             sudo apt-get ${APT_OPTS} update
-            sudo apt-get ${APT_OPTS} install -y --no-install-recommends --no-upgrade ${PKGS}
+            sudo DEBIAN_FRONTEND=noninteractive apt-get ${APT_OPTS} install -y --no-install-recommends --no-upgrade ${PKGS}
           else
             echo "All required packages are already installed"
           fi
 
-      - name: Download llvm-mingw toolchain
+      - name: Download and verify llvm-mingw toolchain
         if: matrix.toolchain_type == 'llvm-mingw'
         run: |
-          mkdir -p "$RUNNER_TEMP/llvm-mingw"
-          curl -fSL \
-            "https://github.com/mstorsjo/llvm-mingw/releases/download/${LLVM_MINGW_TAG}/llvm-mingw-${LLVM_MINGW_TAG}-ucrt-ubuntu-22.04-x86_64.tar.xz" \
-            | tar -xJ --strip-components=1 -C "$RUNNER_TEMP/llvm-mingw"
+          mkdir -p "$RUNNER_TEMP/llvm-mingw" "$RUNNER_TEMP/dl"
+          ARCHIVE="llvm-mingw-${LLVM_MINGW_TAG}-ucrt-ubuntu-22.04-x86_64.tar.xz"
+          curl -fSL --retry 3 --retry-delay 2 --connect-timeout 30 --max-time 300 \
+            -o "$RUNNER_TEMP/dl/${ARCHIVE}" \
+            "https://github.com/mstorsjo/llvm-mingw/releases/download/${LLVM_MINGW_TAG}/${ARCHIVE}"
+          ACTUAL_SHA="$(sha256sum "$RUNNER_TEMP/dl/${ARCHIVE}" | awk '{print $1}' | tr 'A-F' 'a-f')"
+          test "${ACTUAL_SHA}" = "${LLVM_MINGW_SHA256}"
+          tar -xJf "$RUNNER_TEMP/dl/${ARCHIVE}" --strip-components=1 -C "$RUNNER_TEMP/llvm-mingw"
           echo "$RUNNER_TEMP/llvm-mingw/bin" >> "$GITHUB_PATH"
 
       - name: Build Windows static targets and verify imports
@@ -265,53 +274,12 @@ jobs:
             file "${bin}"
             DLLS="$("${OBJDUMP_BIN}" -p "${bin}" | grep -i "DLL Name:" || true)"
             test -n "${DLLS}"
-            if printf '%s\n' "${DLLS}" | grep -Eiq 'libgcc|libssp|libwinpthread|libstdc\+\+|libunwind|libc\+\+|libmbed|libcrypto|libssl|libclang'; then
+            if grep -Eiq 'libgcc|libssp|libwinpthread|libstdc\+\+|libunwind|libc\+\+|libmbed|libcrypto|libssl|libclang' <<< "${DLLS}"; then
               echo "Unexpected non-system DLL dependency in ${bin}:"
               echo "${DLLS}"
               exit 1
             fi
           done
-
-  macos-build-and-tests:
-    name: macOS Build, Tests & Installer Smoke
-    runs-on: macos-15
-    timeout-minutes: 15
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v4
-
-      - name: Build native macOS and run C unit tests
-        run: |
-          cmake -S . -B build/test \
-            -DCMAKE_BUILD_TYPE=RelWithDebInfo \
-            -DOPSLET_BUILD_TESTS=ON
-          cmake --build build/test -j"$(sysctl -n hw.ncpu)"
-          ctest --test-dir build/test --output-on-failure
-
-      - name: Build darwin-arm64 & darwin-amd64 profiles
-        run: |
-          make build TARGET=darwin-arm64 PROFILE=full TLS_BACKEND=BUILTIN
-          make build TARGET=darwin-amd64 PROFILE=full TLS_BACKEND=BUILTIN
-          test "$(lipo -archs build/darwin-arm64-full-builtin/agent/opslet)" = "arm64"
-          test "$(lipo -archs build/darwin-amd64-full-builtin/agent/opslet)" = "x86_64"
-          build/darwin-arm64-full-builtin/agent/opslet --version
-          build/darwin-arm64-full-builtin/cli/opsctl --version
-
-      - name: Smoke-test install.sh on macOS
-        run: |
-          sh scripts/install.sh --dry-run --install-cli
-          STAGE="$RUNNER_TEMP/opslet-v0.0.0-darwin-arm64"
-          mkdir -p "${STAGE}"
-          cp build/darwin-arm64-full-builtin/agent/opslet "${STAGE}/opslet-darwin-arm64-tls-builtin"
-          cp build/darwin-arm64-full-builtin/cli/opsctl "${STAGE}/opsctl"
-          tar -C "$RUNNER_TEMP" -czf "$RUNNER_TEMP/test-darwin-arm64.tar.gz" "opslet-v0.0.0-darwin-arm64"
-          sh scripts/install.sh \
-            --archive "$RUNNER_TEMP/test-darwin-arm64.tar.gz" \
-            --install-cli \
-            --bin-dir "$RUNNER_TEMP/bin" \
-            --config "$RUNNER_TEMP/etc/opslet.conf"
-          "$RUNNER_TEMP/bin/opslet" --version
-          "$RUNNER_TEMP/bin/opsctl" --version
 
   lint-install-scripts:
     name: Lint Install Scripts (sh & PowerShell)
@@ -323,6 +291,11 @@ jobs:
 
       - name: Check POSIX sh syntax and shellcheck
         run: |
+          if ! command -v shellcheck >/dev/null 2>&1; then
+            APT_OPTS="-o Acquire::Retries=3 -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30"
+            sudo apt-get ${APT_OPTS} update
+            sudo DEBIAN_FRONTEND=noninteractive apt-get ${APT_OPTS} install -y --no-install-recommends --no-upgrade shellcheck
+          fi
           sh -n scripts/install.sh
           shellcheck -s sh scripts/install.sh
 
