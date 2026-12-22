@@ -18,6 +18,7 @@ jobs:
   build-linux:
     name: Build ${{ matrix.target }} (static musl)
     runs-on: ubuntu-26.04
+    timeout-minutes: 25
     strategy:
       fail-fast: false
       matrix:
@@ -63,13 +64,23 @@ jobs:
 
       - name: Install build tools
         run: |
-          sudo apt-get update
           EXTRA_PKGS=""
           if [ -n "${{ matrix.qemu }}" ]; then
             EXTRA_PKGS="qemu-user"
           fi
-          sudo apt-get install -y --no-install-recommends \
-            cmake make xz-utils bzip2 curl tar gzip file binutils ${EXTRA_PKGS}
+          PKGS=""
+          command -v cmake >/dev/null 2>&1 || PKGS="${PKGS} cmake"
+          for pkg in make xz-utils bzip2 curl tar gzip file binutils ${EXTRA_PKGS}; do
+            dpkg-query -W -f='${Status}' "${pkg}" 2>/dev/null | grep -qx "install ok installed" || PKGS="${PKGS} ${pkg}"
+          done
+          if [ -n "${PKGS}" ]; then
+            echo "Installing missing packages:${PKGS}"
+            APT_OPTS="-o Acquire::Retries=3 -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30"
+            sudo apt-get ${APT_OPTS} update
+            sudo apt-get ${APT_OPTS} install -y --no-install-recommends --no-upgrade ${PKGS}
+          else
+            echo "All required packages are already installed"
+          fi
 
       - name: Resolve version
         run: |
@@ -178,6 +189,7 @@ jobs:
   build-windows:
     name: Build ${{ matrix.target }} (static MinGW)
     runs-on: ubuntu-26.04
+    timeout-minutes: 25
     strategy:
       fail-fast: false
       matrix:
@@ -206,9 +218,19 @@ jobs:
 
       - name: Install build tools
         run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
-            cmake make bzip2 xz-utils curl zip file ${{ matrix.apt_pkg }}
+          PKGS=""
+          command -v cmake >/dev/null 2>&1 || PKGS="${PKGS} cmake"
+          for pkg in make bzip2 xz-utils curl zip file ${{ matrix.apt_pkg }}; do
+            dpkg-query -W -f='${Status}' "${pkg}" 2>/dev/null | grep -qx "install ok installed" || PKGS="${PKGS} ${pkg}"
+          done
+          if [ -n "${PKGS}" ]; then
+            echo "Installing missing packages:${PKGS}"
+            APT_OPTS="-o Acquire::Retries=3 -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30"
+            sudo apt-get ${APT_OPTS} update
+            sudo apt-get ${APT_OPTS} install -y --no-install-recommends --no-upgrade ${PKGS}
+          else
+            echo "All required packages are already installed"
+          fi
 
       - name: Download llvm-mingw toolchain
         if: matrix.toolchain_type == 'llvm-mingw'
@@ -303,6 +325,7 @@ jobs:
   build-darwin:
     name: Build darwin-arm64 & darwin-amd64 (macOS)
     runs-on: macos-15
+    timeout-minutes: 25
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -412,6 +435,7 @@ jobs:
     if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
     needs: [build-linux, build-windows, build-darwin]
     runs-on: ubuntu-26.04
+    timeout-minutes: 15
     permissions:
       contents: write
     steps:

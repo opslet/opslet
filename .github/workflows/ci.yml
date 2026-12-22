@@ -21,15 +21,26 @@ jobs:
   native-tests-and-profiles:
     name: Native Tests & Profiles (Linux)
     runs-on: ubuntu-26.04
+    timeout-minutes: 15
     steps:
       - name: Checkout
         uses: actions/checkout@v4
 
       - name: Install build dependencies
         run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
-            build-essential cmake make libssl-dev libmbedtls-dev
+          PKGS=""
+          command -v cmake >/dev/null 2>&1 || PKGS="${PKGS} cmake"
+          for pkg in build-essential make libssl-dev libmbedtls-dev; do
+            dpkg-query -W -f='${Status}' "${pkg}" 2>/dev/null | grep -qx "install ok installed" || PKGS="${PKGS} ${pkg}"
+          done
+          if [ -n "${PKGS}" ]; then
+            echo "Installing missing packages:${PKGS}"
+            APT_OPTS="-o Acquire::Retries=3 -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30"
+            sudo apt-get ${APT_OPTS} update
+            sudo apt-get ${APT_OPTS} install -y --no-install-recommends --no-upgrade ${PKGS}
+          else
+            echo "All required packages are already installed"
+          fi
 
       - name: Build native and run C unit tests
         run: |
@@ -53,6 +64,7 @@ jobs:
   cross-linux-amd64-musl:
     name: Cross Linux amd64 (static musl)
     runs-on: ubuntu-26.04
+    timeout-minutes: 15
     container:
       image: alpine:3.21
     steps:
@@ -87,6 +99,7 @@ jobs:
   cross-linux-musl-matrix:
     name: Cross ${{ matrix.target }} (static musl)
     runs-on: ubuntu-26.04
+    timeout-minutes: 15
     strategy:
       fail-fast: false
       matrix:
@@ -127,9 +140,19 @@ jobs:
 
       - name: Install build tools
         run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
-            cmake make xz-utils curl file binutils qemu-user
+          PKGS=""
+          command -v cmake >/dev/null 2>&1 || PKGS="${PKGS} cmake"
+          for pkg in make xz-utils curl file binutils qemu-user; do
+            dpkg-query -W -f='${Status}' "${pkg}" 2>/dev/null | grep -qx "install ok installed" || PKGS="${PKGS} ${pkg}"
+          done
+          if [ -n "${PKGS}" ]; then
+            echo "Installing missing packages:${PKGS}"
+            APT_OPTS="-o Acquire::Retries=3 -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30"
+            sudo apt-get ${APT_OPTS} update
+            sudo apt-get ${APT_OPTS} install -y --no-install-recommends --no-upgrade ${PKGS}
+          else
+            echo "All required packages are already installed"
+          fi
 
       - name: Download and verify musl-cross toolchain
         run: |
@@ -182,6 +205,7 @@ jobs:
   cross-windows-mingw:
     name: Cross ${{ matrix.target }} (static MinGW)
     runs-on: ubuntu-26.04
+    timeout-minutes: 15
     strategy:
       fail-fast: false
       matrix:
@@ -204,9 +228,19 @@ jobs:
 
       - name: Install MinGW toolchain
         run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
-            cmake make xz-utils curl file ${{ matrix.apt_pkg }}
+          PKGS=""
+          command -v cmake >/dev/null 2>&1 || PKGS="${PKGS} cmake"
+          for pkg in make xz-utils curl file ${{ matrix.apt_pkg }}; do
+            dpkg-query -W -f='${Status}' "${pkg}" 2>/dev/null | grep -qx "install ok installed" || PKGS="${PKGS} ${pkg}"
+          done
+          if [ -n "${PKGS}" ]; then
+            echo "Installing missing packages:${PKGS}"
+            APT_OPTS="-o Acquire::Retries=3 -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30"
+            sudo apt-get ${APT_OPTS} update
+            sudo apt-get ${APT_OPTS} install -y --no-install-recommends --no-upgrade ${PKGS}
+          else
+            echo "All required packages are already installed"
+          fi
 
       - name: Download llvm-mingw toolchain
         if: matrix.toolchain_type == 'llvm-mingw'
@@ -241,6 +275,7 @@ jobs:
   macos-build-and-tests:
     name: macOS Build, Tests & Installer Smoke
     runs-on: macos-15
+    timeout-minutes: 15
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -281,6 +316,7 @@ jobs:
   lint-install-scripts:
     name: Lint Install Scripts (sh & PowerShell)
     runs-on: ubuntu-26.04
+    timeout-minutes: 15
     steps:
       - name: Checkout
         uses: actions/checkout@v4
