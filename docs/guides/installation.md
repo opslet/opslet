@@ -2,13 +2,13 @@
 
 English | [简体中文](installation.zh-CN.md)
 
-`opslet` provides zero-dependency installation scripts for Linux (`systemd`), OpenWrt (`procd`), init-less containers, and Windows (`amd64` with Scheduled Task supervision). Both scripts are published as top-level assets alongside each GitHub Release and included in `SHA256SUMS.txt`.
+`opslet` provides zero-dependency installation scripts for Linux (`systemd`, 7 architectures), OpenWrt (`procd`), init-less containers, macOS (`darwin-arm64` / `darwin-amd64`, binaries & config only), and Windows (`amd64` / `386` / `arm64`, with Scheduled Task supervision). Both scripts are published as top-level assets alongside each GitHub Release and included in `SHA256SUMS.txt`.
 
 ---
 
 ## 1. Quick Installation
 
-### Linux / OpenWrt (POSIX `sh`)
+### Linux / OpenWrt / macOS (POSIX `sh`)
 
 ```sh
 curl -fsSL https://github.com/opslet/opslet/releases/latest/download/install.sh | sudo sh
@@ -37,16 +37,17 @@ Running either installer without extra options performs the following steps:
   > `tls-builtin` provides lightweight TLS 1.3 encryption without CA chain verification or mTLS, and server private keys are limited to SEC1 `secp256r1`. For public networks that require CA verification, RSA keys, or mTLS, install the `mbedtls` variant (`OPSLET_INSTALL_TLS=mbedtls`).
 - **Integrity check**: Downloads the release archive and `SHA256SUMS.txt` and verifies the SHA-256 digest before extracting.
 - **Configuration file**:
-  - Path: `/etc/opslet/opslet.conf` on Linux/OpenWrt, `%ProgramData%\opslet\opslet.conf` on Windows (created with the system's default file permissions).
+  - Path: `/etc/opslet/opslet.conf` on Linux/OpenWrt/macOS, `%ProgramData%\opslet\opslet.conf` on Windows (created with the system's default file permissions).
   - If `token` is not supplied, generates a random 64-character hex token, writes it to `opslet.conf`, and prints it once at the end of installation.
   - If none of `listen`, `console`, or `mqtt` is supplied, writes `listen = http://0.0.0.0:8380`.
   - On re-runs or upgrades, existing `opslet.conf` is preserved unless `--update-config` / `-UpdateConfig` or `--force-config` / `-ForceConfig` is passed.
   - Whenever an existing `opslet.conf` is modified (`--update-config` or `--force-config`), the previous file is backed up in the same directory as `<config>.bak.<YYYYMMDDHHMMSS>`.
-- **Binary path**: `/usr/local/bin` on standard Linux, `/usr/bin` on OpenWrt, and `%ProgramFiles%\opslet` on Windows (added to system `PATH` by default).
+- **Binary path**: `/usr/local/bin` on standard Linux/macOS, `/usr/bin` on OpenWrt, and `%ProgramFiles%\opslet` on Windows (added to system `PATH` by default).
 - **Service supervision**:
   - **Linux (`systemd`)**: Registers and starts `opslet.service`, running as `root` by default (override with `--user` / `OPSLET_INSTALL_USER`; non-existent accounts are created automatically as system users).
   - **OpenWrt (`procd`)**: Installs, enables, and restarts `/etc/init.d/opslet`.
   - **Windows**: Registers and starts a Scheduled Task named `opslet` (`AtStartup`, `NT AUTHORITY\SYSTEM`, unlimited execution time, automatic restart on failure).
+  - **macOS (`darwin-arm64` / `darwin-amd64`)**: Installs binaries and config file without registering a `launchd` service (`INIT_SYSTEM=none`), then prints the manual startup command.
   - **Containers / init-less hosts**: Installs the binary and config file, then prints the manual startup command.
 
 ---
@@ -97,7 +98,7 @@ irm https://github.com/opslet/opslet/releases/latest/download/install.ps1 | iex
 
 ### Install `opsctl` Only (No Agent, No Root Required)
 
-Linux (into `~/.local/bin`):
+Linux / macOS (into `~/.local/bin`):
 
 ```sh
 curl -fsSL https://github.com/opslet/opslet/releases/latest/download/install.sh \
@@ -135,12 +136,12 @@ Every option can be controlled via environment variables or CLI flags. Precedenc
 | `OPSLET_INSTALL_TLS` | `--tls <variant>` | `-Tls <variant>` | `builtin`; allowed values: `none`, `builtin`, `mbedtls` |
 | `OPSLET_INSTALL_AGENT` | `--install-agent` / `--no-agent` | `-InstallAgent` / `-NoAgent` | `1`; install `opslet` agent |
 | `OPSLET_INSTALL_CLI` | `--install-cli` / `--no-cli` | `-InstallCli` / `-NoCli` | `0`; install `opsctl` CLI |
-| `OPSLET_INSTALL_BIN_DIR` | `--bin-dir <dir>` | `-BinDir <dir>` | `/usr/local/bin` (Linux), `/usr/bin` (OpenWrt), `%ProgramFiles%\opslet` (Windows) |
-| `OPSLET_INSTALL_CONFIG` | `--config <path>` | `-Config <path>` | `/etc/opslet/opslet.conf` (Linux/OpenWrt), `%ProgramData%\opslet\opslet.conf` (Windows) |
+| `OPSLET_INSTALL_BIN_DIR` | `--bin-dir <dir>` | `-BinDir <dir>` | `/usr/local/bin` (Linux/macOS), `/usr/bin` (OpenWrt), `%ProgramFiles%\opslet` (Windows) |
+| `OPSLET_INSTALL_CONFIG` | `--config <path>` | `-Config <path>` | `/etc/opslet/opslet.conf` (Linux/OpenWrt/macOS), `%ProgramData%\opslet\opslet.conf` (Windows) |
 | `OPSLET_INSTALL_UPDATE_CONFIG` | `--update-config` | `-UpdateConfig` | `0`; skip download, incrementally update existing `key=value` config (with timestamped backup), and restart service |
 | `OPSLET_INSTALL_UNSET` | `--unset <keys>` | `-Unset <keys>` | Empty; with `--update-config`, remove comma-separated `snake_case` keys (`install.sh` `--unset` is repeatable; `install.ps1` takes `-Unset a,b`) |
 | `OPSLET_INSTALL_FORCE_CONFIG` | `--force-config` | `-ForceConfig` | `0`; back up and overwrite existing config (reuses existing `token` if `--token`/`OPSLET_TOKEN` is omitted) |
-| `OPSLET_INSTALL_SERVICE` | `--service` / `--no-service` | `-Service` / `-NoService` | `1` when installing agent or running `--update-config` (controls service restart), `0` otherwise |
+| `OPSLET_INSTALL_SERVICE` | `--service` / `--no-service` | `-Service` / `-NoService` | `1` when installing agent or running `--update-config` (controls service restart on Linux/OpenWrt/Windows; skipped on macOS), `0` otherwise |
 | `OPSLET_INSTALL_SERVICE_NAME` | `--service-name <name>` | `-ServiceName <name>` | `opslet`; `systemd` unit, `procd` script, or Scheduled Task name |
 | `OPSLET_INSTALL_USER` | `--user <name>` | — | `root`; `systemd` service user (auto-created if missing) |
 | `OPSLET_INSTALL_BASE_URL` | `--base-url <url>` | `-BaseUrl <url>` | `https://github.com/opslet/opslet/releases`; custom mirror or internal release host |
@@ -257,7 +258,7 @@ For full configuration semantics and validation rules, see [../reference/cli-and
 Remove the service and installed binaries while keeping `opslet.conf`:
 
 ```sh
-# Linux / OpenWrt
+# Linux / OpenWrt / macOS
 curl -fsSL https://github.com/opslet/opslet/releases/latest/download/install.sh | sudo sh -s -- --uninstall
 
 # Windows (elevated PowerShell)
@@ -269,7 +270,7 @@ Remove-Item Env:OPSLET_INSTALL_UNINSTALL -ErrorAction SilentlyContinue
 To also remove `opslet.conf`, any `<config>.bak.*` backups, and the empty parent directory, add `--purge` (`OPSLET_INSTALL_PURGE=1`):
 
 ```sh
-# Linux / OpenWrt
+# Linux / OpenWrt / macOS
 curl -fsSL https://github.com/opslet/opslet/releases/latest/download/install.sh | sudo sh -s -- --uninstall --purge
 
 # Windows (elevated PowerShell)

@@ -15,7 +15,7 @@
 ## 核心特性
 
 - **双端 NAT 穿透，零后端即管**：受控端与单文件 Web 控制台（或 `opsctl`）接入同一个 MQTT Broker 即可跨内网直控，无需公网 IP、端口映射、VPN 或自建后端；同时内置反向回连与正向直连模式。
-- **纯 C11 单文件，零运行时依赖**：编译期按需裁剪传输协议与 TLS 后端（无 TLS / 内置轻量 TLS 1.3 / Mbed TLS / OpenSSL），提供 Linux 静态 musl（`amd64`、`mipsle` / OpenWrt）与 Windows（`amd64`）单文件二进制。
+- **纯 C11 单文件，零运行时依赖**：编译期按需裁剪传输协议与 TLS 后端（无 TLS / 内置轻量 TLS 1.3 / Mbed TLS / OpenSSL），覆盖 12 平台预编译产物：Linux 静态 musl（`amd64`、`386`、`arm64`、`armv7`、`mipsle`、`mips`、`riscv64`）、Windows（`amd64`、`386`、`arm64`）与 macOS（`darwin-arm64`、`darwin-amd64`）。
 - **可靠的远程执行与大文件传输**：支持流式输出、`stdin` 交互与进程树强杀；全协议（含 MQTT）支持分段 SHA-256 校验、原子落盘与断点续传（`--resume`）。
 - **跨网默认安全**：默认强制全协议 AK/SK（`HMAC-SHA256`）双向认证与防重放，配合 TLS / mTLS 与 `--root-dir` 目录隔离，即便经由共享 MQTT Broker 也能防止伪造注入。
 - **开箱即用，也可嵌入平台**：零散设备直接用单文件 Web 控制台或 `opsctl` 操控；规模化纳管可通过官方 Python（`opslet-sdk`）/ Node.js（`@opslet/sdk`）SDK 嵌入自有业务系统。
@@ -120,7 +120,7 @@ irm https://github.com/opslet/opslet/releases/latest/download/install.ps1 | iex
 | :--- | :---: | :---: | :---: | :---: | :---: |
 | 跨双端 NAT（免自建专有中继服务端） | ✅ | ❌ | ✅ | ❌ | ❌ |
 | 轻量 C 单文件（低配 OpenWrt 友好） | ✅ | ❌ | ❌ | ✅ | ❌ |
-| 跨平台覆盖（Linux / Windows / OpenWrt） | ✅ | ⚠️ | ⚠️ | ❌ | ❌ |
+| 跨平台覆盖（Linux / Windows / macOS / OpenWrt） | ✅ | ⚠️ | ⚠️ | ❌ | ❌ |
 | 大文件断点续传（分段 SHA-256 校验） | ✅ | ⚠️ | ❌ | ❌ | ❌ |
 | 零后端单文件 Web 控制台 | ✅ | ❌ | ❌ | ❌ | ❌ |
 | 平台集成 SDK（Python / Node.js） | ✅ | ❌ | ❌ | ❌ | ⚠️ |
@@ -190,10 +190,10 @@ flowchart TB
 
 ## 一键安装
 
-使用一键安装脚本即可自动下载校验、生成默认配置与随机 Token，并注册启动后台服务（默认仅安装 `tls-builtin` 受控端，不安装 `opsctl`）：
+使用一键安装脚本即可自动下载校验、生成默认配置与随机 Token，并在 Linux / OpenWrt / Windows 注册启动后台服务（macOS 仅安装二进制与配置；默认仅安装 `tls-builtin` 受控端，不安装 `opsctl`）：
 
 ```sh
-# Linux / OpenWrt（POSIX sh）
+# Linux / OpenWrt / macOS（POSIX sh）
 curl -fsSL https://github.com/opslet/opslet/releases/latest/download/install.sh | sudo sh
 ```
 
@@ -285,11 +285,11 @@ opsctl \
 - **`opslet`**：受控端程序，部署在被管理的服务器、边缘网关或嵌入式设备上，提供远程命令执行与文件传输能力。
 - **`opsctl`**：命令行控制端，运行在运维本机或跳板机上，用于直连或通过 MQTT Broker 操控 `opslet` 节点。
 
-按目标平台可从 GitHub Releases 下载静态发布压缩包（`opslet-<version>-<os>-<arch>.tar.gz` / `.zip`），包内扁平提供 1 份全功能 `opsctl`（兼容以下全部 3 种 TLS 配置的受控端）与 3 份全协议 `opslet`（如需按 `direct` / `edge-http` / `edge-ws` / `iot-mqtt` 进一步裁剪单协议体积，见 [docs/guides/build-and-profiles.zh-CN.md](docs/guides/build-and-profiles.zh-CN.md)）：
+按目标平台可从 GitHub Releases 下载预编译独立发布压缩包（`opslet-<version>-<os>-<arch>.tar.gz` / `.zip`；Linux musl 为全静态，Windows 与 macOS 仅依赖系统基础库并静态链接 Mbed TLS），包内扁平提供 1 份全功能 `opsctl`（兼容以下全部 3 种 TLS 配置的受控端）与 3 份全协议 `opslet`（如需按 `direct` / `edge-http` / `edge-ws` / `iot-mqtt` 进一步裁剪单协议体积，见 [docs/guides/build-and-profiles.zh-CN.md](docs/guides/build-and-profiles.zh-CN.md)）：
 
 | 包内文件（Windows 带 `.exe`） | 说明与适用场景 |
 | :--- | :--- |
-| `opsctl` | 全功能静态控制端（内置 Mbed TLS + mTLS），按 URL 协议自动适配明文与加密受控端 |
+| `opsctl` | 全功能独立控制端（静态链接 Mbed TLS + mTLS），按 URL 协议自动适配明文与加密受控端 |
 | `opslet-<os>-<arch>-tls-none` | 全协议无 TLS，体积最小，适合纯内网、隧道内或前置反代终结 TLS |
 | `opslet-<os>-<arch>-tls-builtin` | 全协议内置轻量 TLS 1.3，零外部依赖；仅加密、无 CA 证书链校验与 mTLS（私钥仅支持 SEC1 `secp256r1`） |
 | `opslet-<os>-<arch>-tls-mbedtls` | 全协议完整 Mbed TLS + mTLS，支持 CA/SAN 校验与双向认证，生产公网推荐 |
@@ -309,8 +309,8 @@ opsctl \
 ├── core/                  # 公共静态库（线协议编解码、SHA-256、安全层、DNS、跨平台 PAL）
 ├── agent/                 # opslet 受控端（事件循环、命令执行、文件传输、5 类传输适配器）
 ├── cli/                   # opsctl 命令行控制端（多协议自适应、断点文件传输、模拟 shell）
-├── cmake/                 # CMake 编译选项、编译器标志与 musl / MinGW-w64 交叉编译工具链
-├── scripts/               # 一键安装脚本（Linux/OpenWrt POSIX sh 与 Windows PowerShell）
+├── cmake/                 # CMake 编译选项、编译器标志与 Linux musl / Windows MinGW / macOS 工具链
+├── scripts/               # 一键安装脚本（Linux/OpenWrt/macOS POSIX sh 与 Windows PowerShell）
 ├── tests/                 # C 单元测试（安全层、日志、Windows UTF-8 归一化、配置解析）
 ├── third_party/           # 第三方依赖（Mongoose）
 ├── docs/                  # 使用指南、模块说明、协议与 API 参考文档

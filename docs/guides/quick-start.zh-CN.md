@@ -10,10 +10,10 @@
 
 ### 方式一：一键脚本安装（推荐）
 
-自动完成 SHA-256 校验、默认配置与随机 Token 生成以及后台服务托管（示例额外启用 `--install-cli` 同时安装 `opsctl`）：
+自动完成 SHA-256 校验、默认配置与随机 Token 生成，并在 Linux / OpenWrt / Windows 注册后台服务（macOS 仅安装二进制与配置；示例额外启用 `--install-cli` 同时安装 `opsctl`）：
 
 ```sh
-# Linux / OpenWrt（POSIX sh）
+# Linux / OpenWrt / macOS（POSIX sh）
 curl -fsSL https://github.com/opslet/opslet/releases/latest/download/install.sh | sudo sh -s -- --install-cli
 ```
 
@@ -27,7 +27,7 @@ irm https://github.com/opslet/opslet/releases/latest/download/install.ps1 | iex
 
 ### 方式二：手动下载发布压缩包
 
-前往项目的 GitHub Releases 页面下载对应平台的发布压缩包（Linux `amd64` / `mipsle` 为 `.tar.gz`，Windows `amd64` 为 `.zip`），解压后即可直接运行，无需额外配置运行库：
+前往项目的 GitHub Releases 页面下载对应平台的发布压缩包（Linux `amd64` / `386` / `arm64` / `armv7` / `mipsle` / `mips` / `riscv64` 与 macOS `darwin-arm64` / `darwin-amd64` 为 `.tar.gz`，Windows `amd64` / `386` / `arm64` 为 `.zip`），解压后即可直接运行，无需额外配置运行库：
 
 ```bash
 tar -xzf opslet-<version>-linux-amd64.tar.gz

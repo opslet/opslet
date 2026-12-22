@@ -102,16 +102,25 @@ Log macros expand levels above the cap into dead branches, preserving format-str
 
 The `Makefile` provides `make` / `make build` (and `make clean`), driven by four dimensions: **target platform `TARGET`**, **build profile `PROFILE`**, **security layer `TLS_BACKEND` / `MTLS`**, and **role switch `BUILD_CLI`**.
 
-Build directories follow `$(BUILD_DIR)/$(TARGET)-$(PROFILE)-$(tls)` (where `$(tls)` is lowercase `TLS_BACKEND`, e.g., `build/native-full-none`, `build/mipsle-edge-ws-builtin`; when `TOOLCHAIN=<path>` is explicitly passed, the target segment automatically uses the toolchain filename stem to avoid cache collisions with `native`). The `Makefile` validates `TARGET`, `PROFILE`, `TLS_BACKEND`, `MTLS`, and `BUILD_CLI` up front (`make clean` skips validation) and fails immediately on invalid values.
+Build directories follow `$(BUILD_DIR)/$(TARGET)-$(PROFILE)-$(tls)` (where `$(tls)` is lowercase `TLS_BACKEND`, e.g., `build/native-full-none`, `build/linux-mipsle-edge-ws-builtin`; when `TOOLCHAIN=<path>` is explicitly passed, the target segment automatically uses the toolchain filename stem to avoid cache collisions with `native`). The `Makefile` validates `TARGET`, `PROFILE`, `TLS_BACKEND`, `MTLS`, and `BUILD_CLI` up front (`make clean` skips validation) and fails immediately on invalid values.
 
 ### 3.1 Dimension 1: Target Platform `TARGET`
 
 | `TARGET` | Toolchain File | Description |
 | :--- | :--- | :--- |
 | `native` (default) | Host default compiler | Local dynamic / standard build |
-| `amd64` | `cmake/toolchains/linux-amd64-musl.cmake` | Linux x86_64 static musl |
-| `mipsle` | `cmake/toolchains/linux-mipsle-musl.cmake` | Linux mipsle static musl |
-| `win64` | `cmake/toolchains/windows-amd64-mingw.cmake` | Windows x86_64 static MinGW-w64 |
+| `linux-amd64` | `cmake/toolchains/linux-amd64-musl.cmake` | Linux x86_64 static musl |
+| `linux-386` | `cmake/toolchains/linux-386-musl.cmake` | Linux x86 32-bit (i686) static musl |
+| `linux-arm64` | `cmake/toolchains/linux-arm64-musl.cmake` | Linux ARM64 (aarch64) static musl |
+| `linux-armv7` | `cmake/toolchains/linux-armv7-musl.cmake` | Linux ARMv7 hard-float (VFPv3-D16) static musl |
+| `linux-mipsle` | `cmake/toolchains/linux-mipsle-musl.cmake` | Linux MIPS little-endian soft-float static musl |
+| `linux-mips` | `cmake/toolchains/linux-mips-musl.cmake` | Linux MIPS big-endian soft-float static musl |
+| `linux-riscv64` | `cmake/toolchains/linux-riscv64-musl.cmake` | Linux RISC-V 64-bit static musl |
+| `windows-amd64` | `cmake/toolchains/windows-amd64-mingw.cmake` | Windows x86_64 static MinGW-w64 |
+| `windows-386` | `cmake/toolchains/windows-386-mingw.cmake` | Windows x86 32-bit static MinGW-w64 |
+| `windows-arm64` | `cmake/toolchains/windows-arm64-mingw.cmake` | Windows ARM64 static `llvm-mingw` (UCRT) |
+| `darwin-arm64` | `cmake/toolchains/darwin-arm64.cmake` | macOS Apple Silicon (arm64, macOS 11+) |
+| `darwin-amd64` | `cmake/toolchains/darwin-amd64.cmake` | macOS Intel (x86_64, macOS 11+) |
 
 > Pass `TOOLCHAIN=<path>` to specify a custom toolchain file and override the `TARGET` mapping.
 
@@ -141,6 +150,14 @@ Build directories follow `$(BUILD_DIR)/$(TARGET)-$(PROFILE)-$(tls)` (where `$(tl
 
 | Toolchain File | Overridable Parameters | Default Probe Order and Link Behavior |
 | :--- | :--- | :--- |
-| `cmake/toolchains/linux-amd64-musl.cmake` | `CROSS_PREFIX` (CMake `-D` or env var) | Probes `x86_64-linux-musl-gcc` -> `musl-gcc`; injects `-static` |
-| `cmake/toolchains/linux-mipsle-musl.cmake` | `CROSS_PREFIX` (CMake `-D` or env var), `MIPS_FLOAT_ABI` (CMake `-D` only) | Probes `mipsel-linux-muslsf-` -> `mipsel-openwrt-linux-musl-` -> `mipsel-linux-musl-`; defaults to `-msoft-float -static` (automatically omits `-msoft-float` with a warning if a single-lib hard-float sysroot is detected) |
+| `cmake/toolchains/linux-amd64-musl.cmake` | `CROSS_PREFIX` (CMake `-D` or env var) | Probes `x86_64-unknown-linux-musl-gcc` -> `x86_64-linux-musl-gcc` -> `musl-gcc`; injects `-static` |
+| `cmake/toolchains/linux-386-musl.cmake` | `CROSS_PREFIX` (CMake `-D` or env var) | Probes `i686-unknown-linux-musl-` -> `i686-linux-musl-` -> `i586-*` -> `i386-linux-musl-`; injects `-static` |
+| `cmake/toolchains/linux-arm64-musl.cmake` | `CROSS_PREFIX` (CMake `-D` or env var) | Probes `aarch64-unknown-linux-musl-` -> `aarch64-linux-musl-` -> `aarch64-openwrt-linux-musl-`; injects `-static` |
+| `cmake/toolchains/linux-armv7-musl.cmake` | `CROSS_PREFIX` (CMake `-D` or env var), `ARMV7_ARCH_FLAGS` (CMake `-D`) | Probes `armv7-unknown-linux-musleabihf-` -> `armv7-linux-musleabihf-` -> `arm-*-musleabihf-`; defaults to `-march=armv7-a -mfpu=vfpv3-d16 -mfloat-abi=hard -static` |
+| `cmake/toolchains/linux-mipsle-musl.cmake` | `CROSS_PREFIX` (CMake `-D` or env var), `MIPS_FLOAT_ABI` (CMake `-D` only) | Probes `mipsel-unknown-linux-muslsf-` -> `mipsel-linux-muslsf-` -> `mipsel-openwrt-linux-musl-` -> `mipsel-linux-musl-`; defaults to `-msoft-float -static` (automatically omits `-msoft-float` with a warning if a single-lib hard-float sysroot is detected) |
+| `cmake/toolchains/linux-mips-musl.cmake` | `CROSS_PREFIX` (CMake `-D` or env var), `MIPS_FLOAT_ABI` (CMake `-D` only) | Probes `mips-unknown-linux-muslsf-` -> `mips-linux-muslsf-` -> `mips-openwrt-linux-musl-` -> `mips-linux-musl-`; defaults to `-msoft-float -static` (same hard-float sysroot guard as `mipsle`) |
+| `cmake/toolchains/linux-riscv64-musl.cmake` | `CROSS_PREFIX` (CMake `-D` or env var) | Probes `riscv64-unknown-linux-musl-` -> `riscv64-linux-musl-` -> `riscv64-openwrt-linux-musl-`; injects `-static` |
 | `cmake/toolchains/windows-amd64-mingw.cmake` | `CROSS_PREFIX` (CMake `-D` or env var) | Defaults to `x86_64-w64-mingw32-`, probing `gcc` / `gcc-win32` / `gcc-posix` and matching `gcc-ar`, `gcc-ranlib`, `strip`, `windres`; injects `-static` for zero external MinGW DLL dependencies |
+| `cmake/toolchains/windows-386-mingw.cmake` | `CROSS_PREFIX` (CMake `-D` or env var) | Defaults to `i686-w64-mingw32-`, probing `gcc` / `gcc-win32` / `gcc-posix` and matching binutils; injects `-static` |
+| `cmake/toolchains/windows-arm64-mingw.cmake` | `CROSS_PREFIX` (CMake `-D` or env var) | Defaults to `aarch64-w64-mingw32-`, probing `clang` (`llvm-mingw`) -> `gcc` and matching `llvm-ar` / `llvm-ranlib` / `llvm-strip` / `windres`; injects `-static` for zero non-system DLL dependencies |
+| `cmake/toolchains/darwin-{arm64,amd64}.cmake` | `CMAKE_OSX_DEPLOYMENT_TARGET` (CMake `-D`, default `11.0`) | Sets `CMAKE_OSX_ARCHITECTURES` to `arm64` or `x86_64` on macOS hosts; pairs with static Mbed TLS prefix and system `libSystem` |

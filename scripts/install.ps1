@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: GPL-2.0-only
 # Copyright (C) 2026 ZhangTianJie <ztj1993@gmail.com>
 #
-# One-click installer for opslet on Windows (amd64).
+# One-click installer for opslet on Windows (amd64, 386, arm64).
 # Compatible with Windows PowerShell 5.1+ and PowerShell 7+.
 
 [CmdletBinding()]
@@ -79,7 +79,7 @@ function Show-Usage {
     $helpText = @'
 Usage: install.ps1 [options]
 
-One-click installer for opslet agent (and optional opsctl CLI) on Windows (amd64).
+One-click installer for opslet agent (and optional opsctl CLI) on Windows (amd64, 386, arm64).
 Precedence: defaults < environment variables < CLI parameters.
 
 Installer parameters (with OPSLET_INSTALL_* environment variables):
@@ -253,13 +253,25 @@ function Confirm-Administrator {
     }
 }
 
-function Confirm-SupportedPlatform {
-    $arch = $env:PROCESSOR_ARCHITEW6432
+function Resolve-TargetArch {
+    # Prefer Machine-level PROCESSOR_ARCHITECTURE to detect native OS arch even under x64 emulation on Windows ARM64.
+    $arch = [Environment]::GetEnvironmentVariable('PROCESSOR_ARCHITECTURE', [EnvironmentVariableTarget]::Machine)
+    if ([string]::IsNullOrEmpty($arch)) {
+        $arch = $env:PROCESSOR_ARCHITEW6432
+    }
     if ([string]::IsNullOrEmpty($arch)) {
         $arch = $env:PROCESSOR_ARCHITECTURE
     }
-    if ([string]::IsNullOrEmpty($arch) -or $arch.ToUpperInvariant() -ne 'AMD64') {
-        Exit-WithError "unsupported Windows architecture '$arch'; prebuilt Windows releases currently support windows-amd64"
+    if ([string]::IsNullOrEmpty($arch)) {
+        Exit-WithError 'unable to detect Windows architecture; prebuilt Windows releases support windows-amd64, windows-386, and windows-arm64'
+    }
+    switch ($arch.Trim().ToUpperInvariant()) {
+        'AMD64' { return 'amd64' }
+        'ARM64' { return 'arm64' }
+        'X86'   { return '386' }
+        default {
+            Exit-WithError "unsupported Windows architecture '$arch'; prebuilt Windows releases support windows-amd64, windows-386, and windows-arm64"
+        }
     }
 }
 
@@ -907,7 +919,8 @@ if (-not [string]::IsNullOrEmpty($envVal)) { $effInstallCli = ConvertTo-StrictBo
 if ($InstallCli) { $effInstallCli = $true }
 if ($NoCli) { $effInstallCli = $false }
 
-$defaultBinDir = Join-Path -Path $env:ProgramFiles -ChildPath 'opslet'
+$programFilesRoot = if (-not [string]::IsNullOrEmpty($env:ProgramW6432)) { $env:ProgramW6432 } else { $env:ProgramFiles }
+$defaultBinDir = Join-Path -Path $programFilesRoot -ChildPath 'opslet'
 $effBinDir = Get-EnvString -Name 'OPSLET_INSTALL_BIN_DIR' -Default $defaultBinDir
 if ($PSBoundParameters.ContainsKey('BinDir')) { $effBinDir = $BinDir }
 
@@ -1257,7 +1270,8 @@ if ($envUnsetKeys.Count -gt 0 -or $cliUnsetKeys.Count -gt 0) {
 
 # --- Validate install parameters ---
 
-Confirm-SupportedPlatform
+$targetArch = Resolve-TargetArch
+$targetPlatform = "windows-${targetArch}"
 
 if ([string]::IsNullOrWhiteSpace($effVersion)) { Exit-WithError '-Version must not be empty' }
 if ([string]::IsNullOrWhiteSpace($effBaseUrl)) { Exit-WithError '-BaseUrl must not be empty' }
@@ -1289,7 +1303,7 @@ if ([string]::IsNullOrEmpty($cfgValues['listen']) -and
 
 if ($effDryRun) {
     Write-InstallLog '[dry-run] install plan:'
-    Write-InstallLog '  platform:      windows-amd64'
+    Write-InstallLog "  platform:      $targetPlatform"
     if (-not [string]::IsNullOrEmpty($effArchive)) {
         Write-InstallLog "  source:        local archive $effArchive"
     } else {
@@ -1402,7 +1416,7 @@ try {
             if ($effVersion -eq 'latest') {
                 $resolvedVersion = Resolve-LatestVersion -ReleaseBaseUrl $effBaseUrl -Insecure $effInsecure
             }
-            $archiveName = "opslet-${resolvedVersion}-windows-amd64.zip"
+            $archiveName = "opslet-${resolvedVersion}-${targetPlatform}.zip"
             $archiveUrl = "$effBaseUrl/download/$resolvedVersion/$archiveName"
             $sumsUrl = "$effBaseUrl/download/$resolvedVersion/SHA256SUMS.txt"
             $archiveFile = Join-Path -Path $tmpDir -ChildPath $archiveName
@@ -1433,7 +1447,7 @@ try {
     }
 
     if ($effInstallAgent) {
-        $agentMember = "opslet-windows-amd64-tls-${effTls}.exe"
+        $agentMember = "opslet-${targetPlatform}-tls-${effTls}.exe"
         $agentSrc = Find-ArchiveMember -RootDir $extractDir -FileName $agentMember
         if ($null -eq $agentSrc) {
             Exit-WithError "expected agent binary '$agentMember' not found in archive"

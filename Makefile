@@ -1,6 +1,6 @@
 BUILD_DIR   ?= build
 BUILD_TYPE  ?= MinSizeRel
-JOBS        ?= $(shell nproc 2>/dev/null || echo 4)
+JOBS        ?= $(shell nproc 2>/dev/null || sysctl -n hw.ncpu 2>/dev/null || echo 4)
 CMAKE_ARGS  ?=
 
 TARGET      = native
@@ -21,14 +21,32 @@ ifneq ($(MAKECMDGOALS),clean)
 
   ifeq ($(TARGET),native)
     TARGET_TOOLCHAIN :=
-  else ifeq ($(TARGET),amd64)
+  else ifeq ($(TARGET),linux-amd64)
     TARGET_TOOLCHAIN := cmake/toolchains/linux-amd64-musl.cmake
-  else ifeq ($(TARGET),mipsle)
+  else ifeq ($(TARGET),linux-386)
+    TARGET_TOOLCHAIN := cmake/toolchains/linux-386-musl.cmake
+  else ifeq ($(TARGET),linux-arm64)
+    TARGET_TOOLCHAIN := cmake/toolchains/linux-arm64-musl.cmake
+  else ifeq ($(TARGET),linux-armv7)
+    TARGET_TOOLCHAIN := cmake/toolchains/linux-armv7-musl.cmake
+  else ifeq ($(TARGET),linux-mipsle)
     TARGET_TOOLCHAIN := cmake/toolchains/linux-mipsle-musl.cmake
-  else ifeq ($(TARGET),win64)
+  else ifeq ($(TARGET),linux-mips)
+    TARGET_TOOLCHAIN := cmake/toolchains/linux-mips-musl.cmake
+  else ifeq ($(TARGET),linux-riscv64)
+    TARGET_TOOLCHAIN := cmake/toolchains/linux-riscv64-musl.cmake
+  else ifeq ($(TARGET),windows-amd64)
     TARGET_TOOLCHAIN := cmake/toolchains/windows-amd64-mingw.cmake
+  else ifeq ($(TARGET),windows-386)
+    TARGET_TOOLCHAIN := cmake/toolchains/windows-386-mingw.cmake
+  else ifeq ($(TARGET),windows-arm64)
+    TARGET_TOOLCHAIN := cmake/toolchains/windows-arm64-mingw.cmake
+  else ifeq ($(TARGET),darwin-arm64)
+    TARGET_TOOLCHAIN := cmake/toolchains/darwin-arm64.cmake
+  else ifeq ($(TARGET),darwin-amd64)
+    TARGET_TOOLCHAIN := cmake/toolchains/darwin-amd64.cmake
   else
-    $(error Invalid TARGET='$(TARGET)'. Expected one of: native, amd64, mipsle, win64)
+    $(error Invalid TARGET='$(TARGET)'. Expected one of: native, linux-amd64, linux-386, linux-arm64, linux-armv7, linux-mipsle, linux-mips, linux-riscv64, windows-amd64, windows-386, windows-arm64, darwin-arm64, darwin-amd64)
   endif
 
   ifeq ($(PROFILE),full)

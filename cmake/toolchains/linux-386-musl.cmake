@@ -1,0 +1,52 @@
+# Toolchain for Linux x86 32-bit (i386/i686) static musl builds
+# Override compiler prefix via CROSS_PREFIX env var or -DCROSS_PREFIX=...
+
+set(CMAKE_SYSTEM_NAME Linux)
+set(CMAKE_SYSTEM_PROCESSOR i686)
+
+if(NOT DEFINED CROSS_PREFIX OR "${CROSS_PREFIX}" STREQUAL "")
+    if(DEFINED ENV{CROSS_PREFIX} AND NOT "$ENV{CROSS_PREFIX}" STREQUAL "")
+        set(CROSS_PREFIX "$ENV{CROSS_PREFIX}" CACHE STRING "Cross-compiler prefix" FORCE)
+    else()
+        foreach(_prefix IN ITEMS "i686-unknown-linux-musl-" "i686-linux-musl-" "i586-unknown-linux-musl-" "i586-linux-musl-" "i386-linux-musl-")
+            unset(_MUSL_386_PROBE_CC CACHE)
+            find_program(_MUSL_386_PROBE_CC NAMES "${_prefix}gcc")
+            if(_MUSL_386_PROBE_CC)
+                set(CROSS_PREFIX "${_prefix}" CACHE STRING "Cross-compiler prefix" FORCE)
+                break()
+            endif()
+        endforeach()
+        unset(_MUSL_386_PROBE_CC CACHE)
+        if(NOT CROSS_PREFIX)
+            set(CROSS_PREFIX "i686-linux-musl-")
+        endif()
+    endif()
+endif()
+
+find_program(_MUSL_386_CC NAMES "${CROSS_PREFIX}gcc")
+if(_MUSL_386_CC)
+    set(CMAKE_C_COMPILER "${_MUSL_386_CC}")
+else()
+    set(CMAKE_C_COMPILER "${CROSS_PREFIX}gcc")
+endif()
+
+find_program(_MUSL_386_AR NAMES "${CROSS_PREFIX}gcc-ar" "${CROSS_PREFIX}ar")
+find_program(_MUSL_386_RANLIB NAMES "${CROSS_PREFIX}gcc-ranlib" "${CROSS_PREFIX}ranlib")
+find_program(_MUSL_386_STRIP NAMES "${CROSS_PREFIX}strip")
+
+if(_MUSL_386_AR)
+    set(CMAKE_AR "${_MUSL_386_AR}" CACHE FILEPATH "Archiver")
+endif()
+if(_MUSL_386_RANLIB)
+    set(CMAKE_RANLIB "${_MUSL_386_RANLIB}" CACHE FILEPATH "Ranlib")
+endif()
+if(_MUSL_386_STRIP)
+    set(CMAKE_STRIP "${_MUSL_386_STRIP}" CACHE FILEPATH "Strip")
+endif()
+
+set(CMAKE_EXE_LINKER_FLAGS_INIT "-static")
+
+set(CMAKE_FIND_ROOT_PATH_MODE_PROGRAM NEVER)
+set(CMAKE_FIND_ROOT_PATH_MODE_LIBRARY ONLY)
+set(CMAKE_FIND_ROOT_PATH_MODE_INCLUDE ONLY)
+set(CMAKE_FIND_ROOT_PATH_MODE_PACKAGE ONLY)

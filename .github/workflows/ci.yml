@@ -2,7 +2,7 @@ name: CI
 
 on:
   push:
-    branches: [main, master]
+    branches: [main, master, develop]
   pull_request:
   workflow_dispatch:
 
@@ -13,10 +13,14 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
+env:
+  MUSL_CROSS_TAG: "20261001"
+  LLVM_MINGW_TAG: "20261215"
+
 jobs:
   native-tests-and-profiles:
     name: Native Tests & Profiles (Linux)
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -48,7 +52,7 @@ jobs:
 
   cross-linux-amd64-musl:
     name: Cross Linux amd64 (static musl)
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     container:
       image: alpine:3.21
     steps:
@@ -70,32 +74,53 @@ jobs:
             build/native-full-mbedtls/cli/opsctl \
             build/native-direct-none/agent/opslet; do
             file "${bin}"
-            ! ldd "${bin}" 2>&1 | grep -q "=>"
+            file "${bin}" | grep -q "statically linked"
+            LDD_OUT="$(ldd "${bin}" 2>&1 || true)"
+            if printf '%s\n' "${LDD_OUT}" | grep -q "=>"; then
+              echo "Unexpected dynamic dependency in ${bin}:"
+              echo "${LDD_OUT}"
+              exit 1
+            fi
+            "${bin}" --version
           done
 
-  cross-windows-amd64-mingw:
-    name: Cross Windows amd64 (static MinGW)
-    runs-on: ubuntu-latest
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v4
-
-      - name: Install MinGW-w64 toolchain
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends cmake make gcc-mingw-w64-x86-64
-
-      - name: Build Windows static targets
-        run: |
-          make build TARGET=win64 PROFILE=full
-          make build TARGET=win64 PROFILE=direct TLS_BACKEND=BUILTIN
-          test -f build/win64-full-none/agent/opslet.exe
-          test -f build/win64-full-none/cli/opsctl.exe
-          test -f build/win64-direct-builtin/agent/opslet.exe
-
-  cross-linux-mipsle-musl:
-    name: Cross Linux mipsle (static musl)
-    runs-on: ubuntu-latest
+  cross-linux-musl-matrix:
+    name: Cross ${{ matrix.target }} (static musl)
+    runs-on: ubuntu-26.04
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: linux-386
+            toolchain_archive: i686-unknown-linux-musl.tar.xz
+            toolchain_file: cmake/toolchains/linux-386-musl.cmake
+            qemu: qemu-i386
+            run_tests: false
+          - target: linux-arm64
+            toolchain_archive: aarch64-unknown-linux-musl.tar.xz
+            toolchain_file: cmake/toolchains/linux-arm64-musl.cmake
+            qemu: qemu-aarch64
+            run_tests: false
+          - target: linux-armv7
+            toolchain_archive: armv7-unknown-linux-musleabihf.tar.xz
+            toolchain_file: cmake/toolchains/linux-armv7-musl.cmake
+            qemu: qemu-arm
+            run_tests: false
+          - target: linux-mipsle
+            toolchain_archive: mipsel-unknown-linux-muslsf.tar.xz
+            toolchain_file: cmake/toolchains/linux-mipsle-musl.cmake
+            qemu: qemu-mipsel
+            run_tests: false
+          - target: linux-mips
+            toolchain_archive: mips-unknown-linux-muslsf.tar.xz
+            toolchain_file: cmake/toolchains/linux-mips-musl.cmake
+            qemu: qemu-mips
+            run_tests: true
+          - target: linux-riscv64
+            toolchain_archive: riscv64-unknown-linux-musl.tar.xz
+            toolchain_file: cmake/toolchains/linux-riscv64-musl.cmake
+            qemu: qemu-riscv64
+            run_tests: false
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -103,30 +128,159 @@ jobs:
       - name: Install build tools
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends cmake make xz-utils curl
+          sudo apt-get install -y --no-install-recommends \
+            cmake make xz-utils curl file binutils qemu-user
 
-      - name: Download mipsel musl soft-float toolchain
+      - name: Download and verify musl-cross toolchain
         run: |
-          mkdir -p "$RUNNER_TEMP/x-tools"
-          curl -fSL \
-            https://github.com/cross-tools/musl-cross/releases/latest/download/mipsel-unknown-linux-muslsf.tar.xz \
-            | tar -xJ -C "$RUNNER_TEMP/x-tools"
-          GCC_BIN="$(find "$RUNNER_TEMP/x-tools" -type f -name '*-gcc' | head -n 1)"
+          mkdir -p "$RUNNER_TEMP/x-tools" "$RUNNER_TEMP/dl"
+          BASE_URL="https://github.com/cross-tools/musl-cross/releases/download/${MUSL_CROSS_TAG}"
+          ARCHIVE="${{ matrix.toolchain_archive }}"
+          curl -fSL -o "$RUNNER_TEMP/dl/${ARCHIVE}" "${BASE_URL}/${ARCHIVE}"
+          curl -fSL -o "$RUNNER_TEMP/dl/${ARCHIVE}.sha256" "${BASE_URL}/${ARCHIVE}.sha256"
+          EXPECTED_SHA="$(awk '{print $1}' "$RUNNER_TEMP/dl/${ARCHIVE}.sha256" | tr 'A-F' 'a-f')"
+          ACTUAL_SHA="$(sha256sum "$RUNNER_TEMP/dl/${ARCHIVE}" | awk '{print $1}' | tr 'A-F' 'a-f')"
+          test -n "${EXPECTED_SHA}"
+          test "${EXPECTED_SHA}" = "${ACTUAL_SHA}"
+          tar -xJf "$RUNNER_TEMP/dl/${ARCHIVE}" -C "$RUNNER_TEMP/x-tools"
+          GCC_BIN="$(find "$RUNNER_TEMP/x-tools" -path '*/bin/*-gcc' \( -type f -o -type l \) | sort | awk 'NR==1{print}')"
           test -n "$GCC_BIN"
           echo "$(dirname "$GCC_BIN")" >> "$GITHUB_PATH"
           echo "CROSS_PREFIX=$(basename "$GCC_BIN" | sed 's/gcc$//')" >> "$GITHUB_ENV"
 
-      - name: Build mipsle static target
+      - name: Build static targets and smoke-test via QEMU
         run: |
-          make build TARGET=mipsle PROFILE=full BUILD_CLI=OFF
-          make build TARGET=mipsle PROFILE=edge-ws TLS_BACKEND=BUILTIN
-          test -f build/mipsle-full-none/agent/opslet
-          test ! -e build/mipsle-full-none/cli/opsctl
-          test -f build/mipsle-edge-ws-builtin/agent/opslet
+          TARGET="${{ matrix.target }}"
+          QEMU_BIN="${{ matrix.qemu }}"
+          make build TARGET="${TARGET}" PROFILE=full BUILD_CLI=OFF
+          make build TARGET="${TARGET}" PROFILE=edge-ws TLS_BACKEND=BUILTIN
+          test ! -e "build/${TARGET}-full-none/cli/opsctl"
+          for bin in \
+            "build/${TARGET}-full-none/agent/opslet" \
+            "build/${TARGET}-edge-ws-builtin/agent/opslet"; do
+            file "${bin}" | grep -q "statically linked"
+            DYN="$(readelf -d "${bin}" 2>&1)"
+            if printf '%s\n' "${DYN}" | grep -q "(NEEDED)"; then
+              echo "Unexpected dynamic dependency in ${bin}:"
+              echo "${DYN}"
+              exit 1
+            fi
+            "${QEMU_BIN}" "${bin}" --version
+          done
+
+      - name: Run C unit tests via QEMU (big-endian verification)
+        if: matrix.run_tests == true
+        run: |
+          cmake -S . -B "build/${{ matrix.target }}-tests" \
+            -DCMAKE_TOOLCHAIN_FILE="$PWD/${{ matrix.toolchain_file }}" \
+            -DCMAKE_CROSSCOMPILING_EMULATOR="${{ matrix.qemu }}" \
+            -DCMAKE_BUILD_TYPE=RelWithDebInfo \
+            -DOPSLET_BUILD_TESTS=ON
+          cmake --build "build/${{ matrix.target }}-tests" -j"$(nproc)"
+          ctest --test-dir "build/${{ matrix.target }}-tests" --output-on-failure
+
+  cross-windows-mingw:
+    name: Cross ${{ matrix.target }} (static MinGW)
+    runs-on: ubuntu-26.04
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: windows-amd64
+            toolchain_type: mingw-gcc
+            apt_pkg: gcc-mingw-w64-x86-64
+            objdump: x86_64-w64-mingw32-objdump
+          - target: windows-386
+            toolchain_type: mingw-gcc
+            apt_pkg: gcc-mingw-w64-i686
+            objdump: i686-w64-mingw32-objdump
+          - target: windows-arm64
+            toolchain_type: llvm-mingw
+            apt_pkg: ""
+            objdump: llvm-objdump
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install MinGW toolchain
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            cmake make xz-utils curl file ${{ matrix.apt_pkg }}
+
+      - name: Download llvm-mingw toolchain
+        if: matrix.toolchain_type == 'llvm-mingw'
+        run: |
+          mkdir -p "$RUNNER_TEMP/llvm-mingw"
+          curl -fSL \
+            "https://github.com/mstorsjo/llvm-mingw/releases/download/${LLVM_MINGW_TAG}/llvm-mingw-${LLVM_MINGW_TAG}-ucrt-ubuntu-22.04-x86_64.tar.xz" \
+            | tar -xJ --strip-components=1 -C "$RUNNER_TEMP/llvm-mingw"
+          echo "$RUNNER_TEMP/llvm-mingw/bin" >> "$GITHUB_PATH"
+
+      - name: Build Windows static targets and verify imports
+        run: |
+          TARGET="${{ matrix.target }}"
+          OBJDUMP_BIN="${{ matrix.objdump }}"
+          make build TARGET="${TARGET}" PROFILE=full
+          make build TARGET="${TARGET}" PROFILE=direct TLS_BACKEND=BUILTIN
+          for bin in \
+            "build/${TARGET}-full-none/agent/opslet.exe" \
+            "build/${TARGET}-full-none/cli/opsctl.exe" \
+            "build/${TARGET}-direct-builtin/agent/opslet.exe"; do
+            test -f "${bin}"
+            file "${bin}"
+            DLLS="$("${OBJDUMP_BIN}" -p "${bin}" | grep -i "DLL Name:" || true)"
+            test -n "${DLLS}"
+            if printf '%s\n' "${DLLS}" | grep -Eiq 'libgcc|libssp|libwinpthread|libstdc\+\+|libunwind|libc\+\+|libmbed|libcrypto|libssl|libclang'; then
+              echo "Unexpected non-system DLL dependency in ${bin}:"
+              echo "${DLLS}"
+              exit 1
+            fi
+          done
+
+  macos-build-and-tests:
+    name: macOS Build, Tests & Installer Smoke
+    runs-on: macos-15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Build native macOS and run C unit tests
+        run: |
+          cmake -S . -B build/test \
+            -DCMAKE_BUILD_TYPE=RelWithDebInfo \
+            -DOPSLET_BUILD_TESTS=ON
+          cmake --build build/test -j"$(sysctl -n hw.ncpu)"
+          ctest --test-dir build/test --output-on-failure
+
+      - name: Build darwin-arm64 & darwin-amd64 profiles
+        run: |
+          make build TARGET=darwin-arm64 PROFILE=full TLS_BACKEND=BUILTIN
+          make build TARGET=darwin-amd64 PROFILE=full TLS_BACKEND=BUILTIN
+          test "$(lipo -archs build/darwin-arm64-full-builtin/agent/opslet)" = "arm64"
+          test "$(lipo -archs build/darwin-amd64-full-builtin/agent/opslet)" = "x86_64"
+          build/darwin-arm64-full-builtin/agent/opslet --version
+          build/darwin-arm64-full-builtin/cli/opsctl --version
+
+      - name: Smoke-test install.sh on macOS
+        run: |
+          sh scripts/install.sh --dry-run --install-cli
+          STAGE="$RUNNER_TEMP/opslet-v0.0.0-darwin-arm64"
+          mkdir -p "${STAGE}"
+          cp build/darwin-arm64-full-builtin/agent/opslet "${STAGE}/opslet-darwin-arm64-tls-builtin"
+          cp build/darwin-arm64-full-builtin/cli/opsctl "${STAGE}/opsctl"
+          tar -C "$RUNNER_TEMP" -czf "$RUNNER_TEMP/test-darwin-arm64.tar.gz" "opslet-v0.0.0-darwin-arm64"
+          sh scripts/install.sh \
+            --archive "$RUNNER_TEMP/test-darwin-arm64.tar.gz" \
+            --install-cli \
+            --bin-dir "$RUNNER_TEMP/bin" \
+            --config "$RUNNER_TEMP/etc/opslet.conf"
+          "$RUNNER_TEMP/bin/opslet" --version
+          "$RUNNER_TEMP/bin/opsctl" --version
 
   lint-install-scripts:
     name: Lint Install Scripts (sh & PowerShell)
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     steps:
       - name: Checkout
         uses: actions/checkout@v4

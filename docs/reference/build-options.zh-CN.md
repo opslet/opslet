@@ -102,16 +102,25 @@ CMake 默认启用全部 5 类传输适配器：
 
 `Makefile` 提供 `make` / `make build`（以及 `make clean`）入口，由 **目标平台 `TARGET`**、**协议裁剪 `PROFILE`**、**安全层 `TLS_BACKEND` / `MTLS`** 与 **角色开关 `BUILD_CLI`** 四个维度组合驱动。
 
-输出目录统一为 `$(BUILD_DIR)/$(TARGET)-$(PROFILE)-$(tls)`（`$(tls)` 为 `TLS_BACKEND` 的小写值，如 `build/native-full-none`、`build/mipsle-edge-ws-builtin`；显式传入 `TOOLCHAIN=<path>` 时，目标段自动改为工具链文件名去后缀以避免与 `native` 缓存冲突）。构建时会在 `Makefile` 入口校验 `TARGET`、`PROFILE`、`TLS_BACKEND`、`MTLS` 与 `BUILD_CLI` 合法性（`make clean` 跳过校验），非法值立即报错退出。
+输出目录统一为 `$(BUILD_DIR)/$(TARGET)-$(PROFILE)-$(tls)`（`$(tls)` 为 `TLS_BACKEND` 的小写值，如 `build/native-full-none`、`build/linux-mipsle-edge-ws-builtin`；显式传入 `TOOLCHAIN=<path>` 时，目标段自动改为工具链文件名去后缀以避免与 `native` 缓存冲突）。构建时会在 `Makefile` 入口校验 `TARGET`、`PROFILE`、`TLS_BACKEND`、`MTLS` 与 `BUILD_CLI` 合法性（`make clean` 跳过校验），非法值立即报错退出。
 
 ### 3.1 维度一：目标平台 `TARGET`
 
 | `TARGET` | 工具链文件 | 说明 |
 | :--- | :--- | :--- |
 | `native`（默认） | 宿主机默认编译器 | 本地动态/常规构建 |
-| `amd64` | `cmake/toolchains/linux-amd64-musl.cmake` | Linux x86_64 静态 musl |
-| `mipsle` | `cmake/toolchains/linux-mipsle-musl.cmake` | Linux mipsle 静态 musl |
-| `win64` | `cmake/toolchains/windows-amd64-mingw.cmake` | Windows x86_64 静态 MinGW-w64 |
+| `linux-amd64` | `cmake/toolchains/linux-amd64-musl.cmake` | Linux x86_64 静态 musl |
+| `linux-386` | `cmake/toolchains/linux-386-musl.cmake` | Linux x86 32 位（i686）静态 musl |
+| `linux-arm64` | `cmake/toolchains/linux-arm64-musl.cmake` | Linux ARM64（aarch64）静态 musl |
+| `linux-armv7` | `cmake/toolchains/linux-armv7-musl.cmake` | Linux ARMv7 硬浮点（VFPv3-D16）静态 musl |
+| `linux-mipsle` | `cmake/toolchains/linux-mipsle-musl.cmake` | Linux MIPS 小端软浮点静态 musl |
+| `linux-mips` | `cmake/toolchains/linux-mips-musl.cmake` | Linux MIPS 大端软浮点静态 musl |
+| `linux-riscv64` | `cmake/toolchains/linux-riscv64-musl.cmake` | Linux RISC-V 64 位静态 musl |
+| `windows-amd64` | `cmake/toolchains/windows-amd64-mingw.cmake` | Windows x86_64 静态 MinGW-w64 |
+| `windows-386` | `cmake/toolchains/windows-386-mingw.cmake` | Windows x86 32 位静态 MinGW-w64 |
+| `windows-arm64` | `cmake/toolchains/windows-arm64-mingw.cmake` | Windows ARM64 静态 `llvm-mingw`（UCRT） |
+| `darwin-arm64` | `cmake/toolchains/darwin-arm64.cmake` | macOS Apple Silicon（arm64，macOS 11+） |
+| `darwin-amd64` | `cmake/toolchains/darwin-amd64.cmake` | macOS Intel（x86_64，macOS 11+） |
 
 > 可通过 `TOOLCHAIN=<path>` 显式指定自定义工具链文件并覆盖 `TARGET` 映射。
 
@@ -141,6 +150,14 @@ CMake 默认启用全部 5 类传输适配器：
 
 | 工具链文件 | 可覆盖参数 | 默认探测顺序与链接行为 |
 | :--- | :--- | :--- |
-| `cmake/toolchains/linux-amd64-musl.cmake` | `CROSS_PREFIX`（CMake `-D` 或环境变量） | 自动探测 `x86_64-linux-musl-gcc` -> `musl-gcc`；自动注入 `-static` |
-| `cmake/toolchains/linux-mipsle-musl.cmake` | `CROSS_PREFIX`（CMake `-D` 或环境变量）、`MIPS_FLOAT_ABI`（仅 CMake `-D`） | 自动探测 `mipsel-linux-muslsf-` -> `mipsel-openwrt-linux-musl-` -> `mipsel-linux-musl-`；默认 `-msoft-float -static`（若检测到单库硬浮点 sysroot 则自动省略 `-msoft-float` 并警告） |
+| `cmake/toolchains/linux-amd64-musl.cmake` | `CROSS_PREFIX`（CMake `-D` 或环境变量） | 自动探测 `x86_64-unknown-linux-musl-gcc` -> `x86_64-linux-musl-gcc` -> `musl-gcc`；自动注入 `-static` |
+| `cmake/toolchains/linux-386-musl.cmake` | `CROSS_PREFIX`（CMake `-D` 或环境变量） | 自动探测 `i686-unknown-linux-musl-` -> `i686-linux-musl-` -> `i586-*` -> `i386-linux-musl-`；注入 `-static` |
+| `cmake/toolchains/linux-arm64-musl.cmake` | `CROSS_PREFIX`（CMake `-D` 或环境变量） | 自动探测 `aarch64-unknown-linux-musl-` -> `aarch64-linux-musl-` -> `aarch64-openwrt-linux-musl-`；注入 `-static` |
+| `cmake/toolchains/linux-armv7-musl.cmake` | `CROSS_PREFIX`（CMake `-D` 或环境变量）、`ARMV7_ARCH_FLAGS`（CMake `-D`） | 自动探测 `armv7-unknown-linux-musleabihf-` -> `armv7-linux-musleabihf-` -> `arm-*-musleabihf-`；默认 `-march=armv7-a -mfpu=vfpv3-d16 -mfloat-abi=hard -static` |
+| `cmake/toolchains/linux-mipsle-musl.cmake` | `CROSS_PREFIX`（CMake `-D` 或环境变量）、`MIPS_FLOAT_ABI`（仅 CMake `-D`） | 自动探测 `mipsel-unknown-linux-muslsf-` -> `mipsel-linux-muslsf-` -> `mipsel-openwrt-linux-musl-` -> `mipsel-linux-musl-`；默认 `-msoft-float -static`（若检测到单库硬浮点 sysroot 则自动省略 `-msoft-float` 并警告） |
+| `cmake/toolchains/linux-mips-musl.cmake` | `CROSS_PREFIX`（CMake `-D` 或环境变量）、`MIPS_FLOAT_ABI`（仅 CMake `-D`） | 自动探测 `mips-unknown-linux-muslsf-` -> `mips-linux-muslsf-` -> `mips-openwrt-linux-musl-` -> `mips-linux-musl-`；默认 `-msoft-float -static`（含同款硬浮点 sysroot 守卫） |
+| `cmake/toolchains/linux-riscv64-musl.cmake` | `CROSS_PREFIX`（CMake `-D` 或环境变量） | 自动探测 `riscv64-unknown-linux-musl-` -> `riscv64-linux-musl-` -> `riscv64-openwrt-linux-musl-`；注入 `-static` |
 | `cmake/toolchains/windows-amd64-mingw.cmake` | `CROSS_PREFIX`（CMake `-D` 或环境变量） | 默认 `x86_64-w64-mingw32-`，自动探测 `gcc` / `gcc-win32` / `gcc-posix` 及对应 `gcc-ar`、`gcc-ranlib`、`strip`、`windres`；注入 `-static` 实现零 MinGW 外部 DLL 依赖 |
+| `cmake/toolchains/windows-386-mingw.cmake` | `CROSS_PREFIX`（CMake `-D` 或环境变量） | 默认 `i686-w64-mingw32-`，自动探测 `gcc` / `gcc-win32` / `gcc-posix` 及对应工具；注入 `-static` |
+| `cmake/toolchains/windows-arm64-mingw.cmake` | `CROSS_PREFIX`（CMake `-D` 或环境变量） | 默认 `aarch64-w64-mingw32-`，自动探测 `clang`（`llvm-mingw`）-> `gcc` 及对应 `llvm-ar` / `llvm-ranlib` / `llvm-strip` / `windres`；注入 `-static` 实现零非系统 DLL 依赖 |
+| `cmake/toolchains/darwin-{arm64,amd64}.cmake` | `CMAKE_OSX_DEPLOYMENT_TARGET`（CMake `-D`，默认 `11.0`） | 在 macOS 宿主机设定 `CMAKE_OSX_ARCHITECTURES` 为 `arm64` 或 `x86_64`；配合静态 Mbed TLS 前缀与系统 `libSystem` |

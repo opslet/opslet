@@ -15,7 +15,7 @@
 ## Highlights
 
 - **Double-NAT management with zero backend**: Point both `opslet` and the browser-based single-file Web Console (or `opsctl`) at any MQTT broker to manage devices across separate private networks — no public IP, port forwarding, VPN, or control server required. Direct HTTP/WS and Reverse Console modes are also built in.
-- **Zero-dependency C11 single binary**: Pure C11 with compile-time protocol and TLS pruning (`none` / built-in TLS 1.3 / Mbed TLS / OpenSSL). Ships as static binaries for Linux musl (`amd64`, `mipsle` / OpenWrt) and Windows (`amd64`).
+- **Zero-dependency C11 single binary**: Pure C11 with compile-time protocol and TLS pruning (`none` / built-in TLS 1.3 / Mbed TLS / OpenSSL). Ships prebuilt release archives across 12 platforms: Linux static musl (`amd64`, `386`, `arm64`, `armv7`, `mipsle`, `mips`, `riscv64`), Windows (`amd64`, `386`, `arm64`), and macOS (`darwin-arm64`, `darwin-amd64`).
 - **Reliable remote exec & large-file transfer**: Streaming stdout/stderr, interactive `stdin`, and full process-tree termination; chunked SHA-256 verification, atomic writes, and resumable transfers (`--resume`) across every transport — including MQTT.
 - **Secure over untrusted networks by default**: Mandatory cross-protocol AK/SK (`HMAC-SHA256`) mutual authentication and anti-replay protection out of the box, plus TLS / mTLS and `--root-dir` filesystem isolation.
 - **Standalone or embeddable**: Use immediately with `opsctl` or the offline single-file Web Console, or integrate fleet management into your own platform via the Python (`opslet-sdk`) and Node.js (`@opslet/sdk`) SDKs.
@@ -120,7 +120,7 @@ irm https://github.com/opslet/opslet/releases/latest/download/install.ps1 | iex
 | :--- | :---: | :---: | :---: | :---: | :---: |
 | Double-NAT traversal (no custom relay server) | ✅ | ❌ | ✅ | ❌ | ❌ |
 | Tiny C single binary (OpenWrt / embedded friendly) | ✅ | ❌ | ❌ | ✅ | ❌ |
-| Cross-platform (Linux / Windows / OpenWrt) | ✅ | ⚠️ | ⚠️ | ❌ | ❌ |
+| Cross-platform (Linux / Windows / macOS / OpenWrt) | ✅ | ⚠️ | ⚠️ | ❌ | ❌ |
 | Resumable large-file transfer (chunked SHA-256) | ✅ | ⚠️ | ❌ | ❌ | ❌ |
 | Zero-backend single-file Web Console | ✅ | ❌ | ❌ | ❌ | ❌ |
 | Embeddable platform SDKs (Python / Node.js) | ✅ | ❌ | ❌ | ❌ | ⚠️ |
@@ -190,10 +190,10 @@ flowchart TB
 
 ## Installation
 
-Install the `opslet` agent (default `tls-builtin`, auto-generated token, and system service supervision) with a single command:
+Install the `opslet` agent (default `tls-builtin`, auto-generated token, and automatic system service supervision on Linux/OpenWrt/Windows; macOS installs binaries and config only) with a single command:
 
 ```sh
-# Linux / OpenWrt (POSIX sh)
+# Linux / OpenWrt / macOS (POSIX sh)
 curl -fsSL https://github.com/opslet/opslet/releases/latest/download/install.sh | sudo sh
 ```
 
@@ -285,11 +285,11 @@ opsctl \
 - **`opslet`**: Agent binary deployed on managed servers, edge gateways, or embedded devices to provide remote command execution and file transfer.
 - **`opsctl`**: CLI control client run on an operator workstation or bastion host to control `opslet` nodes directly or through an MQTT Broker.
 
-Download static release archives for your target platform from GitHub Releases (`opslet-<version>-<os>-<arch>.tar.gz` / `.zip`). Each archive contains a flat layout with 1 full-featured `opsctl` binary (compatible with all 3 TLS variants below) and 3 full-protocol `opslet` binaries (for smaller single-protocol binaries using `direct` / `edge-http` / `edge-ws` / `iot-mqtt` build profiles, see [docs/guides/build-and-profiles.md](docs/guides/build-and-profiles.md)):
+Download prebuilt standalone release archives for your target platform from GitHub Releases (`opslet-<version>-<os>-<arch>.tar.gz` / `.zip`; Linux musl is fully static, while Windows and macOS depend only on OS system libraries and statically link Mbed TLS). Each archive contains a flat layout with 1 full-featured `opsctl` binary (compatible with all 3 TLS variants below) and 3 full-protocol `opslet` binaries (for smaller single-protocol binaries using `direct` / `edge-http` / `edge-ws` / `iot-mqtt` build profiles, see [docs/guides/build-and-profiles.md](docs/guides/build-and-profiles.md)):
 
 | Archive file (`.exe` on Windows) | Description & recommended use |
 | :--- | :--- |
-| `opsctl` | Full-featured static CLI client (built-in Mbed TLS + mTLS); automatically adapts to plaintext or encrypted agents based on URL scheme |
+| `opsctl` | Full-featured standalone CLI client (statically linked Mbed TLS + mTLS); automatically adapts to plaintext or encrypted agents based on URL scheme |
 | `opslet-<os>-<arch>-tls-none` | Full-protocol without TLS; smallest footprint, suited for private LANs, tunnels, or TLS-terminating reverse proxies |
 | `opslet-<os>-<arch>-tls-builtin` | Full-protocol with built-in lightweight TLS 1.3 and zero external dependencies; encryption only, no CA chain verification or mTLS (private keys limited to SEC1 `secp256r1`) |
 | `opslet-<os>-<arch>-tls-mbedtls` | Full-protocol with full Mbed TLS + mTLS; supports CA/SAN verification and mutual authentication, recommended for public/production networks |
@@ -309,8 +309,8 @@ Companion clients and SDKs for `opslet` are maintained in separate repositories 
 ├── core/                  # Shared static library (wire codec, SHA-256, security layer, DNS, cross-platform PAL)
 ├── agent/                 # opslet agent (event loop, command execution, file transfer, 5 transport adapters)
 ├── cli/                   # opsctl CLI control client (adaptive multi-protocol, resumable transfer, simulated shell)
-├── cmake/                 # CMake build options, compiler flags, and musl / MinGW-w64 cross-compile toolchains
-├── scripts/               # One-click install scripts (POSIX sh for Linux/OpenWrt, PowerShell for Windows)
+├── cmake/                 # CMake build options, compiler flags, and Linux musl / Windows MinGW / macOS toolchains
+├── scripts/               # One-click install scripts (POSIX sh for Linux/OpenWrt/macOS, PowerShell for Windows)
 ├── tests/                 # C unit tests (security layer, logging, Windows UTF-8 normalization, config parsing)
 ├── third_party/           # Third-party dependencies (Mongoose)
 ├── docs/                  # User guides, module internals, protocol and API reference docs

@@ -10,6 +10,10 @@ if(UNIX)
     add_compile_definitions(_FILE_OFFSET_BITS=64)
 endif()
 
+if(APPLE)
+    add_compile_definitions(_DARWIN_C_SOURCE)
+endif()
+
 if(WIN32)
     add_compile_definitions(WIN32_LEAN_AND_MEAN)
     set(_OPSLET_ALL_C_FLAGS

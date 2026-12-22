@@ -11,89 +11,52 @@ permissions:
 
 env:
   MBEDTLS_VERSION: "3.6.3"
+  MUSL_CROSS_TAG: "20261001"
+  LLVM_MINGW_TAG: "20261215"
 
 jobs:
-  build-linux-amd64:
-    name: Build linux-amd64 (static musl)
-    runs-on: ubuntu-latest
-    container:
-      image: alpine:3.21
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v4
-
-      - name: Install Alpine static build dependencies
-        run: |
-          apk add --no-cache build-base cmake make tar gzip bzip2 curl file
-
-      - name: Resolve version
-        run: |
-          VERSION="${GITHUB_REF_NAME}"
-          if [ "${GITHUB_REF_TYPE}" != "tag" ]; then
-            VERSION="snapshot-$(printf '%s' "${GITHUB_SHA}" | cut -c1-7)"
-          fi
-          echo "VERSION=${VERSION}" >> "$GITHUB_ENV"
-
-      - name: Build static Mbed TLS
-        run: |
-          mkdir -p "$RUNNER_TEMP/mbedtls-src"
-          curl -fSL \
-            "https://github.com/Mbed-TLS/mbedtls/releases/download/mbedtls-${MBEDTLS_VERSION}/mbedtls-${MBEDTLS_VERSION}.tar.bz2" \
-            | tar -xj --strip-components=1 -C "$RUNNER_TEMP/mbedtls-src"
-          cmake -S "$RUNNER_TEMP/mbedtls-src" -B "$RUNNER_TEMP/mbedtls-build" \
-            -DCMAKE_BUILD_TYPE=MinSizeRel \
-            -DCMAKE_C_FLAGS_MINSIZEREL="-Os -DNDEBUG -ffunction-sections -fdata-sections -fno-unwind-tables -fno-asynchronous-unwind-tables" \
-            -DMBEDTLS_USER_CONFIG_FILE="$PWD/cmake/mbedtls_minimal_config.h" \
-            -DCMAKE_INSTALL_PREFIX="$RUNNER_TEMP/mbedtls-prefix" \
-            -DUSE_STATIC_MBEDTLS_LIBRARY=ON \
-            -DUSE_SHARED_MBEDTLS_LIBRARY=OFF \
-            -DENABLE_TESTING=OFF \
-            -DENABLE_PROGRAMS=OFF \
-            -DGEN_FILES=OFF
-          cmake --build "$RUNNER_TEMP/mbedtls-build" -j"$(nproc)"
-          cmake --install "$RUNNER_TEMP/mbedtls-build"
-
-      - name: Build static full variants (NONE, BUILTIN, MBEDTLS+mTLS)
-        run: |
-          make build PROFILE=full TLS_BACKEND=NONE BUILD_CLI=OFF \
-            CMAKE_ARGS="-DCMAKE_EXE_LINKER_FLAGS=-static"
-          make build PROFILE=full TLS_BACKEND=BUILTIN BUILD_CLI=OFF \
-            CMAKE_ARGS="-DCMAKE_EXE_LINKER_FLAGS=-static"
-          make build PROFILE=full TLS_BACKEND=MBEDTLS MTLS=ON \
-            CMAKE_ARGS="-DCMAKE_EXE_LINKER_FLAGS=-static -DCMAKE_PREFIX_PATH=$RUNNER_TEMP/mbedtls-prefix"
-          for bin in \
-            build/native-full-mbedtls/cli/opsctl \
-            build/native-full-none/agent/opslet \
-            build/native-full-builtin/agent/opslet \
-            build/native-full-mbedtls/agent/opslet; do
-            file "${bin}"
-            ! ldd "${bin}" 2>&1 | grep -q "=>"
-          done
-
-      - name: Package linux-amd64 archive
-        run: |
-          PKG="opslet-${VERSION}-linux-amd64"
-          STAGE="dist/${PKG}"
-          mkdir -p "${STAGE}"
-          cp LICENSE THIRD_PARTY_NOTICES.md "${STAGE}/"
-          cp build/native-full-mbedtls/cli/opsctl "${STAGE}/opsctl"
-          cp build/native-full-none/agent/opslet "${STAGE}/opslet-linux-amd64-tls-none"
-          cp build/native-full-builtin/agent/opslet "${STAGE}/opslet-linux-amd64-tls-builtin"
-          cp build/native-full-mbedtls/agent/opslet "${STAGE}/opslet-linux-amd64-tls-mbedtls"
-          tar -C dist -czf "dist/${PKG}.tar.gz" "${PKG}"
-          rm -rf "${STAGE}"
-          ls -lh "dist/${PKG}.tar.gz"
-
-      - name: Upload artifact
-        uses: actions/upload-artifact@v4
-        with:
-          name: release-linux-amd64
-          path: dist/*.tar.gz
-          if-no-files-found: error
-
-  build-linux-mipsle:
-    name: Build linux-mipsle (static musl)
-    runs-on: ubuntu-latest
+  build-linux:
+    name: Build ${{ matrix.target }} (static musl)
+    runs-on: ubuntu-26.04
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: linux-amd64
+            toolchain_archive: x86_64-unknown-linux-musl.tar.xz
+            toolchain_file: cmake/toolchains/linux-amd64-musl.cmake
+            qemu: ""
+            file_pattern: "x86-64"
+          - target: linux-386
+            toolchain_archive: i686-unknown-linux-musl.tar.xz
+            toolchain_file: cmake/toolchains/linux-386-musl.cmake
+            qemu: "qemu-i386"
+            file_pattern: "Intel 80386|Intel i386"
+          - target: linux-arm64
+            toolchain_archive: aarch64-unknown-linux-musl.tar.xz
+            toolchain_file: cmake/toolchains/linux-arm64-musl.cmake
+            qemu: "qemu-aarch64"
+            file_pattern: "ARM aarch64"
+          - target: linux-armv7
+            toolchain_archive: armv7-unknown-linux-musleabihf.tar.xz
+            toolchain_file: cmake/toolchains/linux-armv7-musl.cmake
+            qemu: "qemu-arm"
+            file_pattern: "ARM, EABI5"
+          - target: linux-mipsle
+            toolchain_archive: mipsel-unknown-linux-muslsf.tar.xz
+            toolchain_file: cmake/toolchains/linux-mipsle-musl.cmake
+            qemu: "qemu-mipsel"
+            file_pattern: "MIPS.*LSB|LSB.*MIPS"
+          - target: linux-mips
+            toolchain_archive: mips-unknown-linux-muslsf.tar.xz
+            toolchain_file: cmake/toolchains/linux-mips-musl.cmake
+            qemu: "qemu-mips"
+            file_pattern: "MIPS.*MSB|MSB.*MIPS"
+          - target: linux-riscv64
+            toolchain_archive: riscv64-unknown-linux-musl.tar.xz
+            toolchain_file: cmake/toolchains/linux-riscv64-musl.cmake
+            qemu: "qemu-riscv64"
+            file_pattern: "UCB RISC-V"
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -101,7 +64,12 @@ jobs:
       - name: Install build tools
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends cmake make xz-utils bzip2 curl tar gzip file binutils
+          EXTRA_PKGS=""
+          if [ -n "${{ matrix.qemu }}" ]; then
+            EXTRA_PKGS="qemu-user"
+          fi
+          sudo apt-get install -y --no-install-recommends \
+            cmake make xz-utils bzip2 curl tar gzip file binutils ${EXTRA_PKGS}
 
       - name: Resolve version
         run: |
@@ -111,13 +79,19 @@ jobs:
           fi
           echo "VERSION=${VERSION}" >> "$GITHUB_ENV"
 
-      - name: Download mipsel musl soft-float toolchain
+      - name: Download and verify musl-cross toolchain
         run: |
-          mkdir -p "$RUNNER_TEMP/x-tools"
-          curl -fSL \
-            https://github.com/cross-tools/musl-cross/releases/latest/download/mipsel-unknown-linux-muslsf.tar.xz \
-            | tar -xJ -C "$RUNNER_TEMP/x-tools"
-          GCC_BIN="$(find "$RUNNER_TEMP/x-tools" -type f -name '*-gcc' | head -n 1)"
+          mkdir -p "$RUNNER_TEMP/x-tools" "$RUNNER_TEMP/dl"
+          BASE_URL="https://github.com/cross-tools/musl-cross/releases/download/${MUSL_CROSS_TAG}"
+          ARCHIVE="${{ matrix.toolchain_archive }}"
+          curl -fSL -o "$RUNNER_TEMP/dl/${ARCHIVE}" "${BASE_URL}/${ARCHIVE}"
+          curl -fSL -o "$RUNNER_TEMP/dl/${ARCHIVE}.sha256" "${BASE_URL}/${ARCHIVE}.sha256"
+          EXPECTED_SHA="$(awk '{print $1}' "$RUNNER_TEMP/dl/${ARCHIVE}.sha256" | tr 'A-F' 'a-f')"
+          ACTUAL_SHA="$(sha256sum "$RUNNER_TEMP/dl/${ARCHIVE}" | awk '{print $1}' | tr 'A-F' 'a-f')"
+          test -n "${EXPECTED_SHA}"
+          test "${EXPECTED_SHA}" = "${ACTUAL_SHA}"
+          tar -xJf "$RUNNER_TEMP/dl/${ARCHIVE}" -C "$RUNNER_TEMP/x-tools"
+          GCC_BIN="$(find "$RUNNER_TEMP/x-tools" -path '*/bin/*-gcc' \( -type f -o -type l \) | sort | awk 'NR==1{print}')"
           test -n "$GCC_BIN"
           echo "$(dirname "$GCC_BIN")" >> "$GITHUB_PATH"
           echo "CROSS_PREFIX=$(basename "$GCC_BIN" | sed 's/gcc$//')" >> "$GITHUB_ENV"
@@ -129,7 +103,7 @@ jobs:
             "https://github.com/Mbed-TLS/mbedtls/releases/download/mbedtls-${MBEDTLS_VERSION}/mbedtls-${MBEDTLS_VERSION}.tar.bz2" \
             | tar -xj --strip-components=1 -C "$RUNNER_TEMP/mbedtls-src"
           cmake -S "$RUNNER_TEMP/mbedtls-src" -B "$RUNNER_TEMP/mbedtls-build" \
-            -DCMAKE_TOOLCHAIN_FILE="$PWD/cmake/toolchains/linux-mipsle-musl.cmake" \
+            -DCMAKE_TOOLCHAIN_FILE="$PWD/${{ matrix.toolchain_file }}" \
             -DCMAKE_BUILD_TYPE=MinSizeRel \
             -DCMAKE_C_FLAGS_MINSIZEREL="-Os -DNDEBUG -ffunction-sections -fdata-sections -fno-unwind-tables -fno-asynchronous-unwind-tables" \
             -DMBEDTLS_USER_CONFIG_FILE="$PWD/cmake/mbedtls_minimal_config.h" \
@@ -145,30 +119,51 @@ jobs:
 
       - name: Build static full variants (NONE, BUILTIN, MBEDTLS+mTLS)
         run: |
-          make build TARGET=mipsle PROFILE=full TLS_BACKEND=NONE BUILD_CLI=OFF
-          make build TARGET=mipsle PROFILE=full TLS_BACKEND=BUILTIN BUILD_CLI=OFF
-          make build TARGET=mipsle PROFILE=full TLS_BACKEND=MBEDTLS MTLS=ON \
+          TARGET="${{ matrix.target }}"
+          make build TARGET="${TARGET}" PROFILE=full TLS_BACKEND=NONE BUILD_CLI=OFF
+          make build TARGET="${TARGET}" PROFILE=full TLS_BACKEND=BUILTIN BUILD_CLI=OFF
+          make build TARGET="${TARGET}" PROFILE=full TLS_BACKEND=MBEDTLS MTLS=ON \
             CMAKE_ARGS="-DCMAKE_FIND_ROOT_PATH=$RUNNER_TEMP/mbedtls-prefix -DCMAKE_PREFIX_PATH=$RUNNER_TEMP/mbedtls-prefix"
+
+      - name: Verify static linkage and smoke-test binaries
+        run: |
+          TARGET="${{ matrix.target }}"
+          QEMU_BIN="${{ matrix.qemu }}"
           for bin in \
-            build/mipsle-full-mbedtls/cli/opsctl \
-            build/mipsle-full-none/agent/opslet \
-            build/mipsle-full-builtin/agent/opslet \
-            build/mipsle-full-mbedtls/agent/opslet; do
-            file "${bin}"
-            file "${bin}" | grep -q "statically linked"
-            ! readelf -d "${bin}" 2>&1 | grep -q "(NEEDED)"
+            "build/${TARGET}-full-mbedtls/cli/opsctl" \
+            "build/${TARGET}-full-none/agent/opslet" \
+            "build/${TARGET}-full-builtin/agent/opslet" \
+            "build/${TARGET}-full-mbedtls/agent/opslet"; do
+            INFO="$(file "${bin}")"
+            echo "${INFO}"
+            echo "${INFO}" | grep -Eq "${{ matrix.file_pattern }}"
+            echo "${INFO}" | grep -q "statically linked"
+            DYN="$(readelf -d "${bin}" 2>&1)"
+            if printf '%s\n' "${DYN}" | grep -q "(NEEDED)"; then
+              echo "Unexpected dynamic dependency in ${bin}:"
+              echo "${DYN}"
+              exit 1
+            fi
+            if [ -n "${QEMU_BIN}" ]; then
+              OUT="$("${QEMU_BIN}" "${bin}" --version)"
+            else
+              OUT="$("${bin}" --version)"
+            fi
+            echo "  version: ${OUT}"
+            test -n "${OUT}"
           done
 
-      - name: Package linux-mipsle archive
+      - name: Package ${{ matrix.target }} archive
         run: |
-          PKG="opslet-${VERSION}-linux-mipsle"
+          TARGET="${{ matrix.target }}"
+          PKG="opslet-${VERSION}-${TARGET}"
           STAGE="dist/${PKG}"
           mkdir -p "${STAGE}"
           cp LICENSE THIRD_PARTY_NOTICES.md "${STAGE}/"
-          cp build/mipsle-full-mbedtls/cli/opsctl "${STAGE}/opsctl"
-          cp build/mipsle-full-none/agent/opslet "${STAGE}/opslet-linux-mipsle-tls-none"
-          cp build/mipsle-full-builtin/agent/opslet "${STAGE}/opslet-linux-mipsle-tls-builtin"
-          cp build/mipsle-full-mbedtls/agent/opslet "${STAGE}/opslet-linux-mipsle-tls-mbedtls"
+          cp "build/${TARGET}-full-mbedtls/cli/opsctl" "${STAGE}/opsctl"
+          cp "build/${TARGET}-full-none/agent/opslet" "${STAGE}/opslet-${TARGET}-tls-none"
+          cp "build/${TARGET}-full-builtin/agent/opslet" "${STAGE}/opslet-${TARGET}-tls-builtin"
+          cp "build/${TARGET}-full-mbedtls/agent/opslet" "${STAGE}/opslet-${TARGET}-tls-mbedtls"
           tar -C dist -czf "dist/${PKG}.tar.gz" "${PKG}"
           rm -rf "${STAGE}"
           ls -lh "dist/${PKG}.tar.gz"
@@ -176,21 +171,53 @@ jobs:
       - name: Upload artifact
         uses: actions/upload-artifact@v4
         with:
-          name: release-linux-mipsle
+          name: release-${{ matrix.target }}
           path: dist/*.tar.gz
           if-no-files-found: error
 
-  build-windows-amd64:
-    name: Build windows-amd64 (static MinGW)
-    runs-on: ubuntu-latest
+  build-windows:
+    name: Build ${{ matrix.target }} (static MinGW)
+    runs-on: ubuntu-26.04
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: windows-amd64
+            toolchain_type: mingw-gcc
+            apt_pkg: gcc-mingw-w64-x86-64
+            toolchain_file: cmake/toolchains/windows-amd64-mingw.cmake
+            objdump: x86_64-w64-mingw32-objdump
+            pe_pattern: "PE32\\+ executable.*x86-64"
+          - target: windows-386
+            toolchain_type: mingw-gcc
+            apt_pkg: gcc-mingw-w64-i686
+            toolchain_file: cmake/toolchains/windows-386-mingw.cmake
+            objdump: i686-w64-mingw32-objdump
+            pe_pattern: "PE32 executable.*Intel 80386|PE32 executable.*Intel i386"
+          - target: windows-arm64
+            toolchain_type: llvm-mingw
+            apt_pkg: ""
+            toolchain_file: cmake/toolchains/windows-arm64-mingw.cmake
+            objdump: llvm-objdump
+            pe_pattern: "PE32\\+ executable.*A[aA]rch64"
     steps:
       - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Install MinGW-w64 build tools
+      - name: Install build tools
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends cmake make gcc-mingw-w64-x86-64 bzip2 curl zip
+          sudo apt-get install -y --no-install-recommends \
+            cmake make bzip2 xz-utils curl zip file ${{ matrix.apt_pkg }}
+
+      - name: Download llvm-mingw toolchain
+        if: matrix.toolchain_type == 'llvm-mingw'
+        run: |
+          mkdir -p "$RUNNER_TEMP/llvm-mingw"
+          curl -fSL \
+            "https://github.com/mstorsjo/llvm-mingw/releases/download/${LLVM_MINGW_TAG}/llvm-mingw-${LLVM_MINGW_TAG}-ucrt-ubuntu-22.04-x86_64.tar.xz" \
+            | tar -xJ --strip-components=1 -C "$RUNNER_TEMP/llvm-mingw"
+          echo "$RUNNER_TEMP/llvm-mingw/bin" >> "$GITHUB_PATH"
 
       - name: Resolve version
         run: |
@@ -207,7 +234,7 @@ jobs:
             "https://github.com/Mbed-TLS/mbedtls/releases/download/mbedtls-${MBEDTLS_VERSION}/mbedtls-${MBEDTLS_VERSION}.tar.bz2" \
             | tar -xj --strip-components=1 -C "$RUNNER_TEMP/mbedtls-src"
           cmake -S "$RUNNER_TEMP/mbedtls-src" -B "$RUNNER_TEMP/mbedtls-build" \
-            -DCMAKE_TOOLCHAIN_FILE="$PWD/cmake/toolchains/windows-amd64-mingw.cmake" \
+            -DCMAKE_TOOLCHAIN_FILE="$PWD/${{ matrix.toolchain_file }}" \
             -DCMAKE_BUILD_TYPE=MinSizeRel \
             -DCMAKE_C_FLAGS_MINSIZEREL="-Os -DNDEBUG -ffunction-sections -fdata-sections -fno-unwind-tables -fno-asynchronous-unwind-tables" \
             -DMBEDTLS_USER_CONFIG_FILE="$PWD/cmake/mbedtls_minimal_config.h" \
@@ -216,27 +243,52 @@ jobs:
             -DUSE_SHARED_MBEDTLS_LIBRARY=OFF \
             -DENABLE_TESTING=OFF \
             -DENABLE_PROGRAMS=OFF \
-            -DGEN_FILES=OFF
+            -DGEN_FILES=OFF \
+            -DMBEDTLS_FATAL_WARNINGS=OFF
           cmake --build "$RUNNER_TEMP/mbedtls-build" -j"$(nproc)"
           cmake --install "$RUNNER_TEMP/mbedtls-build"
 
       - name: Build static full variants (NONE, BUILTIN, MBEDTLS+mTLS)
         run: |
-          make build TARGET=win64 PROFILE=full TLS_BACKEND=NONE BUILD_CLI=OFF
-          make build TARGET=win64 PROFILE=full TLS_BACKEND=BUILTIN BUILD_CLI=OFF
-          make build TARGET=win64 PROFILE=full TLS_BACKEND=MBEDTLS MTLS=ON \
+          TARGET="${{ matrix.target }}"
+          make build TARGET="${TARGET}" PROFILE=full TLS_BACKEND=NONE BUILD_CLI=OFF
+          make build TARGET="${TARGET}" PROFILE=full TLS_BACKEND=BUILTIN BUILD_CLI=OFF
+          make build TARGET="${TARGET}" PROFILE=full TLS_BACKEND=MBEDTLS MTLS=ON \
             CMAKE_ARGS="-DCMAKE_FIND_ROOT_PATH=$RUNNER_TEMP/mbedtls-prefix -DCMAKE_PREFIX_PATH=$RUNNER_TEMP/mbedtls-prefix"
 
-      - name: Package windows-amd64 archive
+      - name: Verify PE format and zero non-system DLL dependencies
         run: |
-          PKG="opslet-${VERSION}-windows-amd64"
+          TARGET="${{ matrix.target }}"
+          OBJDUMP_BIN="${{ matrix.objdump }}"
+          for bin in \
+            "build/${TARGET}-full-mbedtls/cli/opsctl.exe" \
+            "build/${TARGET}-full-none/agent/opslet.exe" \
+            "build/${TARGET}-full-builtin/agent/opslet.exe" \
+            "build/${TARGET}-full-mbedtls/agent/opslet.exe"; do
+            INFO="$(file "${bin}")"
+            echo "${INFO}"
+            echo "${INFO}" | grep -Eq "${{ matrix.pe_pattern }}"
+            DLLS="$("${OBJDUMP_BIN}" -p "${bin}" | grep -i "DLL Name:" || true)"
+            echo "${DLLS}"
+            test -n "${DLLS}"
+            if printf '%s\n' "${DLLS}" | grep -Eiq 'libgcc|libssp|libwinpthread|libstdc\+\+|libunwind|libc\+\+|libmbed|libcrypto|libssl|libclang'; then
+              echo "Unexpected non-system DLL dependency in ${bin}:"
+              echo "${DLLS}"
+              exit 1
+            fi
+          done
+
+      - name: Package ${{ matrix.target }} archive
+        run: |
+          TARGET="${{ matrix.target }}"
+          PKG="opslet-${VERSION}-${TARGET}"
           STAGE="dist/${PKG}"
           mkdir -p "${STAGE}"
           cp LICENSE THIRD_PARTY_NOTICES.md "${STAGE}/"
-          cp build/win64-full-mbedtls/cli/opsctl.exe "${STAGE}/opsctl.exe"
-          cp build/win64-full-none/agent/opslet.exe "${STAGE}/opslet-windows-amd64-tls-none.exe"
-          cp build/win64-full-builtin/agent/opslet.exe "${STAGE}/opslet-windows-amd64-tls-builtin.exe"
-          cp build/win64-full-mbedtls/agent/opslet.exe "${STAGE}/opslet-windows-amd64-tls-mbedtls.exe"
+          cp "build/${TARGET}-full-mbedtls/cli/opsctl.exe" "${STAGE}/opsctl.exe"
+          cp "build/${TARGET}-full-none/agent/opslet.exe" "${STAGE}/opslet-${TARGET}-tls-none.exe"
+          cp "build/${TARGET}-full-builtin/agent/opslet.exe" "${STAGE}/opslet-${TARGET}-tls-builtin.exe"
+          cp "build/${TARGET}-full-mbedtls/agent/opslet.exe" "${STAGE}/opslet-${TARGET}-tls-mbedtls.exe"
           (cd dist && zip -r "${PKG}.zip" "${PKG}")
           rm -rf "${STAGE}"
           ls -lh "dist/${PKG}.zip"
@@ -244,15 +296,122 @@ jobs:
       - name: Upload artifact
         uses: actions/upload-artifact@v4
         with:
-          name: release-windows-amd64
+          name: release-${{ matrix.target }}
           path: dist/*.zip
+          if-no-files-found: error
+
+  build-darwin:
+    name: Build darwin-arm64 & darwin-amd64 (macOS)
+    runs-on: macos-15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Resolve version
+        run: |
+          VERSION="${GITHUB_REF_NAME}"
+          if [ "${GITHUB_REF_TYPE}" != "tag" ]; then
+            VERSION="snapshot-$(printf '%s' "${GITHUB_SHA}" | cut -c1-7)"
+          fi
+          echo "VERSION=${VERSION}" >> "$GITHUB_ENV"
+
+      - name: Download Mbed TLS source
+        run: |
+          mkdir -p "$RUNNER_TEMP/mbedtls-src"
+          curl -fSL \
+            "https://github.com/Mbed-TLS/mbedtls/releases/download/mbedtls-${MBEDTLS_VERSION}/mbedtls-${MBEDTLS_VERSION}.tar.bz2" \
+            | tar -xj --strip-components=1 -C "$RUNNER_TEMP/mbedtls-src"
+
+      - name: Build, verify, and package darwin-arm64 & darwin-amd64
+        run: |
+          JOBS="$(sysctl -n hw.ncpu)"
+          HAS_ROSETTA="0"
+          if arch -x86_64 /usr/bin/true >/dev/null 2>&1; then
+            HAS_ROSETTA="1"
+          fi
+
+          for TARGET in darwin-arm64 darwin-amd64; do
+            if [ "${TARGET}" = "darwin-arm64" ]; then
+              EXPECT_ARCH="arm64"
+            else
+              EXPECT_ARCH="x86_64"
+            fi
+
+            TOOLCHAIN_FILE="$PWD/cmake/toolchains/${TARGET}.cmake"
+            MBEDTLS_BUILD="$RUNNER_TEMP/mbedtls-build-${TARGET}"
+            MBEDTLS_PREFIX="$RUNNER_TEMP/mbedtls-prefix-${TARGET}"
+
+            cmake -S "$RUNNER_TEMP/mbedtls-src" -B "${MBEDTLS_BUILD}" \
+              -DCMAKE_TOOLCHAIN_FILE="${TOOLCHAIN_FILE}" \
+              -DCMAKE_BUILD_TYPE=MinSizeRel \
+              -DCMAKE_C_FLAGS_MINSIZEREL="-Os -DNDEBUG -ffunction-sections -fdata-sections -fno-unwind-tables -fno-asynchronous-unwind-tables" \
+              -DMBEDTLS_USER_CONFIG_FILE="$PWD/cmake/mbedtls_minimal_config.h" \
+              -DCMAKE_INSTALL_PREFIX="${MBEDTLS_PREFIX}" \
+              -DUSE_STATIC_MBEDTLS_LIBRARY=ON \
+              -DUSE_SHARED_MBEDTLS_LIBRARY=OFF \
+              -DENABLE_TESTING=OFF \
+              -DENABLE_PROGRAMS=OFF \
+              -DGEN_FILES=OFF \
+              -DMBEDTLS_FATAL_WARNINGS=OFF
+            cmake --build "${MBEDTLS_BUILD}" -j"${JOBS}"
+            cmake --install "${MBEDTLS_BUILD}"
+
+            make build TARGET="${TARGET}" PROFILE=full TLS_BACKEND=NONE BUILD_CLI=OFF JOBS="${JOBS}"
+            make build TARGET="${TARGET}" PROFILE=full TLS_BACKEND=BUILTIN BUILD_CLI=OFF JOBS="${JOBS}"
+            make build TARGET="${TARGET}" PROFILE=full TLS_BACKEND=MBEDTLS MTLS=ON JOBS="${JOBS}" \
+              CMAKE_ARGS="-DMbedTLS_DIR=${MBEDTLS_PREFIX}/lib/cmake/MbedTLS -DCMAKE_PREFIX_PATH=${MBEDTLS_PREFIX}"
+
+            for bin in \
+              "build/${TARGET}-full-mbedtls/cli/opsctl" \
+              "build/${TARGET}-full-none/agent/opslet" \
+              "build/${TARGET}-full-builtin/agent/opslet" \
+              "build/${TARGET}-full-mbedtls/agent/opslet"; do
+              ARCHS="$(lipo -archs "${bin}")"
+              echo "${bin}: archs=${ARCHS}"
+              test "${ARCHS}" = "${EXPECT_ARCH}"
+
+              DEPS="$(otool -L "${bin}" | tail -n +2 | awk '{print $1}')"
+              echo "${DEPS}"
+              test -n "${DEPS}"
+              NON_SYS="$(printf '%s\n' "${DEPS}" | grep -v '^/usr/lib/libSystem\.B\.dylib$' || true)"
+              if [ -n "${NON_SYS}" ]; then
+                echo "Unexpected dynamic dependency in ${bin}:"
+                echo "${NON_SYS}"
+                exit 1
+              fi
+
+              if [ "${TARGET}" = "darwin-arm64" ] || [ "${HAS_ROSETTA}" = "1" ]; then
+                OUT="$("${bin}" --version)"
+                echo "  version: ${OUT}"
+                test -n "${OUT}"
+              fi
+            done
+
+            PKG="opslet-${VERSION}-${TARGET}"
+            STAGE="dist/${PKG}"
+            mkdir -p "${STAGE}"
+            cp LICENSE THIRD_PARTY_NOTICES.md "${STAGE}/"
+            cp "build/${TARGET}-full-mbedtls/cli/opsctl" "${STAGE}/opsctl"
+            cp "build/${TARGET}-full-none/agent/opslet" "${STAGE}/opslet-${TARGET}-tls-none"
+            cp "build/${TARGET}-full-builtin/agent/opslet" "${STAGE}/opslet-${TARGET}-tls-builtin"
+            cp "build/${TARGET}-full-mbedtls/agent/opslet" "${STAGE}/opslet-${TARGET}-tls-mbedtls"
+            tar -C dist -czf "dist/${PKG}.tar.gz" "${PKG}"
+            rm -rf "${STAGE}"
+            ls -lh "dist/${PKG}.tar.gz"
+          done
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-darwin
+          path: dist/*.tar.gz
           if-no-files-found: error
 
   publish-release:
     name: Publish GitHub Release
     if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
-    needs: [build-linux-amd64, build-linux-mipsle, build-windows-amd64]
-    runs-on: ubuntu-latest
+    needs: [build-linux, build-windows, build-darwin]
+    runs-on: ubuntu-26.04
     permissions:
       contents: write
     steps:
@@ -264,6 +423,26 @@ jobs:
         with:
           path: release-assets
           merge-multiple: true
+
+      - name: Verify all 12 platform archives exist
+        working-directory: release-assets
+        run: |
+          VERSION="${GITHUB_REF_NAME}"
+          for f in \
+            "opslet-${VERSION}-linux-amd64.tar.gz" \
+            "opslet-${VERSION}-linux-386.tar.gz" \
+            "opslet-${VERSION}-linux-arm64.tar.gz" \
+            "opslet-${VERSION}-linux-armv7.tar.gz" \
+            "opslet-${VERSION}-linux-mipsle.tar.gz" \
+            "opslet-${VERSION}-linux-mips.tar.gz" \
+            "opslet-${VERSION}-linux-riscv64.tar.gz" \
+            "opslet-${VERSION}-windows-amd64.zip" \
+            "opslet-${VERSION}-windows-386.zip" \
+            "opslet-${VERSION}-windows-arm64.zip" \
+            "opslet-${VERSION}-darwin-arm64.tar.gz" \
+            "opslet-${VERSION}-darwin-amd64.tar.gz"; do
+            test -f "${f}" || { echo "Missing release archive: ${f}"; exit 1; }
+          done
 
       - name: Stage installer scripts
         run: |

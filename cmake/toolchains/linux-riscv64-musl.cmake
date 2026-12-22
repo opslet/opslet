@@ -1,0 +1,52 @@
+# Toolchain for Linux RISC-V 64-bit (riscv64) static musl builds
+# Override compiler prefix via CROSS_PREFIX env var or -DCROSS_PREFIX=...
+
+set(CMAKE_SYSTEM_NAME Linux)
+set(CMAKE_SYSTEM_PROCESSOR riscv64)
+
+if(NOT DEFINED CROSS_PREFIX OR "${CROSS_PREFIX}" STREQUAL "")
+    if(DEFINED ENV{CROSS_PREFIX} AND NOT "$ENV{CROSS_PREFIX}" STREQUAL "")
+        set(CROSS_PREFIX "$ENV{CROSS_PREFIX}" CACHE STRING "Cross-compiler prefix" FORCE)
+    else()
+        foreach(_prefix IN ITEMS "riscv64-unknown-linux-musl-" "riscv64-linux-musl-" "riscv64-openwrt-linux-musl-")
+            unset(_MUSL_RISCV64_PROBE_CC CACHE)
+            find_program(_MUSL_RISCV64_PROBE_CC NAMES "${_prefix}gcc")
+            if(_MUSL_RISCV64_PROBE_CC)
+                set(CROSS_PREFIX "${_prefix}" CACHE STRING "Cross-compiler prefix" FORCE)
+                break()
+            endif()
+        endforeach()
+        unset(_MUSL_RISCV64_PROBE_CC CACHE)
+        if(NOT CROSS_PREFIX)
+            set(CROSS_PREFIX "riscv64-linux-musl-")
+        endif()
+    endif()
+endif()
+
+find_program(_MUSL_RISCV64_CC NAMES "${CROSS_PREFIX}gcc")
+if(_MUSL_RISCV64_CC)
+    set(CMAKE_C_COMPILER "${_MUSL_RISCV64_CC}")
+else()
+    set(CMAKE_C_COMPILER "${CROSS_PREFIX}gcc")
+endif()
+
+find_program(_MUSL_RISCV64_AR NAMES "${CROSS_PREFIX}gcc-ar" "${CROSS_PREFIX}ar")
+find_program(_MUSL_RISCV64_RANLIB NAMES "${CROSS_PREFIX}gcc-ranlib" "${CROSS_PREFIX}ranlib")
+find_program(_MUSL_RISCV64_STRIP NAMES "${CROSS_PREFIX}strip")
+
+if(_MUSL_RISCV64_AR)
+    set(CMAKE_AR "${_MUSL_RISCV64_AR}" CACHE FILEPATH "Archiver")
+endif()
+if(_MUSL_RISCV64_RANLIB)
+    set(CMAKE_RANLIB "${_MUSL_RISCV64_RANLIB}" CACHE FILEPATH "Ranlib")
+endif()
+if(_MUSL_RISCV64_STRIP)
+    set(CMAKE_STRIP "${_MUSL_RISCV64_STRIP}" CACHE FILEPATH "Strip")
+endif()
+
+set(CMAKE_EXE_LINKER_FLAGS_INIT "-static")
+
+set(CMAKE_FIND_ROOT_PATH_MODE_PROGRAM NEVER)
+set(CMAKE_FIND_ROOT_PATH_MODE_LIBRARY ONLY)
+set(CMAKE_FIND_ROOT_PATH_MODE_INCLUDE ONLY)
+set(CMAKE_FIND_ROOT_PATH_MODE_PACKAGE ONLY)

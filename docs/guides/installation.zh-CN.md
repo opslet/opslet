@@ -2,13 +2,13 @@
 
 [English](installation.md) | 简体中文
 
-`opslet` 提供零额外依赖的一键安装脚本，支持标准 Linux（`systemd`）、OpenWrt（`procd`）、无 init 容器环境以及 Windows（`amd64`，计划任务托管）。两个脚本随每次 GitHub Release 作为顶层附件同步发布，并纳入 `SHA256SUMS.txt` 校验清单。
+`opslet` 提供零额外依赖的一键安装脚本，支持标准 Linux（`systemd`，7 种架构）、OpenWrt（`procd`）、无 init 容器环境、macOS（`darwin-arm64` / `darwin-amd64`，仅安装二进制与配置）以及 Windows（`amd64` / `386` / `arm64`，计划任务托管）。两个脚本随每次 GitHub Release 作为顶层附件同步发布，并纳入 `SHA256SUMS.txt` 校验清单。
 
 ---
 
 ## 1. 快速安装
 
-### Linux / OpenWrt（POSIX `sh`）
+### Linux / OpenWrt / macOS（POSIX `sh`）
 
 ```sh
 curl -fsSL https://github.com/opslet/opslet/releases/latest/download/install.sh | sudo sh
@@ -37,16 +37,17 @@ irm https://github.com/opslet/opslet/releases/latest/download/install.ps1 | iex
   > `tls-builtin` 提供零外部依赖的轻量 TLS 1.3 加密，但不做 CA 证书链校验与 mTLS，且服务端私钥仅支持 SEC1 `secp256r1`。若生产公网需要 CA 校验、RSA 私钥或双向认证，请显式指定 `OPSLET_INSTALL_TLS=mbedtls`。
 - **完整性校验**：自动下载同版本发布压缩包与 `SHA256SUMS.txt` 并完成 SHA-256 校验后再解压安装。
 - **配置文件**：
-  - 路径：Linux / OpenWrt 为 `/etc/opslet/opslet.conf`，Windows 为 `%ProgramData%\opslet\opslet.conf`（使用系统默认文件创建权限）。
+  - 路径：Linux / OpenWrt / macOS 为 `/etc/opslet/opslet.conf`，Windows 为 `%ProgramData%\opslet\opslet.conf`（使用系统默认文件创建权限）。
   - 未传入 `token` 时，自动生成 64 位十六进制随机强密钥写入配置，并在安装末尾打印一次。
   - 未传入 `listen`、`console`、`mqtt` 中的任意一项时，显式写入 `listen = http://0.0.0.0:8380`。
   - 重复执行或升级时默认保留已有 `opslet.conf`，仅在传入 `--update-config` / `-UpdateConfig` 或 `--force-config` / `-ForceConfig` 时修改。
   - 修改已有 `opslet.conf` 前，脚本自动在同目录生成时间戳备份（`<配置文件>.bak.<年月日时分秒>`）。
-- **二进制目录**：标准 Linux 为 `/usr/local/bin`，OpenWrt 为 `/usr/bin`，Windows 为 `%ProgramFiles%\opslet`（默认加入系统 `PATH`）。
+- **二进制目录**：标准 Linux / macOS 为 `/usr/local/bin`，OpenWrt 为 `/usr/bin`，Windows 为 `%ProgramFiles%\opslet`（默认加入系统 `PATH`）。
 - **服务托管**：
   - **Linux（`systemd`）**：注册并启动 `opslet.service`，默认以 `root` 运行（可通过 `--user` / `OPSLET_INSTALL_USER` 指定其他账号，不存在时自动创建系统账号）。
   - **OpenWrt（`procd`）**：写入、启用并重启 `/etc/init.d/opslet`。
   - **Windows**：注册并启动名为 `opslet` 的计划任务（开机以 `NT AUTHORITY\SYSTEM` 启动、无执行时长限制、异常自动重启）。
+  - **macOS（`darwin-arm64` / `darwin-amd64`）**：仅完成二进制与配置文件落盘，不注册 `launchd` 系统服务（`INIT_SYSTEM=none`），并打印手动启动命令。
   - **容器 / 无 init 环境**：完成二进制与配置文件落盘，并打印手动启动命令。
 
 ---
@@ -97,7 +98,7 @@ irm https://github.com/opslet/opslet/releases/latest/download/install.ps1 | iex
 
 ### 仅安装 `opsctl` 控制端（免受控端、免 root/管理员）
 
-Linux（安装到 `~/.local/bin`）：
+Linux / macOS（安装到 `~/.local/bin`）：
 
 ```sh
 curl -fsSL https://github.com/opslet/opslet/releases/latest/download/install.sh \
@@ -135,12 +136,12 @@ curl -fsSL https://github.com/opslet/opslet/releases/latest/download/install.sh 
 | `OPSLET_INSTALL_TLS` | `--tls <variant>` | `-Tls <variant>` | `builtin`；可选 `none`、`builtin`、`mbedtls` |
 | `OPSLET_INSTALL_AGENT` | `--install-agent` / `--no-agent` | `-InstallAgent` / `-NoAgent` | `1`；是否安装 `opslet` 受控端 |
 | `OPSLET_INSTALL_CLI` | `--install-cli` / `--no-cli` | `-InstallCli` / `-NoCli` | `0`；是否安装 `opsctl` 控制端 |
-| `OPSLET_INSTALL_BIN_DIR` | `--bin-dir <dir>` | `-BinDir <dir>` | `/usr/local/bin`（Linux）、`/usr/bin`（OpenWrt）、`%ProgramFiles%\opslet`（Windows） |
-| `OPSLET_INSTALL_CONFIG` | `--config <path>` | `-Config <path>` | `/etc/opslet/opslet.conf`（Linux/OpenWrt）、`%ProgramData%\opslet\opslet.conf`（Windows） |
+| `OPSLET_INSTALL_BIN_DIR` | `--bin-dir <dir>` | `-BinDir <dir>` | `/usr/local/bin`（Linux/macOS）、`/usr/bin`（OpenWrt）、`%ProgramFiles%\opslet`（Windows） |
+| `OPSLET_INSTALL_CONFIG` | `--config <path>` | `-Config <path>` | `/etc/opslet/opslet.conf`（Linux/OpenWrt/macOS）、`%ProgramData%\opslet\opslet.conf`（Windows） |
 | `OPSLET_INSTALL_UPDATE_CONFIG` | `--update-config` | `-UpdateConfig` | `0`；跳过下载，对已有 `key=value` 配置增量合并（先生成时间戳备份）并重启服务 |
 | `OPSLET_INSTALL_UNSET` | `--unset <keys>` | `-Unset <keys>` | 空；配合 `--update-config` 删除逗号分隔的 `snake_case` 配置键（`install.sh` 支持重复传 `--unset`，`install.ps1` 使用 `-Unset a,b`） |
 | `OPSLET_INSTALL_FORCE_CONFIG` | `--force-config` | `-ForceConfig` | `0`；备份旧配置并强制重写（未传 `--token`/`OPSLET_TOKEN` 时自动沿用旧配置中的 `token`） |
-| `OPSLET_INSTALL_SERVICE` | `--service` / `--no-service` | `-Service` / `-NoService` | 安装受控端或 `--update-config` 时默认 `1`（后者控制是否重启服务），否则为 `0` |
+| `OPSLET_INSTALL_SERVICE` | `--service` / `--no-service` | `-Service` / `-NoService` | 安装受控端或 `--update-config` 时默认 `1`（Linux/OpenWrt/Windows 控制服务托管与重启，macOS 自动跳过），否则为 `0` |
 | `OPSLET_INSTALL_SERVICE_NAME` | `--service-name <name>` | `-ServiceName <name>` | `opslet`；`systemd` 单元、`procd` 脚本或计划任务名称 |
 | `OPSLET_INSTALL_USER` | `--user <name>` | — | `root`；`systemd` 服务运行用户（不存在时自动创建） |
 | `OPSLET_INSTALL_BASE_URL` | `--base-url <url>` | `-BaseUrl <url>` | `https://github.com/opslet/opslet/releases`；自定义镜像或内网源基址 |
@@ -257,7 +258,7 @@ curl -fsSL https://github.com/opslet/opslet/releases/latest/download/install.sh 
 卸载服务与已安装二进制文件（默认保留 `opslet.conf`）：
 
 ```sh
-# Linux / OpenWrt
+# Linux / OpenWrt / macOS
 curl -fsSL https://github.com/opslet/opslet/releases/latest/download/install.sh | sudo sh -s -- --uninstall
 
 # Windows（管理员 PowerShell）
@@ -269,7 +270,7 @@ Remove-Item Env:OPSLET_INSTALL_UNINSTALL -ErrorAction SilentlyContinue
 如需连同配置文件、`<config>.bak.*` 备份及空配置目录一并清理，额外传入 `--purge`（`OPSLET_INSTALL_PURGE=1`）：
 
 ```sh
-# Linux / OpenWrt
+# Linux / OpenWrt / macOS
 curl -fsSL https://github.com/opslet/opslet/releases/latest/download/install.sh | sudo sh -s -- --uninstall --purge
 
 # Windows（管理员 PowerShell）

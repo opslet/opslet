@@ -16,7 +16,7 @@
 
 | 变量 | 可选值 | 默认值 | 说明 |
 | :--- | :--- | :--- | :--- |
-| `TARGET` | `native` / `amd64` / `mipsle` / `win64` | `native` | 目标平台与交叉工具链 |
+| `TARGET` | `native` / `linux-amd64` / `linux-386` / `linux-arm64` / `linux-armv7` / `linux-mipsle` / `linux-mips` / `linux-riscv64` / `windows-amd64` / `windows-386` / `windows-arm64` / `darwin-arm64` / `darwin-amd64` | `native` | 目标平台与交叉工具链 |
 | `PROFILE` | `full` / `direct` / `edge-http` / `edge-ws` / `iot-mqtt` | `full` | 协议裁剪 Profile（控制启用的传输协议与默认 `BUILD_CLI`） |
 | `TLS_BACKEND` | `NONE` / `BUILTIN` / `MBEDTLS` / `OPENSSL` | `NONE` | TLS 后端（大小写不敏感） |
 | `MTLS` | `OFF` / `ON` | `OFF` | 是否启用双向 TLS 客户端证书校验（开启时须配合 `MBEDTLS` 或 `OPENSSL`） |
@@ -24,7 +24,7 @@
 | `TOOLCHAIN` | 工具链文件路径 | 空（按 `TARGET` 解析） | 指定自定义 CMake 工具链文件，优先级高于内置 `TARGET`；输出目录自动使用工具链文件名（去后缀）以区分 `native` |
 | `BUILD_DIR` | 目录路径 | `build` | 构建输出根目录（实际输出目录为 `$(BUILD_DIR)/$(TARGET)-$(PROFILE)-$(tls)`） |
 | `BUILD_TYPE` | `Debug` / `Release` / `MinSizeRel` / `RelWithDebInfo` | `MinSizeRel` | CMake 构建类型 |
-| `JOBS` | 正整数 | `nproc`（回退 `4`） | 并行编译线程数 |
+| `JOBS` | 正整数 | `nproc` / `sysctl -n hw.ncpu`（回退 `4`） | 并行编译线程数 |
 | `CMAKE_ARGS` | 额外参数串 | 空 | 追加传递给 `cmake` 的额外 `-D...` 参数 |
 
 ### 常用构建示例
@@ -39,16 +39,28 @@ make
 make build TLS_BACKEND=OPENSSL MTLS=ON
 
 # Linux x86_64 静态 musl 构建（全协议无 TLS）
-# 产物目录：build/amd64-full-none/
-make build TARGET=amd64
+# 产物目录：build/linux-amd64-full-none/
+make build TARGET=linux-amd64
+
+# Linux arm64 静态 musl 交叉构建（全协议无 TLS）
+# 产物目录：build/linux-arm64-full-none/
+make build TARGET=linux-arm64
 
 # Linux mipsle 静态 musl 交叉构建（仅编受控端，关闭 CLI）
-# 产物目录：build/mipsle-full-none/
-make build TARGET=mipsle BUILD_CLI=OFF
+# 产物目录：build/linux-mipsle-full-none/
+make build TARGET=linux-mipsle BUILD_CLI=OFF
 
 # Windows x86_64 静态 MinGW-w64 交叉构建（同时产出 opslet.exe 与 opsctl.exe）
-# 产物目录：build/win64-full-none/
-make build TARGET=win64
+# 产物目录：build/windows-amd64-full-none/
+make build TARGET=windows-amd64
+
+# Windows arm64 静态 llvm-mingw 交叉构建
+# 产物目录：build/windows-arm64-full-none/
+make build TARGET=windows-arm64
+
+# macOS Apple Silicon / Intel 构建（在 macOS 宿主机运行）
+# 产物目录：build/darwin-arm64-full-none/
+make build TARGET=darwin-arm64
 
 # 清理全部构建目录
 make clean
@@ -72,16 +84,16 @@ make clean
 
 ```bash
 # 轻量 MIPS 反向 WS 受控端 + Mongoose 内置轻量 TLS 1.3
-make build TARGET=mipsle PROFILE=edge-ws TLS_BACKEND=BUILTIN
+make build TARGET=linux-mipsle PROFILE=edge-ws TLS_BACKEND=BUILTIN
 
 # 仅保留命令执行能力（关闭文件传输以进一步减小体积）
 make build PROFILE=edge-ws CMAKE_ARGS="-DOPSLET_ENABLE_FILE_XFER=OFF"
 
 # Windows 静态轻量直连 + 内置 TLS 1.3
-make build TARGET=win64 PROFILE=direct TLS_BACKEND=BUILTIN
+make build TARGET=windows-amd64 PROFILE=direct TLS_BACKEND=BUILTIN
 
 # 自定义交叉前缀 + Linux x86_64 静态反向 WS 受控端
-CROSS_PREFIX=x86_64-linux-musl- make build TARGET=amd64 PROFILE=edge-ws TLS_BACKEND=BUILTIN
+CROSS_PREFIX=x86_64-linux-musl- make build TARGET=linux-amd64 PROFILE=edge-ws TLS_BACKEND=BUILTIN
 ```
 
 ---
@@ -102,15 +114,15 @@ cmake -S . -B build/custom \
 cmake --build build/custom -j
 ```
 
-交叉编译使用仓库内置的工具链文件（默认静态链接 `-static`）：
+交叉编译使用仓库内置的工具链文件（Linux 与 Windows 目标默认静态链接 `-static`；macOS 目标静态链接 Mbed TLS、动态链接系统 `libSystem`）：
 
-- `cmake/toolchains/linux-amd64-musl.cmake`（对应 `TARGET=amd64`）：用于 Linux x86_64 静态二进制；可通过 `CROSS_PREFIX` 覆盖交叉编译器前缀。
-- `cmake/toolchains/linux-mipsle-musl.cmake`（对应 `TARGET=mipsle`）：用于 MT7628 / MT7621 等无硬件 FPU 的 MIPS 路由器（默认 `-msoft-float`）；可通过 `CROSS_PREFIX` 或 `-DMIPS_FLOAT_ABI=...` 覆盖工具链探测与浮点 ABI。
-- `cmake/toolchains/windows-amd64-mingw.cmake`（对应 `TARGET=win64`）：用于 Linux 下交叉编译 Windows x86_64 单文件 `opslet.exe` 与 `opsctl.exe`（仅依赖 Windows 系统 DLL，兼容 MinGW `-win32` 与 `-posix` 线程模型；可通过 `CROSS_PREFIX` 覆盖前缀）。
+- `cmake/toolchains/linux-{amd64,386,arm64,armv7,mipsle,mips,riscv64}-musl.cmake`（对应 `TARGET=linux-<arch>`）：覆盖 7 个 Linux 静态 musl 架构；可通过 `CROSS_PREFIX` 覆盖前缀（`linux-armv7` 默认通过 `ARMV7_ARCH_FLAGS` 指定 `-march=armv7-a -mfpu=vfpv3-d16 -mfloat-abi=hard`；`linux-mipsle` 与 `linux-mips` 默认通过 `MIPS_FLOAT_ABI` 启用 `-msoft-float`）。
+- `cmake/toolchains/windows-{amd64,386,arm64}-mingw.cmake`（对应 `TARGET=windows-<arch>`）：用于 Linux 下交叉编译 Windows 单文件 `opslet.exe` 与 `opsctl.exe`（仅依赖 Windows 系统 DLL；`amd64`/`386` 适配 MinGW-w64 GCC，`arm64` 适配 `llvm-mingw` UCRT Clang；可通过 `CROSS_PREFIX` 覆盖前缀）。
+- `cmake/toolchains/darwin-{arm64,amd64}.cmake`（对应 `TARGET=darwin-<arch>`）：用于在 macOS 宿主机分别构建 Apple Silicon 与 Intel 二进制（默认 `CMAKE_OSX_DEPLOYMENT_TARGET=11.0`）。
 
 > 说明：Windows 控制端 `opsctl.exe` 支持所有子命令（含使用 `shell` 连接 Linux/POSIX 受控端）；Windows 受控端默认使用 `cmd.exe` 执行命令，支持 `exec` 与文件传输，暂不支持 `opsctl shell` 模式。
 
-### 3.1 系统 TLS 后端（OpenSSL / Mbed TLS）、OpenWrt 与 GitHub Release 静态分发
+### 3.1 系统 TLS 后端（OpenSSL / Mbed TLS）、OpenWrt 与 GitHub Release 发行包
 
 本仓库不内置第三方加密库源码；`OPENSSL`（要求 `>= 1.1.1`）与 `MBEDTLS`（要求 `>= 2.28`，兼容 `2.x` 与 `3.x`）后端均在配置阶段检测系统或目标 sysroot 已安装的开发库（头文件与库文件），缺失或不兼容时报错退出：
 
@@ -123,8 +135,8 @@ make build TLS_BACKEND=MBEDTLS MTLS=ON
 ```
 
 - **OpenWrt 打包**：使用 OpenWrt Buildroot 自带 CMake 工具链动态链接固件预装库；常规固件推荐 `-DOPSLET_TLS_BACKEND=MBEDTLS`（`DEPENDS:=+libmbedtls`，复用 OpenWrt 自带的轻量 `libmbedtls`），超小 Flash 设备可用 `NONE`（或配合 `PROFILE=edge-ws` / `iot-mqtt` 裁剪单协议），已装 OpenSSL 的固件可选 `OPENSSL`（`DEPENDS:=+libopenssl`）。
-- **全静态分发与 GitHub Release 包结构**：当使用 `-static` 或内置静态交叉工具链时，若启用 `MBEDTLS` 或 `OPENSSL`，必须在目标 sysroot / `CMAKE_PREFIX_PATH` / `OPENSSL_ROOT_DIR` 中提供对应的静态归档（`.a`），构建配置阶段会检查并拦截动态库（`.so`/`.dylib`/`.dll`/`.dll.a`）。GitHub Release 按平台发布 `opslet-<version>-<os>-<arch>.tar.gz`（Linux `amd64` / `mipsle`）与 `.zip`（Windows `amd64`），解压后顶层目录包含以下 4 个全协议静态可执行文件与许可声明：
-  - `opsctl`（Windows 为 `opsctl.exe`）：全功能 `MBEDTLS` + `MTLS=ON` 静态版，按 URL 协议自动适配明文与加密连接，兼容全部 3 个版本的 `opslet`。
+- **独立分发与 GitHub Release 包结构**：当使用 `-static` 或内置静态交叉工具链时，若启用 `MBEDTLS` 或 `OPENSSL`，必须在目标 sysroot / `CMAKE_PREFIX_PATH` / `OPENSSL_ROOT_DIR` 中提供对应的静态归档（`.a`），构建配置阶段会检查并拦截动态库（`.so`/`.dylib`/`.dll`/`.dll.a`）。GitHub Release 按平台发布 12 份归档：`opslet-<version>-<os>-<arch>.tar.gz`（Linux `amd64` / `386` / `arm64` / `armv7` / `mipsle` / `mips` / `riscv64`、macOS `darwin-arm64` / `darwin-amd64`）与 `.zip`（Windows `amd64` / `386` / `arm64`），解压后顶层目录包含以下 4 个全协议独立可执行文件与许可声明（Linux musl 为全静态，Windows 与 macOS 仅依赖系统基础库并静态链接 Mbed TLS）：
+  - `opsctl`（Windows 为 `opsctl.exe`）：全功能独立版（静态链接 `MBEDTLS` + `MTLS=ON`），按 URL 协议自动适配明文与加密连接，兼容全部 3 个版本的 `opslet`。
   - `opslet-<os>-<arch>-tls-none`（`.exe`）：全协议无 TLS，体积最小，适合内网/隧道或前置反代终结 TLS。
   - `opslet-<os>-<arch>-tls-builtin`（`.exe`）：全协议内置轻量 TLS 1.3，零外部依赖；**仅加密，无 CA 证书链校验与 mTLS，私钥仅支持 SEC1 `secp256r1`**。
   - `opslet-<os>-<arch>-tls-mbedtls`（`.exe`）：全协议完整 Mbed TLS + mTLS，生产公网推荐（许可说明见 `THIRD_PARTY_NOTICES.md`）。

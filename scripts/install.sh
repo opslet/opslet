@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: GPL-2.0-only
 # Copyright (C) 2026 ZhangTianJie <ztj1993@gmail.com>
 #
-# One-click installer for opslet (Linux systemd, OpenWrt procd, and init-less hosts).
+# One-click installer for opslet (Linux systemd, OpenWrt procd, init-less Linux, and macOS binaries).
 # Strict POSIX sh; no bashisms or external runtime dependencies required.
 
 set -eu
@@ -45,7 +45,7 @@ print_help() {
     cat <<'EOF'
 Usage: install.sh [options]
 
-One-click installer for opslet agent (and optional opsctl CLI) on Linux and OpenWrt.
+One-click installer for opslet agent (and optional opsctl CLI) on Linux, OpenWrt, and macOS.
 Precedence: defaults < environment variables < CLI options.
 
 Installer options (with OPSLET_INSTALL_* environment variables):
@@ -56,7 +56,7 @@ Installer options (with OPSLET_INSTALL_* environment variables):
   --install-cli                Install opsctl CLI (env: OPSLET_INSTALL_CLI, default: 0)
   --no-cli                     Do not install opsctl CLI
   --bin-dir <dir>              Binary install directory (env: OPSLET_INSTALL_BIN_DIR,
-                               default: /usr/local/bin on Linux, /usr/bin on OpenWrt)
+                               default: /usr/local/bin on Linux/macOS, /usr/bin on OpenWrt)
   --config <path>              Agent config file path (env: OPSLET_INSTALL_CONFIG,
                                default: /etc/opslet/opslet.conf)
   --update-config              Incrementally update existing opslet.conf (skip download, back up
@@ -67,8 +67,9 @@ Installer options (with OPSLET_INSTALL_* environment variables):
   --force-config               Overwrite existing config file after backing it up; preserves existing
                                token when --token/OPSLET_TOKEN is not passed
                                (env: OPSLET_INSTALL_FORCE_CONFIG, default: 0)
-  --service                    Register and start system service (env: OPSLET_INSTALL_SERVICE,
-                               default: 1 when installing agent or updating config, 0 otherwise)
+  --service                    Register and start system service on Linux systemd/OpenWrt procd
+                               (skipped on macOS; env: OPSLET_INSTALL_SERVICE, default: 1 when
+                               installing agent or updating config, 0 otherwise)
   --no-service                 Skip service registration/startup (or skip restart on --update-config)
   --service-name <name>        Service unit / init script name (env: OPSLET_INSTALL_SERVICE_NAME, default: opslet)
   --user <user>                systemd service user (env: OPSLET_INSTALL_USER, default: root)
@@ -229,35 +230,83 @@ detect_platform() {
         Linux)
             TARGET_OS="linux"
             ;;
+        Darwin)
+            TARGET_OS="darwin"
+            ;;
         *)
-            die "unsupported OS '${OS_RAW}'; prebuilt release archives currently support linux-amd64, linux-mipsle, and windows-amd64"
+            die "unsupported OS '${OS_RAW}'; prebuilt release archives support linux (amd64/386/arm64/armv7/mipsle/mips/riscv64), darwin (arm64/amd64), and windows (amd64/386/arm64)"
             ;;
     esac
 
     ARCH_RAW="$(uname -m 2>/dev/null || printf 'unknown')"
+    if [ "$TARGET_OS" = "darwin" ]; then
+        case "$ARCH_RAW" in
+            arm64|aarch64)
+                TARGET_ARCH="arm64"
+                ;;
+            x86_64|amd64)
+                _sysctl_bin="sysctl"
+                if ! command -v sysctl >/dev/null 2>&1 && [ -x /usr/sbin/sysctl ]; then
+                    _sysctl_bin="/usr/sbin/sysctl"
+                fi
+                if [ "$("$_sysctl_bin" -n sysctl.proc_translated 2>/dev/null || printf '0')" = "1" ]; then
+                    TARGET_ARCH="arm64"
+                else
+                    TARGET_ARCH="amd64"
+                fi
+                ;;
+            *)
+                die "unsupported macOS architecture '${ARCH_RAW}'; prebuilt macOS releases support darwin-arm64 and darwin-amd64"
+                ;;
+        esac
+        return 0
+    fi
+
     case "$ARCH_RAW" in
         x86_64|amd64)
             TARGET_ARCH="amd64"
+            ;;
+        i386|i486|i586|i686|x86)
+            TARGET_ARCH="386"
+            ;;
+        aarch64|arm64)
+            TARGET_ARCH="arm64"
+            ;;
+        armv7l|armv7hl|armv8l)
+            TARGET_ARCH="armv7"
             ;;
         mipsel|mipsle)
             TARGET_ARCH="mipsle"
             ;;
         mips)
             _elf_endian=""
-            if [ -r /bin/sh ] && command -v od >/dev/null 2>&1; then
-                _elf_endian="$(dd if=/bin/sh bs=1 skip=5 count=1 2>/dev/null | od -An -tx1 2>/dev/null | tr -d ' \n\r\t' || true)"
-            fi
-            if [ -z "$_elf_endian" ] && [ -r /bin/sh ] && command -v hexdump >/dev/null 2>&1; then
-                _elf_endian="$(dd if=/bin/sh bs=1 skip=5 count=1 2>/dev/null | hexdump -ve '1/1 "%02x"' 2>/dev/null | tr -d ' \n\r\t' || true)"
-            fi
+            for _elf_probe in /proc/self/exe /bin/sh; do
+                if [ -r "$_elf_probe" ]; then
+                    if command -v od >/dev/null 2>&1; then
+                        _elf_endian="$(dd if="$_elf_probe" bs=1 skip=5 count=1 2>/dev/null | od -An -tx1 2>/dev/null | tr -d ' \n\r\t' || true)"
+                    fi
+                    if [ "$_elf_endian" != "01" ] && [ "$_elf_endian" != "02" ] && command -v hexdump >/dev/null 2>&1; then
+                        _elf_endian="$(dd if="$_elf_probe" bs=1 skip=5 count=1 2>/dev/null | hexdump -ve '1/1 "%02x"' 2>/dev/null | tr -d ' \n\r\t' || true)"
+                    fi
+                    if [ "$_elf_endian" = "01" ] || [ "$_elf_endian" = "02" ]; then
+                        break
+                    fi
+                    _elf_endian=""
+                fi
+            done
             if [ "$_elf_endian" = "01" ]; then
                 TARGET_ARCH="mipsle"
+            elif [ "$_elf_endian" = "02" ]; then
+                TARGET_ARCH="mips"
             else
-                die "unsupported big-endian MIPS architecture '${ARCH_RAW}'; prebuilt Linux releases support linux-amd64 and linux-mipsle"
+                die "unable to determine MIPS endianness for '${ARCH_RAW}'; download and extract the matching linux-mips or linux-mipsle release archive manually"
             fi
             ;;
+        riscv64)
+            TARGET_ARCH="riscv64"
+            ;;
         *)
-            die "unsupported architecture '${ARCH_RAW}'; prebuilt Linux releases currently support linux-amd64 and linux-mipsle"
+            die "unsupported Linux architecture '${ARCH_RAW}'; prebuilt Linux releases support amd64, 386, arm64, armv7, mipsle, mips, and riscv64"
             ;;
     esac
 }
@@ -774,6 +823,8 @@ restart_existing_service() {
         else
             log_warn "OpenWrt init script /etc/init.d/${SERVICE_NAME} not found; restart opslet manually"
         fi
+    elif [ "$(uname -s 2>/dev/null || printf 'unknown')" = "Darwin" ]; then
+        log_info "macOS service registration (launchd) is not managed by install.sh; restart opslet manually to apply updated config"
     else
         log_warn "no supported init system (systemd/procd) detected; restart opslet manually to apply updated config"
     fi
@@ -827,7 +878,15 @@ do_update_config() {
             fi
         done
         if [ "$MANAGE_SERVICE" = "1" ]; then
-            log_info "  service:      restart ${SERVICE_NAME} (${INIT_SYSTEM})"
+            if [ "$INIT_SYSTEM" = "none" ]; then
+                if [ "$(uname -s 2>/dev/null || printf 'unknown')" = "Darwin" ]; then
+                    log_info "  service:      skipped (macOS does not register a system service)"
+                else
+                    log_info "  service:      skipped (no supported init system detected)"
+                fi
+            else
+                log_info "  service:      restart ${SERVICE_NAME} (${INIT_SYSTEM})"
+            fi
         else
             log_info "  service:      skip restart (--no-service)"
         fi
@@ -1130,6 +1189,8 @@ print_dry_run() {
                 log_info "  service:       systemd ${SERVICE_NAME}.service (user=${SERVICE_USER})"
             elif [ "$INIT_SYSTEM" = "procd" ]; then
                 log_info "  service:       OpenWrt /etc/init.d/${SERVICE_NAME}"
+            elif [ "$TARGET_OS" = "darwin" ]; then
+                log_info "  service:       skipped (macOS installs binaries/config only)"
             else
                 log_info "  service:       skipped (no supported init system detected)"
             fi
@@ -1699,6 +1760,8 @@ if [ "$INSTALL_AGENT" = "1" ] && [ "$MANAGE_SERVICE" = "1" ]; then
         install_systemd_service
     elif [ "$INIT_SYSTEM" = "procd" ]; then
         install_procd_service
+    elif [ "$TARGET_OS" = "darwin" ]; then
+        log_info "macOS service registration (launchd) is not managed by install.sh; start manually with: ${BIN_DIR}/opslet -c ${CONFIG_PATH}"
     else
         log_warn "no supported init system (systemd/procd) detected; start manually with: ${BIN_DIR}/opslet -c ${CONFIG_PATH}"
     fi
