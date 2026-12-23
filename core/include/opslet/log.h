@@ -27,7 +27,11 @@ typedef enum {
 #define OPSLET_LOG_MAX_LEVEL OPSLET_LOG_DEBUG
 #endif
 
-#if defined(__GNUC__) || defined(__clang__)
+#if defined(__MINGW32__) && !defined(__clang__) && \
+    defined(__USE_MINGW_ANSI_STDIO) && (__USE_MINGW_ANSI_STDIO + 0)
+#define OPSLET_LOG_PRINTF_ATTR(fmt_idx, arg_idx) \
+    __attribute__((format(gnu_printf, fmt_idx, arg_idx)))
+#elif defined(__GNUC__) || defined(__clang__)
 #define OPSLET_LOG_PRINTF_ATTR(fmt_idx, arg_idx) \
     __attribute__((format(printf, fmt_idx, arg_idx)))
 #else

@@ -158,7 +158,8 @@ int transport_mgr_init(struct mg_mgr *mgr, const opslet_config_t *cfg) {
         goto fail;
     }
 
-    OPSLET_LOGD("agent", "transport manager initialized active_count=%zu", g_tm.active_count);
+    OPSLET_LOGD("agent", "transport manager initialized active_count=%u",
+                (unsigned) g_tm.active_count);
     return 0;
 
 fail:
