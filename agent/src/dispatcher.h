@@ -25,6 +25,14 @@ void                   dispatcher_next_event_id(char *out_buf, size_t cap);
 opslet_sec_http_rc_t dispatcher_verify_http_req(const struct mg_http_message *hm,
                                                 bool check_body,
                                                 opslet_sec_http_req_ctx_t *out_ctx);
+int dispatcher_sign_http_resp_ex(int http_status,
+                                 const opslet_sec_http_req_ctx_t *req_ctx,
+                                 const char *body, size_t body_len,
+                                 const char *body_sha256_hex,
+                                 bool include_server_ts,
+                                 const char *preset_resp_nonce_hex,
+                                 char out_resp_nonce_hex[33],
+                                 char *out_hdrs, size_t out_cap);
 int dispatcher_sign_http_resp(int http_status,
                               const opslet_sec_http_req_ctx_t *req_ctx,
                               const char *body, size_t body_len,

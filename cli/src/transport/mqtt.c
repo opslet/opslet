@@ -458,6 +458,9 @@ static void mqtt_ev_handler(struct mg_connection *c, int ev, void *ev_data) {
         if (!opslet_sec_rec_peek(pkt, pkt_len, &hdr, NULL, NULL)) {
             return;
         }
+        if (hdr.ver_alg != opslet_sec_session_expected_ver_alg(&cli->mqtt_sec)) {
+            return;
+        }
         now_ms = pal_time_ms();
 
         if (is_ctrl) {
@@ -507,12 +510,30 @@ static void mqtt_ev_handler(struct mg_connection *c, int ev, void *ev_data) {
                 uint8_t rec_type = 0u;
                 const uint8_t *payload = NULL;
                 size_t payload_len = 0u;
-                if (opslet_sec_session_unwrap_data(&cli->mqtt_sec,
-                                                   cli->mqtt_aad_ctrl_up,
-                                                   strlen(cli->mqtt_aad_ctrl_up),
-                                                   now_ms, pkt, pkt_len,
-                                                   &rec_type, &payload, &payload_len,
-                                                   NULL) == OPSLET_SEC_UNWRAP_OK &&
+                uint8_t stack_pt[2048];
+                uint8_t *pt_buf = NULL;
+                size_t pt_cap = 0u;
+
+                if (cli->mqtt_sec.encrypt && pkt_len > OPSLET_SEC_OVERHEAD) {
+                    size_t need = pkt_len - OPSLET_SEC_OVERHEAD;
+                    if (need <= sizeof(stack_pt)) {
+                        pt_buf = stack_pt;
+                        pt_cap = sizeof(stack_pt);
+                    } else {
+                        pt_buf = (uint8_t *) malloc(need);
+                        if (pt_buf == NULL) {
+                            return;
+                        }
+                        pt_cap = need;
+                    }
+                }
+                if (opslet_sec_session_unwrap_data_ex(&cli->mqtt_sec,
+                                                      cli->mqtt_aad_ctrl_up,
+                                                      strlen(cli->mqtt_aad_ctrl_up),
+                                                      now_ms, pkt, pkt_len,
+                                                      &rec_type, pt_buf, pt_cap,
+                                                      &payload, &payload_len,
+                                                      NULL) == OPSLET_SEC_UNWRAP_OK &&
                     rec_type == (uint8_t) OPSLET_SEC_REC_DATA_CTRL) {
                     if (cli->ws_msg_cb != NULL) {
                         struct mg_ws_message wm;
@@ -522,18 +543,39 @@ static void mqtt_ev_handler(struct mg_connection *c, int ev, void *ev_data) {
                         cli->ws_msg_cb(cli, &wm, cli->ws_cb_ctx);
                     }
                 }
+                if (pt_buf != NULL && pt_buf != stack_pt) {
+                    free(pt_buf);
+                }
                 return;
             }
         } else if (cli->mqtt_sec_ready) {
             uint8_t rec_type = 0u;
             const uint8_t *payload = NULL;
             size_t payload_len = 0u;
-            if (opslet_sec_session_unwrap_data(&cli->mqtt_sec,
-                                               cli->mqtt_aad_stream_up,
-                                               strlen(cli->mqtt_aad_stream_up),
-                                               now_ms, pkt, pkt_len,
-                                               &rec_type, &payload, &payload_len,
-                                               NULL) == OPSLET_SEC_UNWRAP_OK &&
+            uint8_t stack_pt[2048];
+            uint8_t *pt_buf = NULL;
+            size_t pt_cap = 0u;
+
+            if (cli->mqtt_sec.encrypt && pkt_len > OPSLET_SEC_OVERHEAD) {
+                size_t need = pkt_len - OPSLET_SEC_OVERHEAD;
+                if (need <= sizeof(stack_pt)) {
+                    pt_buf = stack_pt;
+                    pt_cap = sizeof(stack_pt);
+                } else {
+                    pt_buf = (uint8_t *) malloc(need);
+                    if (pt_buf == NULL) {
+                        return;
+                    }
+                    pt_cap = need;
+                }
+            }
+            if (opslet_sec_session_unwrap_data_ex(&cli->mqtt_sec,
+                                                  cli->mqtt_aad_stream_up,
+                                                  strlen(cli->mqtt_aad_stream_up),
+                                                  now_ms, pkt, pkt_len,
+                                                  &rec_type, pt_buf, pt_cap,
+                                                  &payload, &payload_len,
+                                                  NULL) == OPSLET_SEC_UNWRAP_OK &&
                 rec_type == (uint8_t) OPSLET_SEC_REC_DATA_FRAME) {
                 if (cli->ws_msg_cb != NULL) {
                     struct mg_ws_message wm;
@@ -542,6 +584,9 @@ static void mqtt_ev_handler(struct mg_connection *c, int ev, void *ev_data) {
                     wm.flags = WEBSOCKET_OP_BINARY;
                     cli->ws_msg_cb(cli, &wm, cli->ws_cb_ctx);
                 }
+            }
+            if (pt_buf != NULL && pt_buf != stack_pt) {
+                free(pt_buf);
             }
         }
     } else if (ev == MG_EV_ERROR) {

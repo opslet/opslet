@@ -181,7 +181,8 @@ static void save_put_sidecar(const char *sidecar_path, const char *resume_id,
 }
 
 static int hash_file_range(FILE *fp, uint64_t offset, uint64_t len,
-                           uint8_t *io_buf, size_t io_cap, char out_sha[65]) {
+                           uint8_t *io_buf, size_t io_cap,
+                           opslet_chacha20_ctx_t *chacha, char out_sha[65]) {
     opslet_sha256_t sha;
     uint64_t rem = len;
 
@@ -197,6 +198,9 @@ static int hash_file_range(FILE *fp, uint64_t offset, uint64_t len,
         size_t want = (rem < (uint64_t) io_cap) ? (size_t) rem : io_cap;
         size_t nread = fread(io_buf, 1, want, fp);
         if (nread != want) {
+            return -1;
+        }
+        if (chacha != NULL && opslet_chacha20_update(chacha, io_buf, io_buf, nread) != 0) {
             return -1;
         }
         opslet_sha256_update(&sha, io_buf, nread);
@@ -229,7 +233,10 @@ typedef struct {
     cli_client_t *cli;
     const char   *url;
     const char   *seg_sha;
+    char          preset_req_nonce[33];
     char          req_nonce[33];
+    bool          crypto_active;
+    opslet_chacha20_ctx_t chacha;
     FILE         *fp;
     uint8_t      *io_buf;
     size_t        io_cap;
@@ -271,6 +278,13 @@ static void http_put_seg_pump(struct mg_connection *c, http_put_seg_ctx_t *ctx) 
             ctx->done = true;
             return;
         }
+        if (ctx->crypto_active &&
+            opslet_chacha20_update(&ctx->chacha, ctx->io_buf, ctx->io_buf, nread) != 0) {
+            snprintf(ctx->net_err, sizeof(ctx->net_err), "%s", "segment encryption error");
+            c->is_closing = 1;
+            ctx->done = true;
+            return;
+        }
         if (!mg_send(c, ctx->io_buf, nread)) {
             snprintf(ctx->net_err, sizeof(ctx->net_err), "%s", "network send error");
             c->is_closing = 1;
@@ -308,6 +322,7 @@ static void http_put_seg_ev_handler(struct mg_connection *c, int ev, void *ev_da
             }
         }
         if (!cli_http_build_auth_headers(ctx->cli, "PUT", ctx->url, ctx->seg_sha,
+                                         ctx->crypto_active ? ctx->preset_req_nonce : NULL,
                                          ctx->req_nonce, auth_hdrs, sizeof(auth_hdrs))) {
             snprintf(ctx->net_err, sizeof(ctx->net_err), "%s", "failed to sign HTTP PUT request");
             ctx->done = true;
@@ -337,6 +352,7 @@ static void http_put_seg_ev_handler(struct mg_connection *c, int ev, void *ev_da
         }
     } else if (ev == MG_EV_HTTP_MSG) {
         struct mg_http_message *hm = (struct mg_http_message *) ev_data;
+        char resp_nonce[33];
         if (ctx->done) {
             return;
         }
@@ -345,15 +361,24 @@ static void http_put_seg_ev_handler(struct mg_connection *c, int ev, void *ev_da
         ctx->resp_len = 0u;
         ctx->http_status = mg_http_status(hm);
         ctx->resp_sig_ok = cli_http_verify_resp(ctx->cli, hm, "PUT", ctx->url,
-                                                ctx->req_nonce, true, NULL,
+                                                ctx->req_nonce, true, NULL, resp_nonce,
                                                 &ctx->clock_calibrated);
-        ctx->resp_body = (char *) malloc(hm->body.len + 1u);
-        if (ctx->resp_body != NULL) {
-            if (hm->body.len > 0u) {
-                memcpy(ctx->resp_body, hm->body.buf, hm->body.len);
+        if (ctx->resp_sig_ok && ctx->cli->encrypt) {
+            if (cli_http_decrypt_resp_body(ctx->cli, ctx->req_nonce, resp_nonce,
+                                           hm->body.buf, hm->body.len, &ctx->resp_body)) {
+                ctx->resp_len = hm->body.len;
+            } else {
+                ctx->resp_sig_ok = false;
             }
-            ctx->resp_body[hm->body.len] = '\0';
-            ctx->resp_len = hm->body.len;
+        } else {
+            ctx->resp_body = (char *) malloc(hm->body.len + 1u);
+            if (ctx->resp_body != NULL) {
+                if (hm->body.len > 0u) {
+                    memcpy(ctx->resp_body, hm->body.buf, hm->body.len);
+                }
+                ctx->resp_body[hm->body.len] = '\0';
+                ctx->resp_len = hm->body.len;
+            }
         }
         ctx->done = true;
         c->is_closing = 1;
@@ -533,13 +558,15 @@ static int file_put_http(cli_client_t *cli, FILE *fp, const char *local_path,
         if (seg_len > (uint64_t) seg_size) {
             seg_len = (uint64_t) seg_size;
         }
-        if (hash_file_range(fp, offset, seg_len, io_buf, CLI_FILE_IO_CHUNK, seg_sha) != 0) {
-            free(io_buf);
-            if (!resume) {
-                http_upload_abort_best_effort(cli, upload_id);
+        if (!cli->encrypt) {
+            if (hash_file_range(fp, offset, seg_len, io_buf, CLI_FILE_IO_CHUNK, NULL, seg_sha) != 0) {
+                free(io_buf);
+                if (!resume) {
+                    http_upload_abort_best_effort(cli, upload_id);
+                }
+                set_cli_err(err, OPSLET_ERR_INTERNAL_ERROR, "failed to read local file segment");
+                return CLI_E_IO;
             }
-            set_cli_err(err, OPSLET_ERR_INTERNAL_ERROR, "failed to read local file segment");
-            return CLI_E_IO;
         }
 
         snprintf(seg_url, sizeof(seg_url), "%s/v1/file/upload/%s?offset=%llu",
@@ -609,8 +636,55 @@ static int file_put_http(cli_client_t *cli, FILE *fp, const char *local_path,
             ctx.last_prog_ms = last_prog_ms;
             ctx.last_active_ms = pal_time_ms();
 
+            if (cli->encrypt) {
+                uint8_t key[OPSLET_SEC_KEY_SIZE];
+                uint8_t nonce[OPSLET_SEC_AEAD_NONCE_SIZE];
+                opslet_chacha20_ctx_t hash_chacha;
+
+                if (opslet_sec_gen_nonce_hex(ctx.preset_req_nonce) != 0 ||
+                    opslet_sec_http_derive_req_key(
+                        cli->token, strlen(cli->token), "", 0u,
+                        ctx.preset_req_nonce, key, nonce) != 0) {
+                    free(io_buf);
+                    if (!resume) {
+                        http_upload_abort_best_effort(cli, upload_id);
+                    }
+                    set_cli_err(err, OPSLET_ERR_INTERNAL_ERROR, "failed to derive segment encryption key");
+                    return CLI_E_PROTO;
+                }
+                opslet_chacha20_init(&hash_chacha, key, nonce, 0u);
+                if (hash_file_range(fp, offset, seg_len, io_buf, CLI_FILE_IO_CHUNK,
+                                    &hash_chacha, seg_sha) != 0) {
+                    opslet_chacha20_wipe(&hash_chacha);
+                    opslet_sec_wipe(key, sizeof(key));
+                    opslet_sec_wipe(nonce, sizeof(nonce));
+                    free(io_buf);
+                    if (!resume) {
+                        http_upload_abort_best_effort(cli, upload_id);
+                    }
+                    set_cli_err(err, OPSLET_ERR_INTERNAL_ERROR, "failed to hash encrypted file segment");
+                    return CLI_E_IO;
+                }
+                opslet_chacha20_wipe(&hash_chacha);
+                if (pal_file_seek(fp, offset) != 0) {
+                    opslet_sec_wipe(key, sizeof(key));
+                    opslet_sec_wipe(nonce, sizeof(nonce));
+                    free(io_buf);
+                    if (!resume) {
+                        http_upload_abort_best_effort(cli, upload_id);
+                    }
+                    set_cli_err(err, OPSLET_ERR_INTERNAL_ERROR, "failed to seek local file");
+                    return CLI_E_IO;
+                }
+                opslet_chacha20_init(&ctx.chacha, key, nonce, 0u);
+                opslet_sec_wipe(key, sizeof(key));
+                opslet_sec_wipe(nonce, sizeof(nonce));
+                ctx.crypto_active = true;
+            }
+
             c = mg_http_connect(&cli->mgr, connect_url, http_put_seg_ev_handler, &ctx);
             if (c == NULL) {
+                opslet_chacha20_wipe(&ctx.chacha);
                 cli_invalidate_host_resolved(cli);
                 attempt++;
                 if (attempt < CLI_HTTP_SEG_MAX_RETRIES) {
@@ -627,6 +701,7 @@ static int file_put_http(cli_client_t *cli, FILE *fp, const char *local_path,
             while (!ctx.done) {
                 if (cli_sigint_pending()) {
                     http_detach_conn(cli, c, ctx.conn_closed);
+                    opslet_chacha20_wipe(&ctx.chacha);
                     free(ctx.resp_body);
                     free(io_buf);
                     if (!resume) {
@@ -648,6 +723,7 @@ static int file_put_http(cli_client_t *cli, FILE *fp, const char *local_path,
                 mg_mgr_poll(&cli->mgr, 10);
             }
             http_detach_conn(cli, c, ctx.conn_closed);
+            opslet_chacha20_wipe(&ctx.chacha);
             last_prog_ms = ctx.last_prog_ms;
 
             if (ctx.http_status == 401 && ctx.resp_sig_ok && ctx.clock_calibrated && !skew_retried) {

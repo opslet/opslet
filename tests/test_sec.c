@@ -564,10 +564,457 @@ static void test_max_channel_handshake_and_isolation(void) {
                                            reset_pkt, reset_len));
 }
 
+static void test_rfc8439_and_hex_decode(void) {
+    /* RFC 8439 Section 2.4.2 ChaCha20 test vector */
+    const char *key_hex =
+        "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f";
+    const char *nonce_hex = "000000000000004a00000000";
+    const char *pt_str =
+        "Ladies and Gentlemen of the class of '99: If I could offer you only "
+        "one tip for the future, sunscreen would be it.";
+    const char *exp_ct_hex =
+        "6e2e359a2568f98041ba0728dd0d6981e97e7aec1d4360c20a27afccfd9fae0b"
+        "f91b65c5524733ab8f593dabcd62b3571639d624e65152ab8f530c359f0861d8"
+        "07ca0dbf500d6a6156a38e088a22b65e52bc514d16ccf806818ce91ab7793736"
+        "5af90bbf74a35be6b40b8eedf2785e42874d";
+    uint8_t key[32];
+    uint8_t nonce[12];
+    uint8_t exp_ct[114];
+    uint8_t ct[114];
+    uint8_t ct_stream[114];
+    uint8_t dec[114];
+    size_t pt_len = strlen(pt_str);
+    opslet_chacha20_ctx_t cc;
+
+    CHECK(pt_len == 114u);
+    CHECK(opslet_sec_hex_decode(key_hex, strlen(key_hex), key, sizeof(key)));
+    CHECK(opslet_sec_hex_decode(nonce_hex, strlen(nonce_hex), nonce, sizeof(nonce)));
+    CHECK(opslet_sec_hex_decode(exp_ct_hex, strlen(exp_ct_hex), exp_ct, sizeof(exp_ct)));
+    /* Reject uppercase or wrong length in strict hex_decode */
+    CHECK(!opslet_sec_hex_decode("00AA", 4u, key, 2u));
+    CHECK(!opslet_sec_hex_decode("00aa", 4u, key, 3u));
+
+    /* One-shot ChaCha20 */
+    opslet_chacha20_init(&cc, key, nonce, 1u);
+    CHECK_INT_EQ(opslet_chacha20_update(&cc, (const uint8_t *) pt_str, ct, pt_len), 0);
+    opslet_chacha20_wipe(&cc);
+    CHECK(memcmp(ct, exp_ct, pt_len) == 0);
+
+    /* Streaming arbitrary odd chunk sizes (1, 7, 63, 1, 42) must match bit-for-bit */
+    {
+        const size_t chunks[] = {1u, 7u, 63u, 1u, 42u};
+        size_t off = 0u;
+        size_t i;
+        opslet_chacha20_init(&cc, key, nonce, 1u);
+        for (i = 0u; i < sizeof(chunks) / sizeof(chunks[0]); i++) {
+            CHECK_INT_EQ(opslet_chacha20_update(&cc, (const uint8_t *) pt_str + off,
+                                                ct_stream + off, chunks[i]), 0);
+            off += chunks[i];
+        }
+        opslet_chacha20_wipe(&cc);
+        CHECK(off == pt_len);
+        CHECK(memcmp(ct_stream, exp_ct, pt_len) == 0);
+    }
+
+    /* Decrypt in-place */
+    memcpy(dec, ct, pt_len);
+    opslet_chacha20_init(&cc, key, nonce, 1u);
+    CHECK_INT_EQ(opslet_chacha20_update(&cc, dec, dec, pt_len), 0);
+    opslet_chacha20_wipe(&cc);
+    CHECK(memcmp(dec, pt_str, pt_len) == 0);
+
+    /* Fail-closed counter overflow guard: initial_counter=0xFFFFFFFF allows exactly 64B */
+    {
+        uint8_t blk[65];
+        uint8_t out[65];
+        memset(blk, 0x42, sizeof(blk));
+        opslet_chacha20_init(&cc, key, nonce, 0xFFFFFFFFu);
+        CHECK_INT_EQ(opslet_chacha20_update(&cc, blk, out, 64u), 0);
+        CHECK_INT_EQ(opslet_chacha20_update(&cc, blk, out, 1u), -1);
+        /* Subsequent update after failure stays failed */
+        CHECK_INT_EQ(opslet_chacha20_update(&cc, blk, out, 0u), -1);
+        opslet_chacha20_wipe(&cc);
+    }
+
+    /* RFC 8439 Section 2.8.2 ChaCha20-Poly1305 AEAD test vector */
+    {
+        const char *aead_key_hex =
+            "808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9f";
+        const char *aead_nonce_hex = "070000004041424344454647";
+        const char *aead_aad_hex = "50515253c0c1c2c3c4c5c6c7";
+        const char *aead_exp_ct_hex =
+            "d31a8d34648e60db7b86afbc53ef7ec2a4aded51296e08fea9e2b5a736ee62d6"
+            "3dbea45e8ca9671282fafb69da92728b1a71de0a9e060b2905d6a5b67ecd3b36"
+            "92ddbd7f2d778b8c9803aee328091b58fab324e4fad675945585808b4831d7bc"
+            "3ff4def08e4b7a9de576d26586cec64b6116";
+        const char *aead_exp_tag_hex = "1ae10b594f09e26a7e902ecbd0600691";
+        uint8_t a_key[32];
+        uint8_t a_nonce[12];
+        uint8_t a_aad[12];
+        uint8_t a_exp_ct[114];
+        uint8_t a_exp_tag[16];
+        uint8_t a_ct[114];
+        uint8_t a_tag[16];
+        uint8_t a_pt[114];
+
+        CHECK(opslet_sec_hex_decode(aead_key_hex, 64u, a_key, 32u));
+        CHECK(opslet_sec_hex_decode(aead_nonce_hex, 24u, a_nonce, 12u));
+        CHECK(opslet_sec_hex_decode(aead_aad_hex, 24u, a_aad, 12u));
+        CHECK(opslet_sec_hex_decode(aead_exp_ct_hex, 228u, a_exp_ct, 114u));
+        CHECK(opslet_sec_hex_decode(aead_exp_tag_hex, 32u, a_exp_tag, 16u));
+
+        CHECK_INT_EQ(opslet_chacha20_poly1305_seal(
+                         a_key, a_nonce, a_aad, sizeof(a_aad),
+                         (const uint8_t *) pt_str, pt_len, a_ct, a_tag), 0);
+        CHECK(memcmp(a_ct, a_exp_ct, pt_len) == 0);
+        CHECK(memcmp(a_tag, a_exp_tag, 16u) == 0);
+
+        CHECK(opslet_chacha20_poly1305_open(
+                  a_key, a_nonce, a_aad, sizeof(a_aad),
+                  a_ct, pt_len, a_tag, a_pt));
+        CHECK(memcmp(a_pt, pt_str, pt_len) == 0);
+
+        /* Tamper ciphertext, AAD, and tag must fail without touching out_pt */
+        memset(a_pt, 0xAA, sizeof(a_pt));
+        a_ct[5] ^= 0x01u;
+        CHECK(!opslet_chacha20_poly1305_open(
+                  a_key, a_nonce, a_aad, sizeof(a_aad),
+                  a_ct, pt_len, a_tag, a_pt));
+        CHECK(a_pt[5] == 0xAAu);
+        a_ct[5] ^= 0x01u;
+
+        a_tag[0] ^= 0x80u;
+        CHECK(!opslet_chacha20_poly1305_open(
+                  a_key, a_nonce, a_aad, sizeof(a_aad),
+                  a_ct, pt_len, a_tag, a_pt));
+        a_tag[0] ^= 0x80u;
+
+        a_aad[0] ^= 0x01u;
+        CHECK(!opslet_chacha20_poly1305_open(
+                  a_key, a_nonce, a_aad, sizeof(a_aad),
+                  a_ct, pt_len, a_tag, a_pt));
+    }
+}
+
+static void test_aead_session_and_status_and_http_enc(void) {
+    const char *sk = "test-secret-key-028";
+    const char *ch_id = "ws-dir";
+    const char *aad_c2a = "ws-dir:c2a";
+    const char *aad_a2c = "ws-dir:a2c";
+    opslet_sec_session_t cli;
+    opslet_sec_session_t agt;
+    opslet_sec_session_t plain_agt;
+    uint8_t init_pkt[256];
+    uint8_t resp_pkt[256];
+    uint8_t data_pkt[256];
+    uint8_t pt_buf[256];
+    size_t init_len = 0u, resp_len = 0u, data_len = 0u;
+    const uint8_t *payload = NULL;
+    size_t payload_len = 0u;
+    uint8_t rec_type = 0u;
+    uint64_t out_sid = 0u;
+    bool need_rekey = false;
+
+    opslet_sec_session_init_ex(&cli, false, true);
+    opslet_sec_session_init_ex(&agt, true, true);
+    opslet_sec_session_init_ex(&plain_agt, true, false);
+
+    /* Encrypted handshake */
+    CHECK_INT_EQ(opslet_sec_session_build_init(&cli, sk, strlen(sk),
+                                               aad_c2a, strlen(aad_c2a),
+                                               "", 0u, 1000ULL,
+                                               init_pkt, sizeof(init_pkt), &init_len), 0);
+    CHECK(init_pkt[2] == OPSLET_SEC_VER_ALG_AEAD);
+
+    /* Plaintext responder must reject encrypted AUTH_INIT */
+    CHECK(opslet_sec_session_handle_init(&plain_agt, sk, strlen(sk),
+                                         aad_c2a, strlen(aad_c2a),
+                                         aad_a2c, strlen(aad_a2c),
+                                         ch_id, strlen(ch_id),
+                                         NULL, true, 1001ULL,
+                                         init_pkt, init_len,
+                                         NULL, 0u, resp_pkt, sizeof(resp_pkt), &resp_len) != 0);
+
+    CHECK_INT_EQ(opslet_sec_session_handle_init(&agt, sk, strlen(sk),
+                                                aad_c2a, strlen(aad_c2a),
+                                                aad_a2c, strlen(aad_a2c),
+                                                ch_id, strlen(ch_id),
+                                                NULL, true, 1001ULL,
+                                                init_pkt, init_len,
+                                                NULL, 0u, resp_pkt, sizeof(resp_pkt), &resp_len), 0);
+    CHECK(resp_pkt[2] == OPSLET_SEC_VER_ALG_AEAD);
+    CHECK_INT_EQ(opslet_sec_session_handle_resp_at(&cli, sk, strlen(sk),
+                                                   aad_a2c, strlen(aad_a2c),
+                                                   ch_id, strlen(ch_id),
+                                                   1002ULL, resp_pkt, resp_len), 0);
+
+    /* Encrypted DATA_CTRL round-trip */
+    {
+        const char *msg = "{\"v\":1,\"id\":\"r1\",\"type\":\"req\",\"op\":\"sys.ping\",\"data\":{}}";
+        size_t mlen = strlen(msg);
+        CHECK_INT_EQ(opslet_sec_session_wrap_data(&cli, (uint8_t) OPSLET_SEC_REC_DATA_CTRL,
+                                                  aad_c2a, strlen(aad_c2a),
+                                                  (const uint8_t *) msg, mlen,
+                                                  data_pkt, sizeof(data_pkt), &data_len,
+                                                  &need_rekey), 0);
+        CHECK(data_pkt[2] == OPSLET_SEC_VER_ALG_AEAD);
+        CHECK(data_len == OPSLET_SEC_OVERHEAD + mlen);
+        /* Ciphertext must not contain plaintext */
+        CHECK(memcmp(data_pkt + OPSLET_SEC_HDR_SIZE, msg, mlen) != 0);
+
+        /* Plaintext receiver must return VER_MISMATCH */
+        CHECK_INT_EQ(opslet_sec_session_unwrap_data_ex(
+                         &plain_agt, aad_c2a, strlen(aad_c2a), 1003ULL,
+                         data_pkt, data_len, &rec_type, pt_buf, sizeof(pt_buf),
+                         &payload, &payload_len, &out_sid),
+                     OPSLET_SEC_UNWRAP_VER_MISMATCH);
+
+        /* Encrypted receiver unwraps and decrypts */
+        CHECK_INT_EQ(opslet_sec_session_unwrap_data_ex(
+                         &agt, aad_c2a, strlen(aad_c2a), 1003ULL,
+                         data_pkt, data_len, &rec_type, pt_buf, sizeof(pt_buf),
+                         &payload, &payload_len, &out_sid),
+                     OPSLET_SEC_UNWRAP_OK);
+        CHECK(rec_type == (uint8_t) OPSLET_SEC_REC_DATA_CTRL);
+        CHECK(payload == pt_buf);
+        CHECK(payload_len == mlen);
+        CHECK(memcmp(payload, msg, mlen) == 0);
+
+        /* Replay rejected */
+        CHECK_INT_EQ(opslet_sec_session_unwrap_data_ex(
+                         &agt, aad_c2a, strlen(aad_c2a), 1004ULL,
+                         data_pkt, data_len, &rec_type, pt_buf, sizeof(pt_buf),
+                         &payload, &payload_len, &out_sid),
+                     OPSLET_SEC_UNWRAP_ERR);
+
+        /* Unknown ver_alg (0x13) must return VER_MISMATCH */
+        data_pkt[2] = 0x13u;
+        CHECK_INT_EQ(opslet_sec_session_unwrap_data_ex(
+                         &agt, aad_c2a, strlen(aad_c2a), 1005ULL,
+                         data_pkt, data_len, &rec_type, pt_buf, sizeof(pt_buf),
+                         &payload, &payload_len, &out_sid),
+                     OPSLET_SEC_UNWRAP_VER_MISMATCH);
+    }
+
+    /* Encrypted DATA_FRAME (0x05) and 0-byte AEAD payload round-trip */
+    {
+        const uint8_t frame_bytes[] = {0xDE, 0xAD, 0xBE, 0xEF, 0x01, 0x02};
+        CHECK_INT_EQ(opslet_sec_session_wrap_data(&cli, (uint8_t) OPSLET_SEC_REC_DATA_FRAME,
+                                                  aad_c2a, strlen(aad_c2a),
+                                                  frame_bytes, sizeof(frame_bytes),
+                                                  data_pkt, sizeof(data_pkt), &data_len,
+                                                  &need_rekey), 0);
+        CHECK_INT_EQ(opslet_sec_session_unwrap_data_ex(
+                         &agt, aad_c2a, strlen(aad_c2a), 1006ULL,
+                         data_pkt, data_len, &rec_type, pt_buf, sizeof(pt_buf),
+                         &payload, &payload_len, &out_sid),
+                     OPSLET_SEC_UNWRAP_OK);
+        CHECK(rec_type == (uint8_t) OPSLET_SEC_REC_DATA_FRAME);
+        CHECK(payload_len == sizeof(frame_bytes));
+        CHECK(memcmp(payload, frame_bytes, sizeof(frame_bytes)) == 0);
+
+        /* 0-byte AEAD payload */
+        CHECK_INT_EQ(opslet_sec_session_wrap_data(&cli, (uint8_t) OPSLET_SEC_REC_DATA_FRAME,
+                                                  aad_c2a, strlen(aad_c2a),
+                                                  NULL, 0u,
+                                                  data_pkt, sizeof(data_pkt), &data_len,
+                                                  &need_rekey), 0);
+        CHECK(data_len == OPSLET_SEC_OVERHEAD);
+        CHECK_INT_EQ(opslet_sec_session_unwrap_data_ex(
+                         &agt, aad_c2a, strlen(aad_c2a), 1007ULL,
+                         data_pkt, data_len, &rec_type, pt_buf, sizeof(pt_buf),
+                         &payload, &payload_len, &out_sid),
+                     OPSLET_SEC_UNWRAP_OK);
+        CHECK(rec_type == (uint8_t) OPSLET_SEC_REC_DATA_FRAME);
+        CHECK(payload_len == 0u);
+    }
+
+    /* Encrypted AUTH_RESET ver_alg verification and mismatch rejection */
+    {
+        uint8_t enc_reset[OPSLET_SEC_RESET_PKT_SIZE];
+        uint8_t plain_reset[OPSLET_SEC_RESET_PKT_SIZE];
+        size_t enc_reset_len = 0u, plain_reset_len = 0u;
+        CHECK_INT_EQ(opslet_sec_build_reset_ex(sk, strlen(sk),
+                                               aad_a2c, strlen(aad_a2c),
+                                               cli.active.sid, true,
+                                               enc_reset, sizeof(enc_reset), &enc_reset_len), 0);
+        CHECK(enc_reset[2] == OPSLET_SEC_VER_ALG_AEAD);
+        CHECK(opslet_sec_session_verify_reset(&cli, sk, strlen(sk),
+                                              aad_a2c, strlen(aad_a2c),
+                                              enc_reset, enc_reset_len));
+        /* Plaintext AUTH_RESET (0x11) must be rejected by encrypted session */
+        CHECK_INT_EQ(opslet_sec_build_reset_ex(sk, strlen(sk),
+                                               aad_a2c, strlen(aad_a2c),
+                                               cli.active.sid, false,
+                                               plain_reset, sizeof(plain_reset), &plain_reset_len), 0);
+        CHECK(plain_reset[2] == OPSLET_SEC_VER_ALG);
+        CHECK(!opslet_sec_session_verify_reset(&cli, sk, strlen(sk),
+                                               aad_a2c, strlen(aad_a2c),
+                                               plain_reset, plain_reset_len));
+    }
+
+    /* Reset preserves encrypt=true */
+    opslet_sec_session_reset(&cli);
+    CHECK(cli.encrypt == true);
+    CHECK(opslet_sec_session_expected_ver_alg(&cli) == OPSLET_SEC_VER_ALG_AEAD);
+
+    /* MQTT encrypted status / LWT (flags=0x06) */
+    {
+        const char *topic = "opslet/n1/status";
+        const char *st_json = "{\"node_id\":\"n1\",\"online\":true,\"ts\":1700000000000}";
+        uint8_t salt[16] = {1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16};
+        uint8_t pkt[320];
+        uint8_t out[320];
+        size_t pkt_len = 0u, out_len = 0u;
+
+        CHECK_INT_EQ(opslet_sec_mqtt_status_seal_with_salt(
+                         sk, strlen(sk), topic, strlen(topic), salt,
+                         (const uint8_t *) st_json, strlen(st_json),
+                         pkt, sizeof(pkt), &pkt_len), 0);
+        CHECK(pkt[0] == OPSLET_SEC_MAGIC0 && pkt[1] == OPSLET_SEC_MAGIC1);
+        CHECK(pkt[2] == OPSLET_SEC_VER_ALG_AEAD && pkt[3] == (uint8_t) OPSLET_SEC_REC_STATUS);
+        CHECK(pkt_len == OPSLET_SEC_OVERHEAD + strlen(st_json));
+        CHECK(memcmp(pkt + OPSLET_SEC_HDR_SIZE, st_json, strlen(st_json)) != 0);
+
+        CHECK(opslet_sec_mqtt_status_open(sk, strlen(sk), topic, strlen(topic),
+                                          pkt, pkt_len, out, sizeof(out), &out_len));
+        CHECK(out_len == strlen(st_json));
+        CHECK(memcmp(out, st_json, out_len) == 0);
+
+        /* Wrong topic or tampered tag fails */
+        CHECK(!opslet_sec_mqtt_status_open(sk, strlen(sk), "opslet/n2/status", 16u,
+                                           pkt, pkt_len, out, sizeof(out), &out_len));
+        pkt[pkt_len - 1u] ^= 0x01u;
+        CHECK(!opslet_sec_mqtt_status_open(sk, strlen(sk), topic, strlen(topic),
+                                           pkt, pkt_len, out, sizeof(out), &out_len));
+        /* Too short (36B) fails */
+        CHECK(!opslet_sec_mqtt_status_open(sk, strlen(sk), topic, strlen(topic),
+                                           pkt, 36u, out, sizeof(out), &out_len));
+        /* Oversized (> 1024B) fails */
+        {
+            uint8_t big_pkt[OPSLET_SEC_STATUS_MAX_SIZE + 1u];
+            uint8_t big_out[OPSLET_SEC_STATUS_MAX_SIZE + 1u];
+            memset(big_pkt, 0, sizeof(big_pkt));
+            big_pkt[0] = OPSLET_SEC_MAGIC0;
+            big_pkt[1] = OPSLET_SEC_MAGIC1;
+            big_pkt[2] = OPSLET_SEC_VER_ALG_AEAD;
+            big_pkt[3] = (uint8_t) OPSLET_SEC_REC_STATUS;
+            CHECK(!opslet_sec_mqtt_status_open(sk, strlen(sk), topic, strlen(topic),
+                                               big_pkt, sizeof(big_pkt),
+                                               big_out, sizeof(big_out), &out_len));
+        }
+    }
+
+    /* HTTP OPSLET-HMAC-SHA256-ENC sign/verify + preset nonce + ChaCha20 body */
+    {
+        const char *preset_req = "0123456789abcdef0123456789abcdef";
+        const char *preset_resp = "fedcba9876543210fedcba9876543210";
+        const char *plain_body = "{\"hello\":\"world\"}";
+        size_t blen = strlen(plain_body);
+        uint8_t key[32], nonce[12], wire_body[64], dec_body[64];
+        char wire_sha[65], out_nonce[33], hdr_buf[512], resp_hdrs[512], out_rnonce[33];
+        char sig[65];
+        bool is_enc = false;
+        opslet_chacha20_ctx_t cc;
+        opslet_sec_http_req_ctx_t rctx;
+
+        CHECK_INT_EQ(opslet_sec_http_derive_req_key(sk, strlen(sk), "", 0u,
+                                                    preset_req, key, nonce), 0);
+        /* Reverse HTTP (non-empty node_id) must derive distinct req/resp keys */
+        {
+            uint8_t rkey[32], rnonce[12], resp_k1[32], resp_n1[12], resp_k2[32], resp_n2[12];
+            CHECK_INT_EQ(opslet_sec_http_derive_req_key(sk, strlen(sk), "node-rev-1", 10u,
+                                                        preset_req, rkey, rnonce), 0);
+            CHECK(memcmp(rkey, key, 32u) != 0);
+            CHECK_INT_EQ(opslet_sec_http_derive_resp_key(sk, strlen(sk), "", 0u,
+                                                         preset_req, preset_resp,
+                                                         resp_k1, resp_n1), 0);
+            CHECK_INT_EQ(opslet_sec_http_derive_resp_key(sk, strlen(sk), "node-rev-1", 10u,
+                                                         preset_req, preset_resp,
+                                                         resp_k2, resp_n2), 0);
+            CHECK(memcmp(resp_k1, resp_k2, 32u) != 0);
+        }
+        opslet_chacha20_init(&cc, key, nonce, 0u);
+        CHECK_INT_EQ(opslet_chacha20_update(&cc, (const uint8_t *) plain_body, wire_body, blen), 0);
+        opslet_chacha20_wipe(&cc);
+        opslet_sec_sha256_hex(wire_body, blen, wire_sha);
+
+        CHECK(opslet_sec_http_format_req_headers_ex(
+                  sk, strlen(sk), true, "POST", 4u, "/v1/rpc", 7u, "", 0u, "", 0u,
+                  wire_sha, 1700000000000ULL, preset_req, out_nonce,
+                  hdr_buf, sizeof(hdr_buf)) > 0);
+        CHECK(strcmp(out_nonce, preset_req) == 0);
+        CHECK(strstr(hdr_buf, "Authorization: OPSLET-HMAC-SHA256-ENC ") != NULL);
+
+        /* Verify parse_auth_sig_ex distinguishes plain vs enc */
+        {
+            const char *auth_line = strstr(hdr_buf, "OPSLET-HMAC-SHA256-ENC ");
+            const char *eol = strstr(auth_line, "\r\n");
+            size_t alen = (size_t) (eol - auth_line);
+            CHECK(opslet_sec_parse_auth_sig_ex(auth_line, alen, &is_enc, sig));
+            CHECK(is_enc == true);
+            CHECK(!opslet_sec_parse_auth_sig(auth_line, alen, sig));
+
+            /* Plaintext server must reject encrypted request */
+            CHECK_INT_EQ(opslet_sec_http_verify_req_ex(
+                             sk, strlen(sk), false, "POST", 4u, "/v1/rpc", 7u, "", 0u, "", 0u,
+                             auth_line, alen, "1700000000000", 13u, preset_req, 32u,
+                             wire_sha, 64u, wire_sha, 1700000000000ULL, 1000ULL,
+                             NULL, "direct", &rctx),
+                         OPSLET_SEC_HTTP_ERR_FORMAT);
+
+            /* Encrypted server accepts and marks rctx.encrypted=true */
+            CHECK_INT_EQ(opslet_sec_http_verify_req_ex(
+                             sk, strlen(sk), true, "POST", 4u, "/v1/rpc", 7u, "", 0u, "", 0u,
+                             auth_line, alen, "1700000000000", 13u, preset_req, 32u,
+                             wire_sha, 64u, wire_sha, 1700000000000ULL, 1000ULL,
+                             NULL, "direct", &rctx),
+                         OPSLET_SEC_HTTP_OK);
+            CHECK(rctx.encrypted == true);
+        }
+
+        /* Decrypt request body */
+        opslet_chacha20_init(&cc, key, nonce, 0u);
+        CHECK_INT_EQ(opslet_chacha20_update(&cc, wire_body, dec_body, blen), 0);
+        opslet_chacha20_wipe(&cc);
+        CHECK(memcmp(dec_body, plain_body, blen) == 0);
+
+        /* Format encrypted response with preset resp_nonce and verify */
+        CHECK(opslet_sec_http_format_resp_headers_ex(
+                  sk, strlen(sk), 200, &rctx, wire_sha, 1700000000100ULL,
+                  false, preset_resp, out_rnonce, resp_hdrs, sizeof(resp_hdrs)) > 0);
+        CHECK(strcmp(out_rnonce, preset_resp) == 0);
+        CHECK(strstr(resp_hdrs, "X-Opslet-Sig: OPSLET-HMAC-SHA256-ENC ") != NULL);
+        {
+            const char *sig_line = strstr(resp_hdrs, "OPSLET-HMAC-SHA256-ENC ");
+            const char *eol = strstr(sig_line, "\r\n");
+            size_t slen = (size_t) (eol - sig_line);
+            char got_sha[65], got_rnonce[33];
+            uint64_t got_ts = 0u;
+            CHECK(opslet_sec_http_verify_resp_ex(
+                      sk, strlen(sk), true, 200, "POST", 4u, "/v1/rpc", 7u, "", 0u, "", 0u,
+                      preset_req, sig_line, slen, "1700000000100", 13u,
+                      preset_resp, 32u, wire_sha, 64u, wire_sha,
+                      &got_ts, got_sha, got_rnonce));
+            CHECK_U64_EQ(got_ts, 1700000000100ULL);
+            CHECK(strcmp(got_sha, wire_sha) == 0);
+            CHECK(strcmp(got_rnonce, preset_resp) == 0);
+            /* Plaintext client must reject encrypted response */
+            CHECK(!opslet_sec_http_verify_resp_ex(
+                       sk, strlen(sk), false, 200, "POST", 4u, "/v1/rpc", 7u, "", 0u, "", 0u,
+                       preset_req, sig_line, slen, "1700000000100", 13u,
+                       preset_resp, 32u, wire_sha, 64u, wire_sha,
+                       &got_ts, got_sha, got_rnonce));
+        }
+    }
+}
+
 int main(void) {
     test_validators();
     test_mqtt_client_id();
     test_max_channel_handshake_and_isolation();
+    test_rfc8439_and_hex_decode();
+    test_aead_session_and_status_and_http_enc();
 
     if (g_failures != 0) {
         fprintf(stderr, "FAILED: %d/%d checks failed\n", g_failures, g_checks);

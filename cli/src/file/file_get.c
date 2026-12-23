@@ -258,6 +258,8 @@ typedef struct {
     bool                        keep_fp_open;
     opslet_sha256_t             sha_ctx;
     char                        expected_sha256[65];
+    bool                        crypto_active;
+    opslet_chacha20_ctx_t       chacha;
     bool                        is_range_req;
     uint64_t                    req_range_start;
     uint64_t                    req_range_end;
@@ -344,16 +346,39 @@ static bool parse_content_range_hdr(const struct mg_str *hdr, uint64_t *start_ou
     return true;
 }
 
+static uint8_t s_get_dec_buf[16384];
+
 static void http_get_write_bytes(http_get_ctx_t *ctx, const uint8_t *data, size_t len) {
     if (len == 0u || ctx->write_err) {
         return;
     }
-    if (fwrite(data, 1, len, ctx->fp) != len) {
-        ctx->write_err = true;
-        snprintf(ctx->net_err, sizeof(ctx->net_err), "%s", "disk write error");
-        return;
-    }
     opslet_sha256_update(&ctx->sha_ctx, data, len);
+    if (!ctx->crypto_active) {
+        if (fwrite(data, 1, len, ctx->fp) != len) {
+            ctx->write_err = true;
+            snprintf(ctx->net_err, sizeof(ctx->net_err), "%s", "disk write error");
+            return;
+        }
+    } else {
+        size_t off = 0u;
+        while (off < len) {
+            size_t chunk = len - off;
+            if (chunk > sizeof(s_get_dec_buf)) {
+                chunk = sizeof(s_get_dec_buf);
+            }
+            if (opslet_chacha20_update(&ctx->chacha, data + off, s_get_dec_buf, chunk) != 0) {
+                ctx->write_err = true;
+                snprintf(ctx->net_err, sizeof(ctx->net_err), "%s", "download decryption error");
+                return;
+            }
+            if (fwrite(s_get_dec_buf, 1, chunk, ctx->fp) != chunk) {
+                ctx->write_err = true;
+                snprintf(ctx->net_err, sizeof(ctx->net_err), "%s", "disk write error");
+                return;
+            }
+            off += chunk;
+        }
+    }
     ctx->bytes_received += (uint64_t) len;
     ctx->last_active_ms = pal_time_ms();
     if (ctx->show_progress && (ctx->last_active_ms - ctx->last_prog_ms >= 100ULL)) {
@@ -467,7 +492,7 @@ static void http_get_ev_handler(struct mg_connection *c, int ev, void *ev_data) 
             }
         }
         if (!cli_http_build_auth_headers(ctx->cli, "GET", ctx->url,
-                                         OPSLET_SEC_EMPTY_SHA256_HEX, ctx->req_nonce,
+                                         OPSLET_SEC_EMPTY_SHA256_HEX, NULL, ctx->req_nonce,
                                          auth_hdrs, sizeof(auth_hdrs))) {
             snprintf(ctx->net_err, sizeof(ctx->net_err), "%s", "failed to sign HTTP GET request");
             ctx->done = true;
@@ -503,6 +528,7 @@ static void http_get_ev_handler(struct mg_connection *c, int ev, void *ev_data) 
         struct mg_str cl_val = {NULL, 0u};
         struct mg_str te_val = {NULL, 0u};
         char signed_sha[65];
+        char resp_nonce[33];
 
         ctx->http_status = status;
         ctx->last_active_ms = pal_time_ms();
@@ -512,7 +538,7 @@ static void http_get_ev_handler(struct mg_connection *c, int ev, void *ev_data) 
         }
 
         if (!cli_http_verify_resp(ctx->cli, hm, "GET", ctx->url,
-                                  ctx->req_nonce, false, signed_sha, NULL)) {
+                                  ctx->req_nonce, false, signed_sha, resp_nonce, NULL)) {
             ctx->resp_sig_ok = false;
             snprintf(ctx->net_err, sizeof(ctx->net_err), "%s",
                      "invalid HTTP GET response signature");
@@ -523,6 +549,25 @@ static void http_get_ev_handler(struct mg_connection *c, int ev, void *ev_data) 
         }
         ctx->resp_sig_ok = true;
         memcpy(ctx->expected_sha256, signed_sha, 65u);
+        if (ctx->cli->encrypt) {
+            uint8_t key[OPSLET_SEC_KEY_SIZE];
+            uint8_t nonce[OPSLET_SEC_AEAD_NONCE_SIZE];
+            if (opslet_sec_http_derive_resp_key(
+                    ctx->cli->token, strlen(ctx->cli->token), "", 0u,
+                    ctx->req_nonce, resp_nonce, key, nonce) != 0) {
+                ctx->write_err = true;
+                snprintf(ctx->net_err, sizeof(ctx->net_err), "%s",
+                         "failed to derive download decryption key");
+                mg_iobuf_del(&c->recv, 0, head_len);
+                c->is_closing = 1;
+                ctx->done = true;
+                return;
+            }
+            opslet_chacha20_init(&ctx->chacha, key, nonce, 0u);
+            opslet_sec_wipe(key, sizeof(key));
+            opslet_sec_wipe(nonce, sizeof(nonce));
+            ctx->crypto_active = true;
+        }
 
         mtime_h = mg_http_get_header(hm, "X-File-Mtime");
         if (mtime_h != NULL && mtime_h->len > 0u) {
@@ -642,20 +687,30 @@ static void http_get_ev_handler(struct mg_connection *c, int ev, void *ev_data) 
     } else if (ev == MG_EV_HTTP_MSG) {
         if (!ctx->streaming && !ctx->done) {
             struct mg_http_message *hm = (struct mg_http_message *) ev_data;
+            char resp_nonce[33];
             free(ctx->err_body);
             ctx->err_body = NULL;
             ctx->err_len = 0u;
             ctx->http_status = mg_http_status(hm);
             ctx->resp_sig_ok = cli_http_verify_resp(ctx->cli, hm, "GET", ctx->url,
-                                                    ctx->req_nonce, true, NULL,
+                                                    ctx->req_nonce, true, NULL, resp_nonce,
                                                     &ctx->clock_calibrated);
-            ctx->err_body = (char *) malloc(hm->body.len + 1u);
-            if (ctx->err_body != NULL) {
-                if (hm->body.len > 0u) {
-                    memcpy(ctx->err_body, hm->body.buf, hm->body.len);
+            if (ctx->resp_sig_ok && ctx->cli->encrypt) {
+                if (cli_http_decrypt_resp_body(ctx->cli, ctx->req_nonce, resp_nonce,
+                                               hm->body.buf, hm->body.len, &ctx->err_body)) {
+                    ctx->err_len = hm->body.len;
+                } else {
+                    ctx->resp_sig_ok = false;
                 }
-                ctx->err_body[hm->body.len] = '\0';
-                ctx->err_len = hm->body.len;
+            } else {
+                ctx->err_body = (char *) malloc(hm->body.len + 1u);
+                if (ctx->err_body != NULL) {
+                    if (hm->body.len > 0u) {
+                        memcpy(ctx->err_body, hm->body.buf, hm->body.len);
+                    }
+                    ctx->err_body[hm->body.len] = '\0';
+                    ctx->err_len = hm->body.len;
+                }
             }
             ctx->done = true;
             c->is_closing = 1;
@@ -670,6 +725,8 @@ static void http_get_ev_handler(struct mg_connection *c, int ev, void *ev_data) 
             !ctx->write_err && !ctx->has_net_err) {
             ctx->body_complete = true;
         }
+        opslet_chacha20_wipe(&ctx->chacha);
+        ctx->crypto_active = false;
         ctx->conn_closed = true;
         ctx->done = true;
         c->fn_data = NULL;
@@ -819,6 +876,7 @@ static int file_get_http_ranged(cli_client_t *cli, const char *url, const char *
             while (!ctx.done) {
                 if (cli_sigint_pending()) {
                     http_detach_conn(cli, c, ctx.conn_closed);
+                    opslet_chacha20_wipe(&ctx.chacha);
                     free(ctx.err_body);
                     preserve_tmp_on_fail = resume;
                     set_cli_err(err, OPSLET_ERR_TIMEOUT, "download interrupted");
@@ -838,6 +896,7 @@ static int file_get_http_ranged(cli_client_t *cli, const char *url, const char *
                 mg_mgr_poll(&cli->mgr, 10);
             }
             http_detach_conn(cli, c, ctx.conn_closed);
+            opslet_chacha20_wipe(&ctx.chacha);
 
             if (ctx.http_status == 401 && ctx.resp_sig_ok && ctx.clock_calibrated && !skew_retried) {
                 skew_retried = true;
@@ -1078,6 +1137,7 @@ static int file_get_http(cli_client_t *cli, const char *remote_path, const char 
             while (!ctx.done) {
                 if (cli_sigint_pending()) {
                     http_detach_conn(cli, c, ctx.conn_closed);
+                    opslet_chacha20_wipe(&ctx.chacha);
                     if (ctx.fp != NULL) fclose(ctx.fp);
                     if (ctx.tmp_path[0] != '\0') (void) pal_file_remove(ctx.tmp_path);
                     free(ctx.err_body);
@@ -1089,6 +1149,7 @@ static int file_get_http(cli_client_t *cli, const char *remote_path, const char 
                         cli_invalidate_host_resolved(cli);
                     }
                     http_detach_conn(cli, c, ctx.conn_closed);
+                    opslet_chacha20_wipe(&ctx.chacha);
                     if (ctx.fp != NULL) fclose(ctx.fp);
                     if (ctx.tmp_path[0] != '\0') (void) pal_file_remove(ctx.tmp_path);
                     free(ctx.err_body);
@@ -1098,6 +1159,7 @@ static int file_get_http(cli_client_t *cli, const char *remote_path, const char 
                 mg_mgr_poll(&cli->mgr, 10);
             }
             http_detach_conn(cli, c, ctx.conn_closed);
+            opslet_chacha20_wipe(&ctx.chacha);
 
             if (ctx.http_status == 401 && ctx.resp_sig_ok && ctx.clock_calibrated && attempt == 0) {
                 if (ctx.fp != NULL) fclose(ctx.fp);

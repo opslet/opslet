@@ -64,6 +64,7 @@ typedef struct {
     bool        tls_cert_overflow;
     bool        tls_key_overflow;
     bool        tls_insecure;
+    bool        encrypt;
     char        dns_server[128];
     bool        dns_overflow;
     opslet_log_level_t log_level;

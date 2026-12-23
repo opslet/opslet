@@ -303,6 +303,10 @@ static int try_parse_global_opt(cli_args_t *args, int *idx, int argc, char **arg
         args->tls_insecure = true;
         return 1;
     }
+    if (strcmp(arg, "--encrypt") == 0) {
+        args->encrypt = true;
+        return 1;
+    }
     if (match_opt_val(arg, "-H", "--host", idx, argc, argv, &val, &missing)) {
         if (missing) {
             set_err(err_buf, err_cap, "option -H/--host requires a URL");
@@ -543,6 +547,12 @@ static int apply_cli_config_kv(const char *key, const char *val, void *user_data
             return -1;
         }
         args->tls_insecure = b;
+    } else if (strcmp(key, "encrypt") == 0) {
+        if (!opslet_parse_bool_strict(val, &b)) {
+            set_errf(err_buf, err_cap, "invalid encrypt '%s'", val != NULL ? val : "");
+            return -1;
+        }
+        args->encrypt = b;
     } else if (strcmp(key, "dns") == 0) {
         if (copy_cstr_opt(args->dns_server, sizeof(args->dns_server), val, "dns", err_buf, err_cap) != 0) {
             return -1;
@@ -618,6 +628,9 @@ static int apply_cli_json_config(const char *buf, size_t len, void *user_data,
 
     if (opslet_conf_json_bool(buf, len, "tls_insecure", &b, &found, err_buf, err_cap) != 0) goto out;
     if (found) args->tls_insecure = b;
+
+    if (opslet_conf_json_bool(buf, len, "encrypt", &b, &found, err_buf, err_cap) != 0) goto out;
+    if (found) args->encrypt = b;
 
     if (opslet_conf_json_str(buf, len, "dns", args->dns_server, sizeof(args->dns_server), &found, err_buf, err_cap) != 0) goto out;
     if (found) args->dns_overflow = false;
@@ -718,6 +731,18 @@ static int apply_cli_env_vars(cli_args_t *args, char *err_buf, size_t err_cap) {
             return -1;
         }
         args->tls_insecure = b;
+    }
+
+    env_rc = pal_getenv_utf8("OPSLET_ENCRYPT", env_buf, sizeof(env_buf));
+    if (env_rc == 1 || env_rc == -2) {
+        bool b = false;
+        if (env_rc != 1 || !opslet_parse_bool_strict(env_buf, &b)) {
+            set_errf(err_buf, err_cap,
+                     "invalid OPSLET_ENCRYPT '%s' (expected: 1/0, true/false, yes/no, on/off)",
+                     env_buf);
+            return -1;
+        }
+        args->encrypt = b;
     }
 
     env_rc = pal_getenv_utf8("OPSLET_LOG_LEVEL", env_buf, sizeof(env_buf));
@@ -1389,6 +1414,7 @@ void cli_print_usage(FILE *out, const char *prog_name) {
             "      --tls-cert <path>    TLS client certificate PEM file (env: OPSLET_TLS_CERT)\n"
             "      --tls-key <path>     TLS client private key PEM file (env: OPSLET_TLS_KEY)\n"
             "      --tls-insecure       Skip server TLS certificate verification (env: OPSLET_TLS_INSECURE; insecure)\n"
+            "      --encrypt            Enable end-to-end payload encryption (env: OPSLET_ENCRYPT; default: false)\n"
             "      --dns <addr>         Override DNS server (env: OPSLET_DNS; default: host OS)\n"
             "      --log-level <level>  Log level: off | error | warn | info | debug (env: OPSLET_LOG_LEVEL; default: info)\n"
             "  -j, --json               Output structured JSON (implies --log-level off)\n"

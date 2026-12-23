@@ -29,6 +29,7 @@
 bool cli_http_build_auth_headers(const cli_client_t *cli,
                                  const char *method, const char *full_url,
                                  const char *content_sha256_hex,
+                                 const char *preset_req_nonce,
                                  char out_req_nonce[33],
                                  char *out_hdrs, size_t out_hdrs_cap) {
     if (out_req_nonce != NULL) {
@@ -40,30 +41,86 @@ bool cli_http_build_auth_headers(const cli_client_t *cli,
     if (cli == NULL) {
         return false;
     }
-    return opslet_sec_http_build_client_req_headers(
-        cli->token, NULL, cli->clock_offset_ms,
-        method, full_url, NULL, 0u, content_sha256_hex,
+    return opslet_sec_http_build_client_req_headers_ex(
+        cli->token, NULL, cli->encrypt, cli->clock_offset_ms,
+        method, full_url, NULL, 0u, content_sha256_hex, preset_req_nonce,
         out_req_nonce, out_hdrs, out_hdrs_cap);
 }
 
 bool cli_http_verify_resp(cli_client_t *cli, struct mg_http_message *hm,
                           const char *method, const char *full_url,
                           const char *req_nonce, bool check_body,
-                          char out_expected_sha[65], bool *out_calibrated) {
+                          char out_expected_sha[65], char out_resp_nonce[33],
+                          bool *out_calibrated) {
     if (out_calibrated != NULL) {
         *out_calibrated = false;
     }
     if (out_expected_sha != NULL) {
         out_expected_sha[0] = '\0';
     }
+    if (out_resp_nonce != NULL) {
+        out_resp_nonce[0] = '\0';
+    }
     if (cli == NULL) {
         return false;
     }
-    return opslet_sec_http_verify_client_resp(
-        cli->token, NULL, hm, method,
+    return opslet_sec_http_verify_client_resp_ex(
+        cli->token, NULL, cli->encrypt, hm, method,
         full_url != NULL ? mg_url_uri(full_url) : NULL,
-        req_nonce, check_body, out_expected_sha,
+        req_nonce, check_body, out_expected_sha, out_resp_nonce,
         &cli->clock_offset_ms, out_calibrated);
+}
+
+bool cli_http_decrypt_resp_body(const cli_client_t *cli,
+                                const char *req_nonce, const char *resp_nonce,
+                                const char *wire, size_t wire_len,
+                                char **out_body) {
+    char *buf;
+    if (out_body == NULL) {
+        return false;
+    }
+    *out_body = NULL;
+    buf = (char *) malloc(wire_len + 1u);
+    if (buf == NULL) {
+        return false;
+    }
+    if (wire_len == 0u) {
+        buf[0] = '\0';
+        *out_body = buf;
+        return true;
+    }
+    if (cli == NULL || !cli->encrypt) {
+        memcpy(buf, wire, wire_len);
+        buf[wire_len] = '\0';
+        *out_body = buf;
+        return true;
+    }
+    {
+        uint8_t key[OPSLET_SEC_KEY_SIZE];
+        uint8_t nonce[OPSLET_SEC_AEAD_NONCE_SIZE];
+        opslet_chacha20_ctx_t chacha;
+
+        if (req_nonce == NULL || resp_nonce == NULL ||
+            opslet_sec_http_derive_resp_key(
+                cli->token, strlen(cli->token), "", 0u,
+                req_nonce, resp_nonce, key, nonce) != 0) {
+            free(buf);
+            return false;
+        }
+        opslet_chacha20_init(&chacha, key, nonce, 0u);
+        opslet_sec_wipe(key, sizeof(key));
+        opslet_sec_wipe(nonce, sizeof(nonce));
+        if (opslet_chacha20_update(&chacha, (const uint8_t *) wire,
+                                   (uint8_t *) buf, wire_len) != 0) {
+            opslet_chacha20_wipe(&chacha);
+            free(buf);
+            return false;
+        }
+        opslet_chacha20_wipe(&chacha);
+        buf[wire_len] = '\0';
+        *out_body = buf;
+        return true;
+    }
 }
 
 /* =========================================================================
@@ -78,6 +135,7 @@ typedef struct {
     const char   *req_body;
     size_t        req_len;
     char          req_sha256[65];
+    const char   *preset_req_nonce;
     char          req_nonce[33];
 
     bool   done;
@@ -110,7 +168,8 @@ static void http_simple_ev_handler(struct mg_connection *c, int ev, void *ev_dat
             }
         }
         if (!cli_http_build_auth_headers(ctx->cli, ctx->method, ctx->url,
-                                         ctx->req_sha256, ctx->req_nonce,
+                                         ctx->req_sha256, ctx->preset_req_nonce,
+                                         ctx->req_nonce,
                                          auth_hdrs, sizeof(auth_hdrs))) {
             snprintf(ctx->net_err, sizeof(ctx->net_err), "%s", "failed to sign HTTP request");
             ctx->done = true;
@@ -134,6 +193,7 @@ static void http_simple_ev_handler(struct mg_connection *c, int ev, void *ev_dat
         }
     } else if (ev == MG_EV_HTTP_MSG) {
         struct mg_http_message *hm = (struct mg_http_message *) ev_data;
+        char resp_nonce[33];
         if (ctx->done) {
             return;
         }
@@ -142,15 +202,24 @@ static void http_simple_ev_handler(struct mg_connection *c, int ev, void *ev_dat
         ctx->resp_len = 0u;
         ctx->http_status = mg_http_status(hm);
         ctx->resp_sig_ok = cli_http_verify_resp(ctx->cli, hm, ctx->method, ctx->url,
-                                                ctx->req_nonce, true, NULL,
+                                                ctx->req_nonce, true, NULL, resp_nonce,
                                                 &ctx->clock_calibrated);
-        ctx->resp_body = (char *) malloc(hm->body.len + 1u);
-        if (ctx->resp_body != NULL) {
-            if (hm->body.len > 0u) {
-                memcpy(ctx->resp_body, hm->body.buf, hm->body.len);
+        if (ctx->resp_sig_ok && ctx->cli->encrypt) {
+            if (cli_http_decrypt_resp_body(ctx->cli, ctx->req_nonce, resp_nonce,
+                                           hm->body.buf, hm->body.len, &ctx->resp_body)) {
+                ctx->resp_len = hm->body.len;
+            } else {
+                ctx->resp_sig_ok = false;
             }
-            ctx->resp_body[hm->body.len] = '\0';
-            ctx->resp_len = hm->body.len;
+        } else {
+            ctx->resp_body = (char *) malloc(hm->body.len + 1u);
+            if (ctx->resp_body != NULL) {
+                if (hm->body.len > 0u) {
+                    memcpy(ctx->resp_body, hm->body.buf, hm->body.len);
+                }
+                ctx->resp_body[hm->body.len] = '\0';
+                ctx->resp_len = hm->body.len;
+            }
         }
         ctx->done = true;
         c->is_closing = 1;
@@ -191,7 +260,7 @@ int http_do_simple(cli_client_t *cli, const char *method, const char *url,
     int rrc;
     int attempt;
 
-    if (req_body != NULL && req_len > 0u) {
+    if (!cli->encrypt && req_body != NULL && req_len > 0u) {
         opslet_sec_sha256_hex(req_body, req_len, req_sha);
     } else {
         memcpy(req_sha, OPSLET_SEC_EMPTY_SHA256_HEX, 65u);
@@ -219,6 +288,9 @@ int http_do_simple(cli_client_t *cli, const char *method, const char *url,
     }
 
     for (attempt = 0; attempt < 2; attempt++) {
+        uint8_t *enc_body = NULL;
+        char preset_nonce[33];
+
         memset(&ctx, 0, sizeof(ctx));
         ctx.cli = cli;
         ctx.method = method;
@@ -228,8 +300,44 @@ int http_do_simple(cli_client_t *cli, const char *method, const char *url,
         ctx.req_len = req_len;
         memcpy(ctx.req_sha256, req_sha, 65u);
 
+        if (cli->encrypt && req_body != NULL && req_len > 0u) {
+            uint8_t key[OPSLET_SEC_KEY_SIZE];
+            uint8_t nonce[OPSLET_SEC_AEAD_NONCE_SIZE];
+            opslet_chacha20_ctx_t chacha;
+
+            if (opslet_sec_gen_nonce_hex(preset_nonce) != 0 ||
+                opslet_sec_http_derive_req_key(
+                    cli->token, strlen(cli->token), "", 0u,
+                    preset_nonce, key, nonce) != 0) {
+                set_cli_err(err, OPSLET_ERR_INTERNAL_ERROR, "failed to derive request encryption key");
+                return CLI_E_PROTO;
+            }
+            enc_body = (uint8_t *) malloc(req_len);
+            if (enc_body == NULL) {
+                opslet_sec_wipe(key, sizeof(key));
+                opslet_sec_wipe(nonce, sizeof(nonce));
+                set_cli_err(err, OPSLET_ERR_INTERNAL_ERROR, "out of memory");
+                return CLI_E_PROTO;
+            }
+            opslet_chacha20_init(&chacha, key, nonce, 0u);
+            opslet_sec_wipe(key, sizeof(key));
+            opslet_sec_wipe(nonce, sizeof(nonce));
+            if (opslet_chacha20_update(&chacha, (const uint8_t *) req_body, enc_body, req_len) != 0) {
+                opslet_chacha20_wipe(&chacha);
+                free(enc_body);
+                set_cli_err(err, OPSLET_ERR_INTERNAL_ERROR, "failed to encrypt HTTP request body");
+                return CLI_E_PROTO;
+            }
+            opslet_chacha20_wipe(&chacha);
+            opslet_sec_sha256_hex(enc_body, req_len, ctx.req_sha256);
+            ctx.req_body = (const char *) enc_body;
+            ctx.content_type = "application/octet-stream";
+            ctx.preset_req_nonce = preset_nonce;
+        }
+
         c = mg_http_connect(&cli->mgr, connect_url, http_simple_ev_handler, &ctx);
         if (c == NULL) {
+            free(enc_body);
             cli_invalidate_host_resolved(cli);
             set_cli_err(err, OPSLET_ERR_INTERNAL_ERROR, "failed to create HTTP connection");
             return CLI_E_NET;
@@ -239,6 +347,7 @@ int http_do_simple(cli_client_t *cli, const char *method, const char *url,
             uint64_t now_ms = pal_time_ms();
             if (allow_sigint_cancel && cli_sigint_pending()) {
                 http_detach_conn(cli, c, ctx.conn_closed);
+                free(enc_body);
                 free(ctx.resp_body);
                 set_cli_err(err, OPSLET_ERR_TIMEOUT, "interrupted");
                 return CLI_E_INTERRUPTED;
@@ -250,6 +359,7 @@ int http_do_simple(cli_client_t *cli, const char *method, const char *url,
                     cli_invalidate_host_resolved(cli);
                 }
                 http_detach_conn(cli, c, ctx.conn_closed);
+                free(enc_body);
                 free(ctx.resp_body);
                 set_cli_err(err, OPSLET_ERR_TIMEOUT, "HTTP request timed out");
                 return CLI_E_TIMEOUT;
@@ -258,6 +368,7 @@ int http_do_simple(cli_client_t *cli, const char *method, const char *url,
         }
 
         http_detach_conn(cli, c, ctx.conn_closed);
+        free(enc_body);
 
         if (ctx.http_status == 0) {
             cli_invalidate_host_resolved(cli);

@@ -178,6 +178,7 @@ curl -fsSL https://github.com/opslet/opslet/releases/latest/download/install.sh 
 | `OPSLET_TLS_CLIENT_CERT` | `--tls-client-cert <path>` | `-TlsClientCert <path>` | `tls_client_cert` |
 | `OPSLET_TLS_CLIENT_KEY` | `--tls-client-key <path>` | `-TlsClientKey <path>` | `tls_client_key` |
 | `OPSLET_TLS_INSECURE` | `--tls-insecure` / `--no-tls-insecure` | `-TlsInsecure` / `-NoTlsInsecure` | `tls_insecure` |
+| `OPSLET_ENCRYPT` | `--encrypt` / `--no-encrypt` | `-Encrypt` / `-NoEncrypt` | `encrypt` |
 
 全部配置键含义与校验约束见 [../reference/cli-and-config.zh-CN.md](../reference/cli-and-config.zh-CN.md)。
 

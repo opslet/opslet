@@ -15,9 +15,9 @@
 ### 1.2 保护凭证与轮换密钥
 - **用配置文件或环境变量替代命令行传参**：命令行中的 `--token` / `--mqtt-pass` 会暴露在 `ps` 进程列表中；生产环境应通过 `-c` / `--config` 从权限设为 `0600` 的配置文件读取密钥，或通过 `OPSLET_TOKEN` / `OPSLET_MQTT_PASS` 环境变量注入。
 - **按节点隔离密钥**：反向控制台（`ConsoleHub`）除静态 `token` 外，支持传入 `secret_provider(node_id)` / `secretProvider(nodeId)` 回调按节点返回独立 `SK`，便于单节点吊销与轮换。
-- **全链路防重放与完整性保护**：
-  - HTTP 接口强制双向 `HMAC-SHA256` 签名、请求/响应体哈希校验与防重放时间窗。
-  - WebSocket 与 MQTT 建连后通过握手派生会话密钥，所有控制报文与流数据均受完整性校验与防重放保护；未持有合法密钥的伪造连接或报文会被直接丢弃（协议细节见 [../reference/protocol.zh-CN.md](../reference/protocol.zh-CN.md)）。
+- **全链路防重放、完整性保护与可选载荷加密**：
+  - HTTP 接口强制双向 `HMAC-SHA256` 签名、请求/响应体哈希校验与防重放时间窗；双端启用 `--encrypt` / `encrypt=true` 时，HTTP 请求/响应体将采用 `OPSLET-HMAC-SHA256-ENC` 与 `ChaCha20`（按请求/响应独立 HKDF 派生密钥）加密。
+  - WebSocket 与 MQTT 建连后通过握手派生会话密钥，所有控制报文与流数据均受完整性校验与防重放保护；启用 `--encrypt` / `encrypt=true` 时，会话记录与 MQTT `status`/LWT 均以 RFC 8439 `ChaCha20-Poly1305` AEAD 加密，且双方严格拒绝明文/密文模式降级（协议细节见 [../reference/protocol.zh-CN.md](../reference/protocol.zh-CN.md)）。
 
 ---
 
@@ -25,7 +25,7 @@
 
 TLS 能力由编译选项 `OPSLET_TLS_BACKEND` 决定（完整选项与限制见 [../reference/build-options.zh-CN.md](../reference/build-options.zh-CN.md)）：
 
-> **明文传输风险提示**：默认构建使用 `OPSLET_TLS_BACKEND=NONE`（不启用传输层加密）。应用层 `HMAC-SHA256` 仅提供身份认证、完整性校验与防重放，**不对传输内容加密**——命令参数、输出日志与文件内容在明文链路中均可见。生产环境（尤其是跨网或公网部署）强烈建议选用 `OPENSSL` 或 `MBEDTLS` 版本（如 `make build TLS_BACKEND=OPENSSL MTLS=ON` 或使用发行包中的 `opslet-<os>-<arch>-tls-mbedtls`）启用 TLS 1.2+ 加密传输。
+> **明文传输风险提示**：默认构建使用 `OPSLET_TLS_BACKEND=NONE`（不启用传输层加密）且载荷加密默认关闭（`encrypt=false`）。明文模式下应用层 `HMAC-SHA256` 仅提供身份认证、完整性校验与防重放，**不对传输内容加密**——命令参数、输出日志与文件内容在明文链路中均可见。在需要穿透不可信中继/公共 MQTT Broker 或无 TLS 场景下，可启用应用层可选载荷加密（`--encrypt` / `encrypt=true`，基于 RFC 8439 `ChaCha20-Poly1305` 与 `ChaCha20`）获得端到端机密性；生产环境（尤其是跨网或公网部署）强烈建议配合 `OPENSSL` 或 `MBEDTLS` 版本（如 `make build TLS_BACKEND=OPENSSL MTLS=ON` 或发行包中的 `opslet-<os>-<arch>-tls-mbedtls`）启用 TLS 1.2+，同时保护传输元数据与服务端身份校验。
 
 | 场景需求 | 推荐 `OPSLET_TLS_BACKEND` | 说明 |
 | :--- | :--- | :--- |

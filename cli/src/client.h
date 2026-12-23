@@ -56,6 +56,7 @@ struct cli_client {
     cli_proto_t proto;
     uint32_t    timeout_ms;
     bool        host_is_ws;
+    bool        encrypt;
 
     /* Detected remote capabilities for --proto auto */
     bool ws_unavailable;

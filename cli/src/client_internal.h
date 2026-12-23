@@ -91,12 +91,18 @@ void ws_send_file_abort(cli_client_t *cli, const char *xfer_id, uint32_t stream_
 bool cli_http_build_auth_headers(const cli_client_t *cli,
                                  const char *method, const char *full_url,
                                  const char *content_sha256_hex,
+                                 const char *preset_req_nonce,
                                  char out_req_nonce[33],
                                  char *out_hdrs, size_t out_hdrs_cap);
 bool cli_http_verify_resp(cli_client_t *cli, struct mg_http_message *hm,
                           const char *method, const char *full_url,
                           const char *req_nonce, bool check_body,
-                          char out_expected_sha[65], bool *out_calibrated);
+                          char out_expected_sha[65], char out_resp_nonce[33],
+                          bool *out_calibrated);
+bool cli_http_decrypt_resp_body(const cli_client_t *cli,
+                                const char *req_nonce, const char *resp_nonce,
+                                const char *wire, size_t wire_len,
+                                char **out_body);
 void http_detach_conn(cli_client_t *cli, struct mg_connection *c, bool conn_closed);
 int  http_do_simple(cli_client_t *cli, const char *method, const char *url,
                     const char *content_type, const char *req_body, size_t req_len,

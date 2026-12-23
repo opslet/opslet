@@ -162,7 +162,7 @@ static void ws_cli_ev_handler(struct mg_connection *c, int ev, void *ev_data) {
         g_wsc.last_rx_ms = now_ms;
         g_wsc.ping_pending = false;
 
-        opslet_sec_session_init(&g_wsc.sec, true);
+        opslet_sec_session_init_ex(&g_wsc.sec, true, g_wsc.cfg != NULL && g_wsc.cfg->encrypt);
         g_wsc.sec_ready = false;
         ws_cli_send_auth_init(now_ms);
     } else if (ev == MG_EV_WS_MSG) {
@@ -178,6 +178,15 @@ static void ws_cli_ev_handler(struct mg_connection *c, int ev, void *ev_data) {
             size_t pkt_len = wm->data.len;
             opslet_sec_rec_hdr_t hdr;
 
+            if (pkt_len >= OPSLET_SEC_OVERHEAD &&
+                pkt[0] == OPSLET_SEC_MAGIC0 && pkt[1] == OPSLET_SEC_MAGIC1 &&
+                pkt[2] != opslet_sec_session_expected_ver_alg(&g_wsc.sec)) {
+                OPSLET_LOGW("ws-cli", "protocol mode mismatch got=0x%02x expected=0x%02x",
+                            (unsigned) pkt[2],
+                            (unsigned) opslet_sec_session_expected_ver_alg(&g_wsc.sec));
+                c->is_closing = 1;
+                return;
+            }
             if (!opslet_sec_rec_peek(pkt, pkt_len, &hdr, NULL, NULL)) {
                 if (!g_wsc.sec_ready) {
                     c->is_closing = 1;
@@ -207,11 +216,33 @@ static void ws_cli_ev_handler(struct mg_connection *c, int ev, void *ev_data) {
                 uint8_t rec_type = 0u;
                 const uint8_t *payload = NULL;
                 size_t payload_len = 0u;
-                if (opslet_sec_session_unwrap_data(
-                        &g_wsc.sec,
-                        g_wsc.aad_rx, strlen(g_wsc.aad_rx),
-                        now_ms, pkt, pkt_len,
-                        &rec_type, &payload, &payload_len, NULL) == OPSLET_SEC_UNWRAP_OK) {
+                uint8_t stack_pt[2048];
+                uint8_t *pt_buf = NULL;
+                size_t pt_cap = 0u;
+                opslet_sec_unwrap_rc_t urc;
+
+                if (g_wsc.sec.encrypt && pkt_len > OPSLET_SEC_OVERHEAD) {
+                    size_t need = pkt_len - OPSLET_SEC_OVERHEAD;
+                    if (need <= sizeof(stack_pt)) {
+                        pt_buf = stack_pt;
+                        pt_cap = sizeof(stack_pt);
+                    } else {
+                        pt_buf = (uint8_t *) malloc(need);
+                        if (pt_buf == NULL) {
+                            return;
+                        }
+                        pt_cap = need;
+                    }
+                }
+                urc = opslet_sec_session_unwrap_data_ex(
+                    &g_wsc.sec,
+                    g_wsc.aad_rx, strlen(g_wsc.aad_rx),
+                    now_ms, pkt, pkt_len,
+                    &rec_type, pt_buf, pt_cap,
+                    &payload, &payload_len, NULL);
+                if (urc == OPSLET_SEC_UNWRAP_VER_MISMATCH) {
+                    c->is_closing = 1;
+                } else if (urc == OPSLET_SEC_UNWRAP_OK) {
                     g_wsc.last_rx_ms = now_ms;
                     g_wsc.ping_pending = false;
                     if (rec_type == (uint8_t) OPSLET_SEC_REC_DATA_CTRL) {
@@ -219,6 +250,9 @@ static void ws_cli_ev_handler(struct mg_connection *c, int ev, void *ev_data) {
                     } else if (rec_type == (uint8_t) OPSLET_SEC_REC_DATA_FRAME) {
                         dispatcher_handle_frame(g_wsc.ch.id, payload, payload_len);
                     }
+                }
+                if (pt_buf != NULL && pt_buf != stack_pt) {
+                    free(pt_buf);
                 }
             }
         }
@@ -293,7 +327,7 @@ static int ws_client_init(struct mg_mgr *mgr, const opslet_config_t *cfg) {
     snprintf(g_wsc.channel_id, sizeof(g_wsc.channel_id), "ws-rev:%s", cfg->node_id);
     snprintf(g_wsc.aad_tx, sizeof(g_wsc.aad_tx), "ws-rev:a2c:%s", cfg->node_id);
     snprintf(g_wsc.aad_rx, sizeof(g_wsc.aad_rx), "ws-rev:c2a:%s", cfg->node_id);
-    opslet_sec_session_init(&g_wsc.sec, true);
+    opslet_sec_session_init_ex(&g_wsc.sec, true, cfg->encrypt);
     ws_cli_connect_now();
     return 0;
 }

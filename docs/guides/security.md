@@ -15,9 +15,9 @@ English | [简体中文](security.zh-CN.md)
 ### 1.2 Protecting Credentials & Key Rotation
 - **Prefer config files or environment variables over CLI flags**: Passing `--token` / `--mqtt-pass` on the command line exposes them in `ps` output. In production, read secrets via `-c` / `--config` from a `0600` config file or inject them via `OPSLET_TOKEN` / `OPSLET_MQTT_PASS`.
 - **Per-node secret isolation**: In addition to a static `token`, `ConsoleHub` accepts a `secret_provider(node_id)` / `secretProvider(nodeId)` callback that resolves an independent `SK` per node, enabling per-node revocation and rotation.
-- **End-to-end anti-replay & integrity protection**:
-  - HTTP endpoints enforce mutual `HMAC-SHA256` signatures, request/response body digest checks, and an anti-replay time window.
-  - WebSocket and MQTT connections derive session keys during handshake; all control messages and stream frames carry integrity verification and anti-replay protection. Forged connections or packets without a valid key are dropped immediately (see [../reference/protocol.md](../reference/protocol.md) for protocol details).
+- **End-to-end anti-replay, integrity & optional payload encryption**:
+  - HTTP endpoints enforce mutual `HMAC-SHA256` signatures, request/response body digest checks, and an anti-replay time window. When `--encrypt` / `encrypt=true` is enabled on both peers, HTTP bodies are additionally encrypted with `ChaCha20` under `OPSLET-HMAC-SHA256-ENC` (per-request/response HKDF keys).
+  - WebSocket and MQTT connections derive session keys during handshake; all control messages and stream frames carry integrity verification and anti-replay protection. When `--encrypt` / `encrypt=true` is enabled, session records and MQTT `status`/LWT messages are encrypted with RFC 8439 `ChaCha20-Poly1305` AEAD, and peers reject protocol-mode mismatches without downgrade (see [../reference/protocol.md](../reference/protocol.md) for protocol details).
 
 ---
 
@@ -25,7 +25,7 @@ English | [简体中文](security.zh-CN.md)
 
 TLS support is determined at compile time by `OPSLET_TLS_BACKEND` (see [../reference/build-options.md](../reference/build-options.md) for full options and constraints):
 
-> **Plaintext transport risk**: The default build uses `OPSLET_TLS_BACKEND=NONE` (no transport-layer encryption). Application-layer `HMAC-SHA256` provides authentication, integrity, and anti-replay, **not confidentiality**—command arguments, output logs, and file contents remain visible on plaintext links. In production (especially across untrusted or public networks), strongly prefer `OPENSSL` or `MBEDTLS` (e.g. `make build TLS_BACKEND=OPENSSL MTLS=ON` or `opslet-<os>-<arch>-tls-mbedtls` from release archives) for TLS 1.2+ encryption.
+> **Plaintext transport risk**: The default build uses `OPSLET_TLS_BACKEND=NONE` (no transport-layer encryption) and payload encryption defaults to `encrypt=false`. In plaintext mode, application-layer `HMAC-SHA256` provides authentication, integrity, and anti-replay, **not confidentiality**—command arguments, output logs, and file contents remain visible on plaintext links. You can enable optional application-layer payload encryption (`--encrypt` / `encrypt=true`, RFC 8439 `ChaCha20-Poly1305` & `ChaCha20`) for end-to-end confidentiality even over plaintext links or untrusted MQTT brokers, and in production (especially across untrusted or public networks) strongly prefer combining it with `OPENSSL` or `MBEDTLS` TLS 1.2+ (e.g. `make build TLS_BACKEND=OPENSSL MTLS=ON` or `opslet-<os>-<arch>-tls-mbedtls`) for transport metadata protection and server identity verification.
 
 | Deployment requirement | Recommended `OPSLET_TLS_BACKEND` | Notes |
 | :--- | :--- | :--- |

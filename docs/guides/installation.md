@@ -178,6 +178,7 @@ The installer reuses `opslet`'s standard `OPSLET_*` environment variables (and m
 | `OPSLET_TLS_CLIENT_CERT` | `--tls-client-cert <path>` | `-TlsClientCert <path>` | `tls_client_cert` |
 | `OPSLET_TLS_CLIENT_KEY` | `--tls-client-key <path>` | `-TlsClientKey <path>` | `tls_client_key` |
 | `OPSLET_TLS_INSECURE` | `--tls-insecure` / `--no-tls-insecure` | `-TlsInsecure` / `-NoTlsInsecure` | `tls_insecure` |
+| `OPSLET_ENCRYPT` | `--encrypt` / `--no-encrypt` | `-Encrypt` / `-NoEncrypt` | `encrypt` |
 
 For full configuration semantics and validation rules, see [../reference/cli-and-config.md](../reference/cli-and-config.md).
 

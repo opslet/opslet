@@ -108,6 +108,8 @@ Agent config options written to opslet.conf (reuse OPSLET_* environment variable
   --tls-client-key <path>      Client mTLS key PEM path (env: OPSLET_TLS_CLIENT_KEY)
   --tls-insecure               Skip outbound TLS cert verification (env: OPSLET_TLS_INSECURE)
   --no-tls-insecure            Disable --tls-insecure
+  --encrypt                    Enable optional payload encryption (env: OPSLET_ENCRYPT)
+  --no-encrypt                 Disable --encrypt
 EOF
 }
 
@@ -697,6 +699,13 @@ write_config_file() {
             printf 'tls_insecure = false\n' >> "$_wc_tmp"
         fi
     fi
+    if [ "$CFG_ENCRYPT_SRC" != "0" ]; then
+        if [ "$CFG_ENCRYPT" = "1" ]; then
+            printf 'encrypt = true\n' >> "$_wc_tmp"
+        else
+            printf 'encrypt = false\n' >> "$_wc_tmp"
+        fi
+    fi
 
     stage_and_replace_config "$_wc_tmp" "$_wc_path"
 }
@@ -730,6 +739,14 @@ lookup_update_override() {
         tls_insecure)
             _lu_src="$CFG_TLS_INSECURE_SRC"
             if [ "$CFG_TLS_INSECURE" = "1" ]; then
+                _lu_val="true"
+            else
+                _lu_val="false"
+            fi
+            ;;
+        encrypt)
+            _lu_src="$CFG_ENCRYPT_SRC"
+            if [ "$CFG_ENCRYPT" = "1" ]; then
                 _lu_val="true"
             else
                 _lu_val="false"
@@ -771,7 +788,7 @@ validate_update_conflicts() {
     for _vc_k in \
         node_id token listen console mqtt mqtt_user mqtt_pass mqtt_prefix \
         root_dir dns log_level cors_origin tls_server_cert tls_server_key \
-        tls_server_ca tls_client_ca tls_client_cert tls_client_key tls_insecure; do
+        tls_server_ca tls_client_ca tls_client_cert tls_client_key tls_insecure encrypt; do
         lookup_update_override "$_vc_k"
     done
 }
@@ -786,7 +803,7 @@ has_any_config_change() {
         "$CFG_ROOT_DIR_SRC" "$CFG_DNS_SRC" "$CFG_LOG_LEVEL_SRC" "$CFG_CORS_ORIGIN_SRC" \
         "$CFG_TLS_SERVER_CERT_SRC" "$CFG_TLS_SERVER_KEY_SRC" "$CFG_TLS_SERVER_CA_SRC" \
         "$CFG_TLS_CLIENT_CA_SRC" "$CFG_TLS_CLIENT_CERT_SRC" "$CFG_TLS_CLIENT_KEY_SRC" \
-        "$CFG_TLS_INSECURE_SRC"; do
+        "$CFG_TLS_INSECURE_SRC" "$CFG_ENCRYPT_SRC"; do
         if [ "$_hc_src" != "0" ]; then
             return 0
         fi
@@ -854,7 +871,7 @@ do_update_config() {
         for _du_k in \
             node_id token listen console mqtt mqtt_user mqtt_pass mqtt_prefix \
             root_dir dns log_level cors_origin tls_server_cert tls_server_key \
-            tls_server_ca tls_client_ca tls_client_cert tls_client_key tls_insecure; do
+            tls_server_ca tls_client_ca tls_client_cert tls_client_key tls_insecure encrypt; do
             lookup_update_override "$_du_k"
             if [ "$LU_ACTION" = "set" ]; then
                 if [ "$_du_k" = "token" ] || [ "$_du_k" = "mqtt_pass" ]; then
@@ -960,7 +977,7 @@ do_update_config() {
     for _mc_k in \
         node_id token listen console mqtt mqtt_user mqtt_pass mqtt_prefix \
         root_dir dns log_level cors_origin tls_server_cert tls_server_key \
-        tls_server_ca tls_client_ca tls_client_cert tls_client_key tls_insecure; do
+        tls_server_ca tls_client_ca tls_client_cert tls_client_key tls_insecure encrypt; do
         lookup_update_override "$_mc_k"
         if [ "$LU_ACTION" = "set" ]; then
             case "$_mc_seen" in
@@ -1183,6 +1200,13 @@ print_dry_run() {
                     log_info "    tls_insecure    = false"
                 fi
             fi
+            if [ "$CFG_ENCRYPT_SRC" != "0" ]; then
+                if [ "$CFG_ENCRYPT" = "1" ]; then
+                    log_info "    encrypt         = true"
+                else
+                    log_info "    encrypt         = false"
+                fi
+            fi
         fi
         if [ "$MANAGE_SERVICE" = "1" ]; then
             if [ "$INIT_SYSTEM" = "systemd" ]; then
@@ -1293,6 +1317,15 @@ _env_raw="${OPSLET_TLS_INSECURE:-}"
 if [ -n "$_env_raw" ]; then
     CFG_TLS_INSECURE="$(parse_bool OPSLET_TLS_INSECURE "$_env_raw")"
     CFG_TLS_INSECURE_SRC="1"
+fi
+CFG_ENCRYPT="0"
+CFG_ENCRYPT_SRC="0"
+CLI_ENCRYPT_ON="0"
+CLI_ENCRYPT_OFF="0"
+_env_raw="${OPSLET_ENCRYPT:-}"
+if [ -n "$_env_raw" ]; then
+    CFG_ENCRYPT="$(parse_bool OPSLET_ENCRYPT "$_env_raw")"
+    CFG_ENCRYPT_SRC="1"
 fi
 
 # --- Parse CLI arguments (override environment variables) ---
@@ -1497,6 +1530,18 @@ while [ "$#" -gt 0 ]; do
             CFG_TLS_INSECURE="0"
             CFG_TLS_INSECURE_SRC="2"
             ;;
+        --encrypt)
+            reject_flag_value "$_opt" "$_has_eq"
+            CLI_ENCRYPT_ON="1"
+            CFG_ENCRYPT="1"
+            CFG_ENCRYPT_SRC="2"
+            ;;
+        --no-encrypt)
+            reject_flag_value "$_opt" "$_has_eq"
+            CLI_ENCRYPT_OFF="1"
+            CFG_ENCRYPT="0"
+            CFG_ENCRYPT_SRC="2"
+            ;;
         *)
             die "unknown option: $1 (use --help for usage)"
             ;;
@@ -1525,6 +1570,9 @@ validate_identifier "service user" "$SERVICE_USER"
 
 if [ "$UNINSTALL" = "1" ] && [ "$UPDATE_CONFIG" = "1" ]; then
     die "cannot combine --uninstall with --update-config"
+fi
+if [ "$CLI_ENCRYPT_ON" = "1" ] && [ "$CLI_ENCRYPT_OFF" = "1" ]; then
+    die "cannot specify both --encrypt and --no-encrypt"
 fi
 if [ "$UPDATE_CONFIG" = "1" ] && [ "$FORCE_CONFIG" = "1" ]; then
     die "cannot combine --update-config with --force-config"

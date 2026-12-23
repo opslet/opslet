@@ -99,6 +99,17 @@ static void ws_ev_handler(struct mg_connection *c, int ev, void *ev_data) {
             size_t pkt_len = wm->data.len;
             opslet_sec_rec_hdr_t hdr;
 
+            if (pkt_len >= OPSLET_SEC_OVERHEAD &&
+                pkt[0] == OPSLET_SEC_MAGIC0 && pkt[1] == OPSLET_SEC_MAGIC1 &&
+                pkt[2] != opslet_sec_session_expected_ver_alg(&cli->ws_sec)) {
+                if (!cli->ws_sec_ready) {
+                    cli->ws_handshake_status = 401;
+                }
+                snprintf(cli->ws_last_err, sizeof(cli->ws_last_err),
+                         "protocol mode mismatch (encrypt=%s)", cli->encrypt ? "true" : "false");
+                c->is_closing = 1;
+                return;
+            }
             if (!opslet_sec_rec_peek(pkt, pkt_len, &hdr, NULL, NULL)) {
                 if (!cli->ws_sec_ready) {
                     cli->ws_handshake_status = 401;
@@ -144,11 +155,33 @@ static void ws_ev_handler(struct mg_connection *c, int ev, void *ev_data) {
                 uint8_t rec_type = 0u;
                 const uint8_t *payload = NULL;
                 size_t payload_len = 0u;
-                if (opslet_sec_session_unwrap_data(
-                        &cli->ws_sec,
-                        "ws-dir:a2c", 10u,
-                        pal_time_ms(), pkt, pkt_len,
-                        &rec_type, &payload, &payload_len, NULL) == OPSLET_SEC_UNWRAP_OK) {
+                uint8_t stack_pt[2048];
+                uint8_t *pt_buf = NULL;
+                size_t pt_cap = 0u;
+                opslet_sec_unwrap_rc_t urc;
+
+                if (cli->ws_sec.encrypt && pkt_len > OPSLET_SEC_OVERHEAD) {
+                    size_t need = pkt_len - OPSLET_SEC_OVERHEAD;
+                    if (need <= sizeof(stack_pt)) {
+                        pt_buf = stack_pt;
+                        pt_cap = sizeof(stack_pt);
+                    } else {
+                        pt_buf = (uint8_t *) malloc(need);
+                        if (pt_buf == NULL) {
+                            return;
+                        }
+                        pt_cap = need;
+                    }
+                }
+                urc = opslet_sec_session_unwrap_data_ex(
+                    &cli->ws_sec,
+                    "ws-dir:a2c", 10u,
+                    pal_time_ms(), pkt, pkt_len,
+                    &rec_type, pt_buf, pt_cap,
+                    &payload, &payload_len, NULL);
+                if (urc == OPSLET_SEC_UNWRAP_VER_MISMATCH) {
+                    c->is_closing = 1;
+                } else if (urc == OPSLET_SEC_UNWRAP_OK) {
                     if (cli->ws_msg_cb != NULL) {
                         struct mg_ws_message unwrapped;
                         memset(&unwrapped, 0, sizeof(unwrapped));
@@ -158,6 +191,9 @@ static void ws_ev_handler(struct mg_connection *c, int ev, void *ev_data) {
                                               : WEBSOCKET_OP_BINARY;
                         cli->ws_msg_cb(cli, &unwrapped, cli->ws_cb_ctx);
                     }
+                }
+                if (pt_buf != NULL && pt_buf != stack_pt) {
+                    free(pt_buf);
                 }
             }
         }
@@ -188,7 +224,6 @@ static void ws_ev_handler(struct mg_connection *c, int ev, void *ev_data) {
         if (c == cli->ws_conn) {
             cli->ws_conn = NULL;
             cli->ws_open = false;
-            cli->ws_upgraded = false;
             cli->ws_sec_ready = false;
             cli->ws_handshake_done = true;
             cli->ws_closed_flag = true;
@@ -282,7 +317,8 @@ int ws_ensure_connected(cli_client_t *cli, uint32_t timeout_ms, cli_err_t *err) 
 
     if (cli->ws_handshake_status == 401) {
         if (cli->ws_upgraded || cli->proto == CLI_PROTO_WS) {
-            set_cli_err(err, OPSLET_ERR_UNAUTHORIZED, "unauthorized (HTTP 401)");
+            set_cli_err(err, OPSLET_ERR_UNAUTHORIZED,
+                        cli->ws_last_err[0] != '\0' ? cli->ws_last_err : "unauthorized (HTTP 401)");
             return CLI_E_AUTH;
         }
         set_cli_err(err, OPSLET_ERR_NOT_SUPPORTED,

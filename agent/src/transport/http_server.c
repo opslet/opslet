@@ -92,6 +92,30 @@ void http_server_build_cors_hdrs(char *buf, size_t cap, bool is_preflight) {
 #endif
 }
 
+static const char *http_status_reason(int code) {
+    switch (code) {
+        case 200: return "OK";
+        case 204: return "No Content";
+        case 206: return "Partial Content";
+        case 400: return "Bad Request";
+        case 401: return "Unauthorized";
+        case 403: return "Forbidden";
+        case 404: return "Not Found";
+        case 409: return "Conflict";
+        case 411: return "Length Required";
+        case 413: return "Payload Too Large";
+        case 416: return "Range Not Satisfiable";
+        case 422: return "Unprocessable Entity";
+        case 426: return "Upgrade Required";
+        case 429: return "Too Many Requests";
+        case 431: return "Request Header Fields Too Large";
+        case 500: return "Internal Server Error";
+        case 501: return "Not Implemented";
+        case 503: return "Service Unavailable";
+        default:  return "Status";
+    }
+}
+
 void http_server_reply_json_signed(struct mg_connection *c, int http_status,
                                    const opslet_sec_http_req_ctx_t *req_ctx,
                                    bool include_server_ts,
@@ -102,6 +126,88 @@ void http_server_reply_json_signed(struct mg_connection *c, int http_status,
     char hdrs[1200];
     http_server_build_cors_hdrs(cors, sizeof(cors), false);
     sig_hdrs[0] = '\0';
+    if (req_ctx != NULL && req_ctx->encrypted) {
+        const opslet_config_t *cfg = (g_hs.cfg != NULL) ? g_hs.cfg : dispatcher_config();
+        char resp_nonce[33];
+        char ct_sha[65];
+        uint8_t stack_ct[2048];
+        uint8_t *ct_buf = NULL;
+
+        if (cfg == NULL || opslet_sec_gen_nonce_hex(resp_nonce) != 0) {
+            mg_http_reply(c, 500, "Connection: close\r\n", "internal error\n");
+            c->is_draining = 1;
+            return;
+        }
+        if (len > 0u) {
+            uint8_t key[OPSLET_SEC_KEY_SIZE];
+            uint8_t nonce[OPSLET_SEC_AEAD_NONCE_SIZE];
+            opslet_chacha20_ctx_t chacha;
+
+            if (opslet_sec_http_derive_resp_key(
+                    cfg->token, strlen(cfg->token),
+                    req_ctx->node_id, strlen(req_ctx->node_id),
+                    req_ctx->req_nonce, resp_nonce, key, nonce) != 0) {
+                mg_http_reply(c, 500, "Connection: close\r\n", "internal error\n");
+                c->is_draining = 1;
+                return;
+            }
+            if (len <= sizeof(stack_ct)) {
+                ct_buf = stack_ct;
+            } else {
+                ct_buf = (uint8_t *) malloc(len);
+                if (ct_buf == NULL) {
+                    opslet_sec_wipe(key, sizeof(key));
+                    opslet_sec_wipe(nonce, sizeof(nonce));
+                    mg_http_reply(c, 500, "Connection: close\r\n", "internal error\n");
+                    c->is_draining = 1;
+                    return;
+                }
+            }
+            opslet_chacha20_init(&chacha, key, nonce, 0u);
+            opslet_sec_wipe(key, sizeof(key));
+            opslet_sec_wipe(nonce, sizeof(nonce));
+            if (opslet_chacha20_update(&chacha, (const uint8_t *) json, ct_buf, len) != 0) {
+                opslet_chacha20_wipe(&chacha);
+                if (ct_buf != stack_ct) free(ct_buf);
+                mg_http_reply(c, 500, "Connection: close\r\n", "internal error\n");
+                c->is_draining = 1;
+                return;
+            }
+            opslet_chacha20_wipe(&chacha);
+            opslet_sec_sha256_hex(ct_buf, len, ct_sha);
+        }
+        if (dispatcher_sign_http_resp_ex(http_status, req_ctx, NULL, 0u,
+                                         len > 0u ? ct_sha : OPSLET_SEC_EMPTY_SHA256_HEX,
+                                         include_server_ts, resp_nonce, NULL,
+                                         sig_hdrs, sizeof(sig_hdrs)) <= 0) {
+            if (ct_buf != NULL && ct_buf != stack_ct) free(ct_buf);
+            mg_http_reply(c, 500, "Connection: close\r\n", "internal error\n");
+            c->is_draining = 1;
+            return;
+        }
+        mg_printf(c,
+                  "HTTP/1.1 %d %s\r\n"
+                  "%s%s"
+                  "Content-Type: %s\r\n"
+                  "Content-Length: %lu\r\n"
+                  "%s\r\n",
+                  http_status, http_status_reason(http_status),
+                  cors, sig_hdrs,
+                  len > 0u ? "application/octet-stream" : "application/json",
+                  (unsigned long) len,
+                  close_conn ? "Connection: close\r\n" : "");
+        if (len > 0u && ct_buf != NULL) {
+            (void) mg_send(c, ct_buf, len);
+        }
+        if (ct_buf != NULL && ct_buf != stack_ct) {
+            free(ct_buf);
+        }
+        c->is_resp = 0;
+        if (close_conn) {
+            c->is_draining = 1;
+        }
+        return;
+    }
     if (req_ctx != NULL) {
         if (dispatcher_sign_http_resp(http_status, req_ctx, json, len, NULL,
                                       include_server_ts, sig_hdrs, sizeof(sig_hdrs)) <= 0) {
@@ -116,6 +222,55 @@ void http_server_reply_json_signed(struct mg_connection *c, int http_status,
     mg_http_reply(c, http_status, hdrs, "%.*s", (int) len, json);
     if (close_conn) {
         c->is_draining = 1;
+    }
+}
+
+static bool http_srv_decrypt_req_body(const opslet_sec_http_req_ctx_t *req_ctx,
+                                      struct mg_str body,
+                                      char **out_alloc,
+                                      const char **out_ptr,
+                                      size_t *out_len) {
+    *out_alloc = NULL;
+    *out_ptr = body.buf;
+    *out_len = body.len;
+    if (req_ctx == NULL || !req_ctx->encrypted || body.len == 0u) {
+        return true;
+    }
+    {
+        const opslet_config_t *cfg = (g_hs.cfg != NULL) ? g_hs.cfg : dispatcher_config();
+        uint8_t key[OPSLET_SEC_KEY_SIZE];
+        uint8_t nonce[OPSLET_SEC_AEAD_NONCE_SIZE];
+        opslet_chacha20_ctx_t chacha;
+        char *pt;
+
+        if (cfg == NULL ||
+            opslet_sec_http_derive_req_key(
+                cfg->token, strlen(cfg->token),
+                req_ctx->node_id, strlen(req_ctx->node_id),
+                req_ctx->req_nonce, key, nonce) != 0) {
+            return false;
+        }
+        pt = (char *) malloc(body.len + 1u);
+        if (pt == NULL) {
+            opslet_sec_wipe(key, sizeof(key));
+            opslet_sec_wipe(nonce, sizeof(nonce));
+            return false;
+        }
+        opslet_chacha20_init(&chacha, key, nonce, 0u);
+        opslet_sec_wipe(key, sizeof(key));
+        opslet_sec_wipe(nonce, sizeof(nonce));
+        if (opslet_chacha20_update(&chacha, (const uint8_t *) body.buf,
+                                   (uint8_t *) pt, body.len) != 0) {
+            opslet_chacha20_wipe(&chacha);
+            free(pt);
+            return false;
+        }
+        opslet_chacha20_wipe(&chacha);
+        pt[body.len] = '\0';
+        *out_alloc = pt;
+        *out_ptr = pt;
+        *out_len = body.len;
+        return true;
     }
 }
 
@@ -320,7 +475,20 @@ static void handle_http_msg(struct mg_connection *c, http_conn_state_t *st,
             return;
         }
 
-        dispatcher_handle_ctrl(ch_id, hm->body.buf, hm->body.len);
+        {
+            char *dec_alloc = NULL;
+            const char *body_ptr = NULL;
+            size_t body_len = 0u;
+            if (!http_srv_decrypt_req_body(req_ctx, hm->body, &dec_alloc, &body_ptr, &body_len)) {
+                st->has_rpc_req_ctx = false;
+                transport_mgr_unregister_channel(ch_id, false);
+                mg_http_reply(c, 500, "Connection: close\r\n", "internal error\n");
+                c->is_draining = 1;
+                return;
+            }
+            dispatcher_handle_ctrl(ch_id, body_ptr, body_len);
+            free(dec_alloc);
+        }
         /* If still registered, response is deferred (sync exec.run); c->is_resp remains 1. */
         return;
     }
@@ -380,7 +548,16 @@ static void handle_http_msg(struct mg_connection *c, http_conn_state_t *st,
     if (mg_strcasecmp(hm->method, mg_str("POST")) == 0 &&
         mg_strcmp(hm->uri, mg_str("/v1/file/upload/init")) == 0) {
 #if OPSLET_ENABLE_FILE_XFER
-        file_http_handle_upload_init(c, hm, req_ctx);
+        char *dec_alloc = NULL;
+        const char *body_ptr = NULL;
+        size_t body_len = 0u;
+        if (!http_srv_decrypt_req_body(req_ctx, hm->body, &dec_alloc, &body_ptr, &body_len)) {
+            mg_http_reply(c, 500, "Connection: close\r\n", "internal error\n");
+            c->is_draining = 1;
+            return;
+        }
+        file_http_handle_upload_init(c, body_ptr, body_len, req_ctx);
+        free(dec_alloc);
 #else
         size_t elen = 0u;
         char *err = opslet_envelope_build_resp_err("-", "file.put",
@@ -401,7 +578,16 @@ static void handle_http_msg(struct mg_connection *c, http_conn_state_t *st,
         char upload_id[33];
         if (parse_upload_commit_uri(hm->uri, upload_id, sizeof(upload_id))) {
 #if OPSLET_ENABLE_FILE_XFER
-            file_http_handle_upload_commit(c, hm, req_ctx, upload_id);
+            char *dec_alloc = NULL;
+            const char *body_ptr = NULL;
+            size_t body_len = 0u;
+            if (!http_srv_decrypt_req_body(req_ctx, hm->body, &dec_alloc, &body_ptr, &body_len)) {
+                mg_http_reply(c, 500, "Connection: close\r\n", "internal error\n");
+                c->is_draining = 1;
+                return;
+            }
+            file_http_handle_upload_commit(c, body_ptr, body_len, req_ctx, upload_id);
+            free(dec_alloc);
 #else
             size_t elen = 0u;
             char *err = opslet_envelope_build_resp_err("-", "file.put",

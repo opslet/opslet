@@ -169,7 +169,10 @@ void ws_server_handle_upgrade(struct mg_connection *c, struct mg_http_message *h
     slot->ch.send_frame = ws_srv_send_frame;
     slot->ch.can_write = ws_srv_can_write;
 
-    opslet_sec_session_init(&slot->sec, true);
+    {
+        const opslet_config_t *cfg = dispatcher_config();
+        opslet_sec_session_init_ex(&slot->sec, true, cfg != NULL && cfg->encrypt);
+    }
     slot->sec_authed = false;
 
     mg_ws_upgrade(c, hm, NULL);
@@ -210,7 +213,22 @@ void ws_server_handle_event(struct mg_connection *c, int ev, void *ev_data) {
             opslet_sec_rec_hdr_t hdr;
             uint64_t now_ms = pal_time_ms();
 
-            if (cfg == NULL || !opslet_sec_rec_peek(pkt, pkt_len, &hdr, NULL, NULL)) {
+            if (cfg == NULL) {
+                if (!slot->sec_authed) {
+                    ws_srv_fail_auth(slot);
+                }
+                return;
+            }
+            if (pkt_len >= OPSLET_SEC_OVERHEAD &&
+                pkt[0] == OPSLET_SEC_MAGIC0 && pkt[1] == OPSLET_SEC_MAGIC1 &&
+                pkt[2] != opslet_sec_session_expected_ver_alg(&slot->sec)) {
+                OPSLET_LOGW("ws-srv", "protocol mode mismatch conn=%llu got=0x%02x expected=0x%02x",
+                            (unsigned long long) c->id, (unsigned) pkt[2],
+                            (unsigned) opslet_sec_session_expected_ver_alg(&slot->sec));
+                ws_srv_fail_auth(slot);
+                return;
+            }
+            if (!opslet_sec_rec_peek(pkt, pkt_len, &hdr, NULL, NULL)) {
                 if (!slot->sec_authed) {
                     ws_srv_fail_auth(slot);
                 }
@@ -267,16 +285,41 @@ void ws_server_handle_event(struct mg_connection *c, int ev, void *ev_data) {
                 uint8_t rec_type = 0u;
                 const uint8_t *payload = NULL;
                 size_t payload_len = 0u;
-                if (opslet_sec_session_unwrap_data(
-                        &slot->sec,
-                        WS_DIR_AAD_RX, strlen(WS_DIR_AAD_RX),
-                        now_ms, pkt, pkt_len,
-                        &rec_type, &payload, &payload_len, NULL) == OPSLET_SEC_UNWRAP_OK) {
+                uint8_t stack_pt[2048];
+                uint8_t *pt_buf = NULL;
+                size_t pt_cap = 0u;
+                opslet_sec_unwrap_rc_t urc;
+
+                if (slot->sec.encrypt && pkt_len > OPSLET_SEC_OVERHEAD) {
+                    size_t need = pkt_len - OPSLET_SEC_OVERHEAD;
+                    if (need <= sizeof(stack_pt)) {
+                        pt_buf = stack_pt;
+                        pt_cap = sizeof(stack_pt);
+                    } else {
+                        pt_buf = (uint8_t *) malloc(need);
+                        if (pt_buf == NULL) {
+                            return;
+                        }
+                        pt_cap = need;
+                    }
+                }
+                urc = opslet_sec_session_unwrap_data_ex(
+                    &slot->sec,
+                    WS_DIR_AAD_RX, strlen(WS_DIR_AAD_RX),
+                    now_ms, pkt, pkt_len,
+                    &rec_type, pt_buf, pt_cap,
+                    &payload, &payload_len, NULL);
+                if (urc == OPSLET_SEC_UNWRAP_VER_MISMATCH) {
+                    ws_srv_fail_auth(slot);
+                } else if (urc == OPSLET_SEC_UNWRAP_OK) {
                     if (rec_type == (uint8_t) OPSLET_SEC_REC_DATA_CTRL) {
                         dispatcher_handle_ctrl(slot->ch.id, (const char *) payload, payload_len);
                     } else if (rec_type == (uint8_t) OPSLET_SEC_REC_DATA_FRAME) {
                         dispatcher_handle_frame(slot->ch.id, payload, payload_len);
                     }
+                }
+                if (pt_buf != NULL && pt_buf != stack_pt) {
+                    free(pt_buf);
                 }
             }
         }

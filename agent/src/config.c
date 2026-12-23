@@ -204,6 +204,12 @@ static int apply_config_kv(opslet_config_t *cfg, const char *key, const char *va
             return -1;
         }
         cfg->tls_insecure = b;
+    } else if (strcmp(key, "encrypt") == 0) {
+        if (!opslet_parse_bool_strict(val, &b)) {
+            fprintf(stderr, "error: invalid %s '%s'\n", label, val != NULL ? val : "");
+            return -1;
+        }
+        cfg->encrypt = b;
     } else if (strcmp(key, "cors_origin") == 0) {
         return apply_kv_str(label, cfg->cors_origin, sizeof(cfg->cors_origin), val);
     } else if (strcmp(key, "dns") == 0) {
@@ -298,6 +304,7 @@ static const agent_env_entry_t g_agent_env_table[] = {
     {"OPSLET_TLS_CLIENT_CERT",      "tls_client_cert"},
     {"OPSLET_TLS_CLIENT_KEY",       "tls_client_key"},
     {"OPSLET_TLS_INSECURE",         "tls_insecure"},
+    {"OPSLET_ENCRYPT",              "encrypt"},
     {"OPSLET_CORS_ORIGIN",          "cors_origin"},
     {"OPSLET_DNS",                  "dns"},
 };
@@ -324,12 +331,13 @@ static int apply_env_vars(opslet_config_t *cfg, uint32_t *deferred_mask,
 
     for (i = 0u; i < sizeof(g_agent_env_table) / sizeof(g_agent_env_table[0]); i++) {
         env_rc = pal_getenv_utf8(g_agent_env_table[i].env_name, buf, sizeof(buf));
-        if (strcmp(g_agent_env_table[i].cfg_key, "tls_insecure") == 0) {
+        if (strcmp(g_agent_env_table[i].cfg_key, "tls_insecure") == 0 ||
+            strcmp(g_agent_env_table[i].cfg_key, "encrypt") == 0) {
             if (env_rc == -2) {
                 fprintf(stderr, "error: %s value is too long\n", g_agent_env_table[i].env_name);
                 return -1;
             }
-            if (env_rc == 1 && apply_config_kv(cfg, "tls_insecure", buf,
+            if (env_rc == 1 && apply_config_kv(cfg, g_agent_env_table[i].cfg_key, buf,
                                                g_agent_env_table[i].env_name) != 0) {
                 return -1;
             }
@@ -532,6 +540,9 @@ static int load_json_config_cb(const char *buf, size_t len, void *user_data,
     if (opslet_conf_json_bool(buf, len, "tls_insecure", &b, &found, err_buf, err_cap) != 0) goto out;
     if (found) cfg->tls_insecure = b;
 
+    if (opslet_conf_json_bool(buf, len, "encrypt", &b, &found, err_buf, err_cap) != 0) goto out;
+    if (found) cfg->encrypt = b;
+
     if (opslet_conf_json_str(buf, len, "cors_origin", cfg->cors_origin, sizeof(cfg->cors_origin), &found, err_buf, err_cap) != 0) goto out;
     if (opslet_conf_json_str(buf, len, "dns", cfg->dns_server, sizeof(cfg->dns_server), &found, err_buf, err_cap) != 0) goto out;
 
@@ -565,7 +576,7 @@ static int load_kv_config_cb(const char *key, const char *val, void *user_data,
  * Pass 1 handles -h/-V and locates -c/--config before loading config and env. */
 int opslet_config_parse_args(opslet_config_t *cfg, int argc, char **argv) {
     uint32_t deferred_env_mask = 0u;
-    char deferred_env_msgs[24][128];
+    char deferred_env_msgs[32][128];
     int i;
 
     memset(deferred_env_msgs, 0, sizeof(deferred_env_msgs));
@@ -606,7 +617,8 @@ int opslet_config_parse_args(opslet_config_t *cfg, int argc, char **argv) {
             opslet_str_copy(cfg->config_path, sizeof(cfg->config_path), val);
         } else if (strncmp(arg, "--", 2) == 0 &&
                    strchr(arg + 2, '=') == NULL &&
-                   strcmp(arg, "--tls-insecure") != 0) {
+                   strcmp(arg, "--tls-insecure") != 0 &&
+                   strcmp(arg, "--encrypt") != 0) {
             if (i + 1 < argc) {
                 i++;
             }
@@ -644,6 +656,10 @@ int opslet_config_parse_args(opslet_config_t *cfg, int argc, char **argv) {
         }
         if (strcmp(arg, "--tls-insecure") == 0) {
             cfg->tls_insecure = true;
+            continue;
+        }
+        if (strcmp(arg, "--encrypt") == 0) {
+            cfg->encrypt = true;
             continue;
         }
         if (strncmp(arg, "--", 2) == 0) {
@@ -1710,6 +1726,7 @@ void opslet_config_print_help(const char *prog) {
            "  --tls-client-cert <path>      Client mTLS certificate PEM file (env: OPSLET_TLS_CLIENT_CERT)\n"
            "  --tls-client-key <path>       Client mTLS private key PEM file (env: OPSLET_TLS_CLIENT_KEY)\n"
            "  --tls-insecure                Skip outbound server TLS verification (env: OPSLET_TLS_INSECURE; insecure)\n"
+           "  --encrypt                     Enable end-to-end payload encryption (env: OPSLET_ENCRYPT; default: false)\n"
            "  --cors-origin <str>           CORS Allow-Origin value (env: OPSLET_CORS_ORIGIN; default: *)\n"
            "  --dns <addr>                  Override DNS server (env: OPSLET_DNS; default: host OS)\n"
            "  --log-level <level>           Log level: off | error | warn | info | debug (env: OPSLET_LOG_LEVEL; default: info)\n"

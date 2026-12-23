@@ -51,6 +51,7 @@ typedef struct {
     char          tls_client_cert[512];
     char          tls_client_key[512];
     bool          tls_insecure;
+    bool          encrypt;
     char          cors_origin[256];
     bool          token_overflow;
     bool          mqtt_pass_overflow;

@@ -22,9 +22,9 @@ bool file_http_try_start_put(struct mg_connection *c, struct mg_http_message *hm
                              file_http_conn_t **slot);
 
 /* Called from http_server on MG_EV_HTTP_MSG for unified segmented upload control routes */
-void file_http_handle_upload_init(struct mg_connection *c, struct mg_http_message *hm,
+void file_http_handle_upload_init(struct mg_connection *c, const char *body, size_t body_len,
                                   const opslet_sec_http_req_ctx_t *req_ctx);
-void file_http_handle_upload_commit(struct mg_connection *c, struct mg_http_message *hm,
+void file_http_handle_upload_commit(struct mg_connection *c, const char *body, size_t body_len,
                                     const opslet_sec_http_req_ctx_t *req_ctx,
                                     const char *upload_id);
 void file_http_handle_upload_abort(struct mg_connection *c,

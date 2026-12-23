@@ -248,6 +248,9 @@ int cli_client_init(cli_client_t *cli, const cli_args_t *args, cli_err_t *err) {
 
     snprintf(cli->token, sizeof(cli->token), "%s", args->token);
     cli->timeout_ms = (args->timeout_sec > 0u) ? (args->timeout_sec * 1000u) : 60000u;
+    cli->encrypt = args->encrypt;
+    opslet_sec_session_init_ex(&cli->ws_sec, false, cli->encrypt);
+    opslet_sec_session_init_ex(&cli->mqtt_sec, false, cli->encrypt);
 
 #if !OPSLET_TLS_NONE
     cli->tls_insecure = args->tls_insecure;

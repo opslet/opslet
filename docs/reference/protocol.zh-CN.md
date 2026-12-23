@@ -158,8 +158,8 @@
 记录结构：`20B Header (BE) || payload || 16B truncated HMAC-SHA256`（总开销 `36B`）：
 
 - `0..1`：`magic` 固定 `"OS"`（`0x4F 0x53`）
-- `2`：`ver_alg` 固定 `0x11`（v1 + HMAC-SHA256-128）
-- `3`：`flags`（高 5 位必须为 `0`，低 3 位为记录类型：`0x01 AUTH_INIT`、`0x02 AUTH_RESP`、`0x03 AUTH_RESET`、`0x04 DATA_CTRL`、`0x05 DATA_FRAME`）
+- `2`：`ver_alg` 为 `0x11`（v1 + HMAC-SHA256-128 明文模式）或 `0x12`（启用 `--encrypt` 时的 v1 + RFC 8439 `ChaCha20-Poly1305` AEAD 加密模式）
+- `3`：`flags`（高 5 位必须为 `0`，低 3 位为记录类型：`0x01 AUTH_INIT`、`0x02 AUTH_RESP`、`0x03 AUTH_RESET`、`0x04 DATA_CTRL`、`0x05 DATA_FRAME`、`0x06 STATUS` 用于加密 MQTT `status`/LWT）
 - `4..11`：`sid`（u64 BE，握手后由 HKDF 派生，若为 `0` 置 `1`）
 - `12..19`：`seq`（u64 BE，业务帧自 `1` 严格递增，接收端维护 64 位滑动防重放窗口，**先验 MAC 再推进窗口**）
 - MAC 输入：`u16be(len(AAD)) || AAD || hdr_20B || payload`
@@ -174,3 +174,11 @@
 - 2 步握手（`AUTH_INIT` / `AUTH_RESP`）使用 `SK` 鉴权并经 `HKDF-SHA256(salt=nonce_init||nonce_resp, ikm=SK, info="opslet-sec-v1|"||channel_id)` 派生 `sid (8B) || K_c2a (32B) || K_a2c (32B)`；响应端采用 4 槽 `pending` 池（15s TTL），仅在收到合法 MAC 且 `seq >= 1` 业务帧时将其晋升为 `active`；晋升时若原 `active` 会话存在，则将其迁入 `prev` 宽限槽（15s TTL）以继续承接在途旧会话帧，实现无中断切换。
   - 握手方向：正向 WS 与 MQTT 均由控制端主动发起 `AUTH_INIT`（MQTT 载荷内必须携带非空目标 `node_id`，受控端核对载荷、Topic 与本机 `node_id` 三者一致）；反向 WS 由受控端主动发起 `AUTH_INIT`。
   - MQTT 自愈：受控端在槽位丢失或 `unwrap_data` 返回 `UNKNOWN_SID` 时，经限速后使用 `SK` 与上行控制 AAD 构造 `AUTH_RESET`（`flags = 0x03, sid = sid_old, seq = 0, payload = 16B 随机`）；控制端校验 `flags/seq/sid/payload_len/SK MAC` 通过后清理旧会话挂起调用并重新握手。
+
+### 6.3 可选端到端载荷加密（`encrypt = true`）
+
+默认关闭（`ver_alg = 0x11` / `OPSLET-HMAC-SHA256`）。通信双方同时启用时生效（严格模式匹配，不自动降级）：
+
+- **WS / MQTT 数据帧（`ver_alg = 0x12`）**：握手与复位帧（`AUTH_INIT`/`AUTH_RESP`/`AUTH_RESET`）携带 `ver_alg = 0x12` 并继续使用 `SK` 的 `HMAC-SHA256-128` 鉴权；会话密钥域标签切换为 `opslet-sec-v1-aead|<channel_id>`；`DATA_CTRL`（`0x04`）与 `DATA_FRAME`（`0x05`）以 RFC 8439 `ChaCha20-Poly1305` 替代 16B HMAC（零额外字节开销），`nonce = 0x00000000 || be64(seq)`，`AAD = u16be(len(ctx_aad)) || ctx_aad || hdr_20B`。
+- **MQTT `status` 与 LWT（`ver_alg = 0x12, flags = 0x06`）**：20B 头（`"OS"`, `0x12`, `0x06`, 16B 随机 `status_salt`）+ 密文 + 16B Poly1305 Tag（有效总长 `37..1024B`）；密钥与 Nonce 由 `HKDF-SHA256(salt=status_salt, ikm=SK, info="opslet-mqtt-status-v1-aead|" || full_status_topic, 44B)` 派生，`AAD = u16be(len("mqtt:status:" || topic)) || "mqtt:status:" || topic || hdr_20B`。
+- **HTTP（`OPSLET-HMAC-SHA256-ENC`）**：请求/响应规范串首行切换为 `opslet-http-req-enc-v1` / `opslet-http-resp-enc-v1`；`X-Opslet-Content-Sha256` 对线上密文计算；非空 Body 使用 `Content-Type: application/octet-stream` 与 RFC 8439 流式 `ChaCha20`（初始计数器 `0`），请求密钥经 `HKDF-SHA256(salt=req_nonce_bytes, ikm=SK, info="opslet-http-enc-req-v1|" || node_id, 44B)` 派生，响应密钥经 `HKDF-SHA256(salt=req_nonce_bytes || resp_nonce_bytes, ikm=SK, info="opslet-http-enc-resp-v1|" || node_id, 44B)` 派生。各端在流式封装层均显式执行 32 位块计数溢出保护（`fail-closed`）。

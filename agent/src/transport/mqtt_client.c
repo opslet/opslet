@@ -262,7 +262,7 @@ static void mqtt_slot_release(mqtt_session_slot_t *slot, bool notify_close) {
         transport_mgr_unregister_channel(slot->ch.id, notify_close);
     }
     opslet_sec_wipe(slot, sizeof(*slot));
-    opslet_sec_session_init(&slot->sec, true);
+    opslet_sec_session_init_ex(&slot->sec, true, g_mq.cfg != NULL && g_mq.cfg->encrypt);
 }
 
 static mqtt_session_slot_t *mqtt_find_slot(const char *ctrl_id) {
@@ -371,17 +371,45 @@ static bool mqtt_publish_raw(const char *topic, const uint8_t *data, size_t len,
     return true;
 }
 
+static bool mqtt_build_status_payload(const char *json, size_t json_len,
+                                      uint8_t *out_buf, size_t out_cap, size_t *out_len) {
+    if (g_mq.cfg == NULL || json == NULL || out_buf == NULL || out_len == NULL) {
+        return false;
+    }
+    if (!g_mq.cfg->encrypt) {
+        if (json_len > out_cap) {
+            return false;
+        }
+        memcpy(out_buf, json, json_len);
+        *out_len = json_len;
+        return true;
+    }
+    return opslet_sec_mqtt_status_seal(
+               g_mq.cfg->token, strlen(g_mq.cfg->token),
+               g_mq.topic_status, strlen(g_mq.topic_status),
+               (const uint8_t *) json, json_len,
+               out_buf, out_cap, out_len) == 0;
+}
+
 static void mqtt_publish_status_online(void) {
     char online_msg[256];
+    uint8_t pkt[384];
+    size_t pkt_len = 0u;
+    int n;
     if (g_mq.cfg == NULL || g_mq.conn == NULL || !g_mq.connected ||
         g_mq.conn->is_closing) {
         return;
     }
-    snprintf(online_msg, sizeof(online_msg),
-             "{\"node_id\":\"%s\",\"online\":true,\"ts\":%llu}",
-             g_mq.cfg->node_id, (unsigned long long) pal_wall_time_ms());
-    (void) mqtt_publish_raw(g_mq.topic_status, (const uint8_t *) online_msg,
-                            strlen(online_msg), 1u, true);
+    n = snprintf(online_msg, sizeof(online_msg),
+                 "{\"node_id\":\"%s\",\"online\":true,\"ts\":%llu}",
+                 g_mq.cfg->node_id, (unsigned long long) pal_wall_time_ms());
+    if (n <= 0 || (size_t) n >= sizeof(online_msg) ||
+        !mqtt_build_status_payload(online_msg, (size_t) n, pkt, sizeof(pkt), &pkt_len)) {
+        OPSLET_LOGE("mqtt", "failed to seal online status payload (fail-closed)");
+        g_mq.conn->is_closing = 1;
+        return;
+    }
+    (void) mqtt_publish_raw(g_mq.topic_status, pkt, pkt_len, 1u, true);
     OPSLET_LOGI("mqtt", "status online published node_id=%s client_id=%s",
                 g_mq.cfg->node_id, g_mq.client_id);
 }
@@ -432,9 +460,9 @@ static void mqtt_maybe_send_auth_reset(mqtt_session_slot_t *slot, const char *ct
         !mqtt_format_aad(aad, sizeof(aad), true, topic)) {
         return;
     }
-    if (opslet_sec_build_reset(g_mq.cfg->token, strlen(g_mq.cfg->token),
-                               aad, strlen(aad), unknown_sid,
-                               pkt, sizeof(pkt), &pkt_len) != 0) {
+    if (opslet_sec_build_reset_ex(g_mq.cfg->token, strlen(g_mq.cfg->token),
+                                  aad, strlen(aad), unknown_sid, g_mq.cfg->encrypt,
+                                  pkt, sizeof(pkt), &pkt_len) != 0) {
         return;
     }
     if (!mqtt_publish_raw(topic, pkt, pkt_len, 1u, false)) {
@@ -702,6 +730,9 @@ static void mqtt_handle_auth_msg(const struct mg_mqtt_message *mm,
     if (!opslet_sec_rec_peek(data, data_len, &hdr, &rec_payload, &rec_payload_len)) {
         return;
     }
+    if (hdr.ver_alg != (cfg->encrypt ? OPSLET_SEC_VER_ALG_AEAD : OPSLET_SEC_VER_ALG)) {
+        return;
+    }
 
     if (!is_stream && hdr.flags == (uint8_t) OPSLET_SEC_REC_AUTH_INIT) {
         uint8_t resp[OPSLET_SEC_OVERHEAD + OPSLET_SEC_NONCE_SIZE * 2u];
@@ -753,7 +784,7 @@ static void mqtt_handle_auth_msg(const struct mg_mqtt_message *mm,
 
         {
             opslet_sec_session_t tmp_sec;
-            opslet_sec_session_init(&tmp_sec, true);
+            opslet_sec_session_init_ex(&tmp_sec, true, cfg->encrypt);
             if (opslet_sec_session_handle_init(&tmp_sec,
                                                cfg->token, strlen(cfg->token),
                                                rx_aad, strlen(rx_aad),
@@ -813,34 +844,60 @@ static void mqtt_handle_auth_msg(const struct mg_mqtt_message *mm,
             }
             return;
         }
-        urc = opslet_sec_session_unwrap_data(&slot->sec,
-                                             rx_aad, strlen(rx_aad),
-                                             now_ms, data, data_len,
-                                             &rec_type, &payload, &payload_len,
-                                             NULL);
-        if (urc == OPSLET_SEC_UNWRAP_UNKNOWN_SID) {
-            mqtt_maybe_send_auth_reset(slot, ctrl_id, hdr.sid, now_ms);
-            return;
-        }
-        if (urc != OPSLET_SEC_UNWRAP_OK) {
-            return;
-        }
-        if ((!is_stream && rec_type != (uint8_t) OPSLET_SEC_REC_DATA_CTRL) ||
-            (is_stream && rec_type != (uint8_t) OPSLET_SEC_REC_DATA_FRAME)) {
-            return;
-        }
-        if (!slot->ch_registered) {
-            if (transport_mgr_register_channel(&slot->ch) == 0u) {
-                mqtt_slot_release(slot, false);
+        {
+            uint8_t stack_pt[2048];
+            uint8_t *pt_buf = NULL;
+            size_t pt_cap = 0u;
+            if (slot->sec.encrypt && data_len > OPSLET_SEC_OVERHEAD) {
+                size_t need = data_len - OPSLET_SEC_OVERHEAD;
+                if (need <= sizeof(stack_pt)) {
+                    pt_buf = stack_pt;
+                    pt_cap = sizeof(stack_pt);
+                } else {
+                    pt_buf = (uint8_t *) malloc(need);
+                    if (pt_buf == NULL) {
+                        return;
+                    }
+                    pt_cap = need;
+                }
+            }
+            urc = opslet_sec_session_unwrap_data_ex(&slot->sec,
+                                                    rx_aad, strlen(rx_aad),
+                                                    now_ms, data, data_len,
+                                                    &rec_type, pt_buf, pt_cap,
+                                                    &payload, &payload_len,
+                                                    NULL);
+            if (urc == OPSLET_SEC_UNWRAP_UNKNOWN_SID) {
+                if (pt_buf != NULL && pt_buf != stack_pt) free(pt_buf);
+                mqtt_maybe_send_auth_reset(slot, ctrl_id, hdr.sid, now_ms);
                 return;
             }
-            slot->ch_registered = true;
-        }
-        slot->last_active_ms = now_ms;
-        if (!is_stream) {
-            dispatcher_handle_ctrl(slot->ch.id, (const char *) payload, payload_len);
-        } else {
-            dispatcher_handle_frame(slot->ch.id, payload, payload_len);
+            if (urc != OPSLET_SEC_UNWRAP_OK) {
+                if (pt_buf != NULL && pt_buf != stack_pt) free(pt_buf);
+                return;
+            }
+            if ((!is_stream && rec_type != (uint8_t) OPSLET_SEC_REC_DATA_CTRL) ||
+                (is_stream && rec_type != (uint8_t) OPSLET_SEC_REC_DATA_FRAME)) {
+                if (pt_buf != NULL && pt_buf != stack_pt) free(pt_buf);
+                return;
+            }
+            if (!slot->ch_registered) {
+                if (transport_mgr_register_channel(&slot->ch) == 0u) {
+                    if (pt_buf != NULL && pt_buf != stack_pt) free(pt_buf);
+                    mqtt_slot_release(slot, false);
+                    return;
+                }
+                slot->ch_registered = true;
+            }
+            slot->last_active_ms = now_ms;
+            if (!is_stream) {
+                dispatcher_handle_ctrl(slot->ch.id, (const char *) payload, payload_len);
+            } else {
+                dispatcher_handle_frame(slot->ch.id, payload, payload_len);
+            }
+            if (pt_buf != NULL && pt_buf != stack_pt) {
+                free(pt_buf);
+            }
         }
     }
 }
@@ -965,9 +1022,18 @@ static void mqtt_ev_handler(struct mg_connection *c, int ev, void *ev_data) {
 static void mqtt_open_url(const char *connect_url) {
     struct mg_mqtt_opts opts;
     char lwt_msg[256];
+    uint8_t lwt_pkt[384];
+    size_t lwt_pkt_len = 0u;
+    int n;
 
-    snprintf(lwt_msg, sizeof(lwt_msg), "{\"node_id\":\"%s\",\"online\":false}",
-             g_mq.cfg->node_id);
+    n = snprintf(lwt_msg, sizeof(lwt_msg), "{\"node_id\":\"%s\",\"online\":false}",
+                 g_mq.cfg->node_id);
+    if (n <= 0 || (size_t) n >= sizeof(lwt_msg) ||
+        !mqtt_build_status_payload(lwt_msg, (size_t) n, lwt_pkt, sizeof(lwt_pkt), &lwt_pkt_len)) {
+        OPSLET_LOGE("mqtt", "failed to seal LWT status payload (fail-closed)");
+        mqtt_schedule_backoff(pal_time_ms());
+        return;
+    }
 
     memset(&opts, 0, sizeof(opts));
     opts.client_id = mg_str(g_mq.client_id);
@@ -982,7 +1048,7 @@ static void mqtt_open_url(const char *connect_url) {
     }
     /* Mongoose 7.16 LWT fields in mg_mqtt_connect */
     opts.topic = mg_str(g_mq.topic_status);
-    opts.message = mg_str(lwt_msg);
+    opts.message = mg_str_n((const char *) lwt_pkt, lwt_pkt_len);
     opts.qos = 1;
     opts.retain = true;
 
@@ -1053,7 +1119,7 @@ static int mqtt_client_init(struct mg_mgr *mgr, const opslet_config_t *cfg) {
     }
 
     for (i = 0; i < MQTT_MAX_SESSIONS; i++) {
-        opslet_sec_session_init(&g_mq.slots[i].sec, true);
+        opslet_sec_session_init_ex(&g_mq.slots[i].sec, true, cfg->encrypt);
     }
 
     mqtt_connect_now();
@@ -1163,24 +1229,39 @@ static void mqtt_client_shutdown(void) {
             g_mq.mgr != NULL && g_mq.cfg != NULL) {
             struct mg_mqtt_opts pub;
             char offline_msg[256];
+            uint8_t offline_pkt[384];
+            size_t offline_pkt_len = 0u;
+            int n;
             uint64_t deadline = pal_time_ms() + MQTT_SHUTDOWN_DRAIN_MS;
 
-            snprintf(offline_msg, sizeof(offline_msg),
-                     "{\"node_id\":\"%s\",\"online\":false}", g_mq.cfg->node_id);
-            memset(&pub, 0, sizeof(pub));
-            pub.topic = mg_str(g_mq.topic_status);
-            pub.message = mg_str(offline_msg);
-            pub.qos = 1;
-            pub.retain = true;
-            (void) mg_mqtt_pub(g_mq.conn, &pub);
-            mg_mqtt_disconnect(g_mq.conn, NULL);
-            /* Detach MQTT protocol callback so incoming QoS 1/2 frames cannot append PUBACK after DISCONNECT */
-            g_mq.conn->pfn = NULL;
-            g_mq.conn->is_draining = 1;
-            g_mq.connected = false;
+            bool offline_pub_ok = false;
 
-            while (g_mq.conn != NULL && pal_time_ms() < deadline) {
-                mg_mgr_poll(g_mq.mgr, 20);
+            n = snprintf(offline_msg, sizeof(offline_msg),
+                         "{\"node_id\":\"%s\",\"online\":false}", g_mq.cfg->node_id);
+            if (n > 0 && (size_t) n < sizeof(offline_msg) &&
+                mqtt_build_status_payload(offline_msg, (size_t) n,
+                                          offline_pkt, sizeof(offline_pkt), &offline_pkt_len)) {
+                memset(&pub, 0, sizeof(pub));
+                pub.topic = mg_str(g_mq.topic_status);
+                pub.message = mg_str_n((const char *) offline_pkt, offline_pkt_len);
+                pub.qos = 1;
+                pub.retain = true;
+                (void) mg_mqtt_pub(g_mq.conn, &pub);
+                offline_pub_ok = true;
+            }
+            if (offline_pub_ok) {
+                mg_mqtt_disconnect(g_mq.conn, NULL);
+                /* Detach MQTT protocol callback so incoming QoS 1/2 frames cannot append PUBACK after DISCONNECT */
+                g_mq.conn->pfn = NULL;
+                g_mq.conn->is_draining = 1;
+                g_mq.connected = false;
+
+                while (g_mq.conn != NULL && pal_time_ms() < deadline) {
+                    mg_mgr_poll(g_mq.mgr, 20);
+                }
+            } else {
+                /* Skip DISCONNECT so broker publishes the pre-registered LWT on abrupt close */
+                g_mq.connected = false;
             }
         }
         if (g_mq.conn != NULL) {

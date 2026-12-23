@@ -82,6 +82,8 @@ typedef struct {
     char                        req_path[640];
     char                        expected_chunk_sha[65];
     opslet_sha256_t             chunk_sha_ctx;
+    bool                        crypto_active;
+    opslet_chacha20_ctx_t       chacha;
 } file_pull_job_t;
 
 typedef struct {
@@ -162,6 +164,9 @@ typedef struct {
 } http_client_state_t;
 
 static http_client_state_t g_hc;
+#if OPSLET_ENABLE_FILE_XFER
+static uint8_t s_pull_dec_buf[16384];
+#endif
 
 static void build_endpoint_url(const char *suffix, char *out, size_t cap) {
     snprintf(out, cap, "%s%s", g_hc.base_url, suffix);
@@ -203,12 +208,12 @@ static bool http_resp_wants_close(const struct mg_http_message *hm) {
     return false;
 }
 
-static bool write_http_request_head(struct mg_connection *c, const char *method,
-                                    const char *full_url, const char *content_type,
-                                    const void *body, size_t content_len,
-                                    const char *extra_hdrs, bool keep_alive,
-                                    char out_req_nonce[33],
-                                    char *out_req_path, size_t out_req_path_cap) {
+static bool write_http_request(struct mg_connection *c, const char *method,
+                               const char *full_url, const char *content_type,
+                               const void *body, size_t content_len,
+                               const char *extra_hdrs, bool keep_alive,
+                               char out_req_nonce[33],
+                               char *out_req_path, size_t out_req_path_cap) {
     char host_hdr[300];
     struct mg_str host = (opslet_url_host_header(full_url, host_hdr, sizeof(host_hdr)) == 0)
                              ? mg_str(host_hdr)
@@ -217,8 +222,15 @@ static bool write_http_request_head(struct mg_connection *c, const char *method,
     const char *path = NULL;
     size_t path_len = 0u;
     char auth_hdrs[512];
+    bool enc = (g_hc.cfg != NULL && g_hc.cfg->encrypt);
+    const void *wire_body = body;
+    uint8_t *enc_buf = NULL;
+    char preset_nonce[33];
+    const char *preset_nonce_ptr = NULL;
+    const char *wire_ct = content_type;
 
     auth_hdrs[0] = '\0';
+    preset_nonce[0] = '\0';
     opslet_sec_http_split_uri(uri, &path, &path_len, NULL, NULL);
     if (out_req_path != NULL && out_req_path_cap > 0u) {
         size_t clen = (path_len < out_req_path_cap - 1u) ? path_len : (out_req_path_cap - 1u);
@@ -229,11 +241,51 @@ static bool write_http_request_head(struct mg_connection *c, const char *method,
         out_req_nonce[0] = '\0';
     }
 
-    if (g_hc.cfg == NULL ||
-        !opslet_sec_http_build_client_req_headers(
-            g_hc.cfg->token, g_hc.cfg->node_id, g_hc.clock_offset_ms,
-            method, full_url, body, content_len, NULL,
+    if (g_hc.cfg == NULL) {
+        c->is_closing = 1;
+        return false;
+    }
+
+    if (enc && body != NULL && content_len > 0u) {
+        uint8_t key[OPSLET_SEC_KEY_SIZE];
+        uint8_t nonce[OPSLET_SEC_AEAD_NONCE_SIZE];
+        opslet_chacha20_ctx_t chacha;
+
+        if (opslet_sec_gen_nonce_hex(preset_nonce) != 0 ||
+            opslet_sec_http_derive_req_key(
+                g_hc.cfg->token, strlen(g_hc.cfg->token),
+                g_hc.cfg->node_id, strlen(g_hc.cfg->node_id),
+                preset_nonce, key, nonce) != 0) {
+            c->is_closing = 1;
+            return false;
+        }
+        enc_buf = (uint8_t *) malloc(content_len);
+        if (enc_buf == NULL) {
+            opslet_sec_wipe(key, sizeof(key));
+            opslet_sec_wipe(nonce, sizeof(nonce));
+            c->is_closing = 1;
+            return false;
+        }
+        opslet_chacha20_init(&chacha, key, nonce, 0u);
+        opslet_sec_wipe(key, sizeof(key));
+        opslet_sec_wipe(nonce, sizeof(nonce));
+        if (opslet_chacha20_update(&chacha, (const uint8_t *) body, enc_buf, content_len) != 0) {
+            opslet_chacha20_wipe(&chacha);
+            free(enc_buf);
+            c->is_closing = 1;
+            return false;
+        }
+        opslet_chacha20_wipe(&chacha);
+        wire_body = enc_buf;
+        preset_nonce_ptr = preset_nonce;
+        wire_ct = "application/octet-stream";
+    }
+
+    if (!opslet_sec_http_build_client_req_headers_ex(
+            g_hc.cfg->token, g_hc.cfg->node_id, enc, g_hc.clock_offset_ms,
+            method, full_url, wire_body, content_len, NULL, preset_nonce_ptr,
             out_req_nonce, auth_hdrs, sizeof(auth_hdrs))) {
+        free(enc_buf);
         c->is_closing = 1;
         return false;
     }
@@ -243,8 +295,8 @@ static bool write_http_request_head(struct mg_connection *c, const char *method,
               "Host: %.*s\r\n"
               "%s",
               method, uri, (int) host.len, host.buf, auth_hdrs);
-    if (content_type != NULL) {
-        mg_printf(c, "Content-Type: %s\r\n", content_type);
+    if (wire_ct != NULL) {
+        mg_printf(c, "Content-Type: %s\r\n", wire_ct);
     }
     if (strcmp(method, "POST") == 0 || strcmp(method, "PUT") == 0) {
         mg_printf(c, "Content-Length: %lu\r\n", (unsigned long) content_len);
@@ -253,6 +305,10 @@ static bool write_http_request_head(struct mg_connection *c, const char *method,
         mg_printf(c, "%s", extra_hdrs);
     }
     mg_printf(c, "Connection: %s\r\n\r\n", keep_alive ? "keep-alive" : "close");
+    if (content_len > 0u && wire_body != NULL) {
+        mg_send(c, wire_body, content_len);
+    }
+    free(enc_buf);
     return true;
 }
 
@@ -264,6 +320,7 @@ static bool http_cli_verify_resp(struct mg_http_message *hm,
                                  const char *req_nonce,
                                  bool check_body,
                                  char out_expected_sha[65],
+                                 char out_resp_nonce[33],
                                  bool *out_calibrated) {
     if (out_calibrated != NULL) {
         *out_calibrated = false;
@@ -271,12 +328,17 @@ static bool http_cli_verify_resp(struct mg_http_message *hm,
     if (out_expected_sha != NULL) {
         out_expected_sha[0] = '\0';
     }
+    if (out_resp_nonce != NULL) {
+        out_resp_nonce[0] = '\0';
+    }
     if (g_hc.cfg == NULL) {
         return false;
     }
-    return opslet_sec_http_verify_client_resp(
-        g_hc.cfg->token, g_hc.cfg->node_id, hm, method, path, req_nonce,
-        check_body, out_expected_sha, &g_hc.clock_offset_ms, out_calibrated);
+    return opslet_sec_http_verify_client_resp_ex(
+        g_hc.cfg->token, g_hc.cfg->node_id, g_hc.cfg->encrypt,
+        hm, method, path, req_nonce,
+        check_body, out_expected_sha, out_resp_nonce,
+        &g_hc.clock_offset_ms, out_calibrated);
 }
 
 /* =========================================================================
@@ -328,14 +390,11 @@ static void poll_ev_handler(struct mg_connection *c, int ev, void *ev_data) {
                 return;
             }
         }
-        if (!write_http_request_head(c, "POST", url, "application/json",
-                                     g_hc.poll_req_body, g_hc.poll_req_len, NULL, false,
-                                     g_hc.poll_req_nonce,
-                                     g_hc.poll_req_path, sizeof(g_hc.poll_req_path))) {
+        if (!write_http_request(c, "POST", url, "application/json",
+                                g_hc.poll_req_body, g_hc.poll_req_len, NULL, false,
+                                g_hc.poll_req_nonce,
+                                g_hc.poll_req_path, sizeof(g_hc.poll_req_path))) {
             return;
-        }
-        if (g_hc.poll_req_len > 0u && g_hc.poll_req_body != NULL) {
-            mg_send(c, g_hc.poll_req_body, g_hc.poll_req_len);
         }
     } else if (ev == MG_EV_READ || ev == MG_EV_WRITE) {
         g_hc.poll_last_ms = pal_time_ms();
@@ -344,23 +403,61 @@ static void poll_ev_handler(struct mg_connection *c, int ev, void *ev_data) {
         int status = mg_http_status(hm);
         uint64_t now_ms = pal_time_ms();
         bool calibrated = false;
+        char resp_nonce[33];
         bool sig_ok = http_cli_verify_resp(hm, "POST", g_hc.poll_req_path,
-                                           g_hc.poll_req_nonce, true, NULL, &calibrated);
+                                           g_hc.poll_req_nonce, true, NULL, resp_nonce, &calibrated);
         g_hc.poll_last_ms = now_ms;
 
         if (sig_ok && status == 200) {
             uint32_t srv_interval = 0u;
             size_t msg_count = 0u;
+            const char *body_ptr = hm->body.buf;
+            size_t body_len = hm->body.len;
+            char *dec_buf = NULL;
+            bool dec_ok = true;
+
+            if (g_hc.cfg != NULL && g_hc.cfg->encrypt && body_len > 0u) {
+                uint8_t key[OPSLET_SEC_KEY_SIZE];
+                uint8_t nonce[OPSLET_SEC_AEAD_NONCE_SIZE];
+                opslet_chacha20_ctx_t chacha;
+                dec_ok = false;
+                if (opslet_sec_http_derive_resp_key(
+                        g_hc.cfg->token, strlen(g_hc.cfg->token),
+                        g_hc.cfg->node_id, strlen(g_hc.cfg->node_id),
+                        g_hc.poll_req_nonce, resp_nonce, key, nonce) == 0) {
+                    dec_buf = (char *) malloc(body_len + 1u);
+                    if (dec_buf != NULL) {
+                        opslet_chacha20_init(&chacha, key, nonce, 0u);
+                        if (opslet_chacha20_update(&chacha, (const uint8_t *) hm->body.buf,
+                                                   (uint8_t *) dec_buf, body_len) == 0) {
+                            dec_buf[body_len] = '\0';
+                            body_ptr = dec_buf;
+                            dec_ok = true;
+                        }
+                        opslet_chacha20_wipe(&chacha);
+                    }
+                    opslet_sec_wipe(key, sizeof(key));
+                    opslet_sec_wipe(nonce, sizeof(nonce));
+                }
+            }
+            if (!dec_ok) {
+                free(dec_buf);
+                g_hc.poll_skew_retried = false;
+                poll_schedule_backoff(now_ms);
+                c->is_closing = 1;
+                return;
+            }
             g_hc.poll_skew_retried = false;
 
-            if (opslet_json_get_u32(hm->body.buf, hm->body.len, "interval_ms",
+            if (opslet_json_get_u32(body_ptr, body_len, "interval_ms",
                                     &srv_interval) == OPSLET_OK &&
                 srv_interval >= 100u && srv_interval <= 86400000u) {
                 g_hc.idle_interval_ms = srv_interval;
             }
 
-            (void) opslet_json_iter_array(hm->body.buf, hm->body.len, "messages",
+            (void) opslet_json_iter_array(body_ptr, body_len, "messages",
                                           poll_msg_cb, &msg_count);
+            free(dec_buf);
 
             g_hc.poll_backoff_ms = HTTP_CLI_RETRY_MIN_MS;
             if (msg_count > 0u) {
@@ -493,14 +590,11 @@ static void reply_ev_handler(struct mg_connection *c, int ev, void *ev_data) {
                 return;
             }
         }
-        if (!write_http_request_head(c, "POST", url, "application/json",
-                                     g_hc.reply_req_body, g_hc.reply_req_len, NULL, false,
-                                     g_hc.reply_req_nonce,
-                                     g_hc.reply_req_path, sizeof(g_hc.reply_req_path))) {
+        if (!write_http_request(c, "POST", url, "application/json",
+                                g_hc.reply_req_body, g_hc.reply_req_len, NULL, false,
+                                g_hc.reply_req_nonce,
+                                g_hc.reply_req_path, sizeof(g_hc.reply_req_path))) {
             return;
-        }
-        if (g_hc.reply_req_len > 0u && g_hc.reply_req_body != NULL) {
-            mg_send(c, g_hc.reply_req_body, g_hc.reply_req_len);
         }
     } else if (ev == MG_EV_READ || ev == MG_EV_WRITE) {
         g_hc.reply_last_ms = pal_time_ms();
@@ -518,7 +612,7 @@ static void reply_ev_handler(struct mg_connection *c, int ev, void *ev_data) {
         now_ms = pal_time_ms();
         g_hc.reply_last_ms = now_ms;
         sig_ok = http_cli_verify_resp(hm, "POST", g_hc.reply_req_path,
-                                      g_hc.reply_req_nonce, true, NULL, &calibrated);
+                                      g_hc.reply_req_nonce, true, NULL, NULL, &calibrated);
         if (sig_ok && status >= 200 && status < 300) {
             reply_drop_inflight();
             g_hc.reply_skew_retried = false;
@@ -623,16 +717,10 @@ static void frames_retry_or_drop_exec(uint64_t now_ms, bool retryable) {
 static bool frames_send_current(struct mg_connection *c) {
     char url[640];
     build_endpoint_url("/v1/agent/frames", url, sizeof(url));
-    if (!write_http_request_head(c, "POST", url, "application/octet-stream",
-                                 g_hc.frames_inflight, g_hc.frames_inflight_len, NULL, true,
-                                 g_hc.frames_req_nonce,
-                                 g_hc.frames_req_path, sizeof(g_hc.frames_req_path))) {
-        return false;
-    }
-    if (g_hc.frames_inflight_len > 0u && g_hc.frames_inflight != NULL) {
-        mg_send(c, g_hc.frames_inflight, g_hc.frames_inflight_len);
-    }
-    return true;
+    return write_http_request(c, "POST", url, "application/octet-stream",
+                              g_hc.frames_inflight, g_hc.frames_inflight_len, NULL, true,
+                              g_hc.frames_req_nonce,
+                              g_hc.frames_req_path, sizeof(g_hc.frames_req_path));
 }
 
 static void frames_ev_handler(struct mg_connection *c, int ev, void *ev_data) {
@@ -668,7 +756,7 @@ static void frames_ev_handler(struct mg_connection *c, int ev, void *ev_data) {
         g_hc.frames_handled = true;
         g_hc.frames_reused = false;
         sig_ok = http_cli_verify_resp(hm, "POST", g_hc.frames_req_path,
-                                      g_hc.frames_req_nonce, true, NULL, &calibrated);
+                                      g_hc.frames_req_nonce, true, NULL, NULL, &calibrated);
         ok = sig_ok && (status >= 200 && status < 300);
 
         if (sig_ok && status == 401 && calibrated && !g_hc.frames_skew_retried) {
@@ -863,6 +951,7 @@ static void pull_pop_front(void) {
     if (g_hc.pull_count == 0u) {
         return;
     }
+    opslet_chacha20_wipe(&g_hc.pull_q[0].chacha);
     if (g_hc.pull_count > 1u) {
         memmove(&g_hc.pull_q[0], &g_hc.pull_q[1],
                 (g_hc.pull_count - 1u) * sizeof(file_pull_job_t));
@@ -894,17 +983,42 @@ static bool pull_verify_chunk_sha(file_pull_job_t *job) {
     return opslet_sec_ct_equal(actual, job->expected_chunk_sha, 64u);
 }
 
+static int pull_process_wire_bytes(file_pull_job_t *job, const uint8_t *data, size_t len) {
+    if (job->expected_chunk_sha[0] != '\0') {
+        opslet_sha256_update(&job->chunk_sha_ctx, data, len);
+    }
+    if (!job->crypto_active) {
+        return file_xfer_http_pull_write(job->xfer_id, data, len);
+    }
+    {
+        size_t off = 0u;
+        while (off < len) {
+            size_t chunk = len - off;
+            int wrc;
+            if (chunk > sizeof(s_pull_dec_buf)) {
+                chunk = sizeof(s_pull_dec_buf);
+            }
+            if (opslet_chacha20_update(&job->chacha, data + off, s_pull_dec_buf, chunk) != 0) {
+                return -1;
+            }
+            wrc = file_xfer_http_pull_write(job->xfer_id, s_pull_dec_buf, chunk);
+            if (wrc != 0) {
+                return wrc;
+            }
+            off += chunk;
+        }
+    }
+    return 0;
+}
+
 static int pull_chunk_write_cb(void *ctx, const uint8_t *data, size_t len) {
     file_pull_job_t *job = (file_pull_job_t *) ctx;
-    int wrc = file_xfer_http_pull_write(job->xfer_id, data, len);
+    int wrc = pull_process_wire_bytes(job, data, len);
     if (wrc != 0) {
         if (wrc == -2) {
             job->size_err = true;
         }
         return -1;
-    }
-    if (job->expected_chunk_sha[0] != '\0') {
-        opslet_sha256_update(&job->chunk_sha_ctx, data, len);
     }
     job->resp_received += (uint64_t) len;
     job->offset += (uint64_t) len;
@@ -916,6 +1030,8 @@ static void pull_finish_slice(struct mg_connection *c, file_pull_job_t *job, boo
     bool can_keep_alive;
     uint64_t confirmed = 0u;
 
+    opslet_chacha20_wipe(&job->chacha);
+    job->crypto_active = false;
     if (!pull_verify_chunk_sha(job)) {
         if (file_xfer_http_pull_rollback_slice(job->xfer_id, &confirmed) != 0) {
             file_xfer_http_pull_abort(job->xfer_id, OPSLET_ERR_INTERNAL_ERROR,
@@ -1038,7 +1154,7 @@ static void pull_consume_recv(struct mg_connection *c) {
             }
         }
         if (take > 0u) {
-            int wrc = file_xfer_http_pull_write(job->xfer_id, c->recv.buf, take);
+            int wrc = pull_process_wire_bytes(job, c->recv.buf, take);
             if (wrc != 0) {
                 file_xfer_http_pull_abort(job->xfer_id,
                                           wrc == -2 ? OPSLET_ERR_BAD_REQUEST
@@ -1050,9 +1166,6 @@ static void pull_consume_recv(struct mg_connection *c) {
                 c->recv.len = 0u;
                 c->is_closing = 1;
                 return;
-            }
-            if (job->expected_chunk_sha[0] != '\0') {
-                opslet_sha256_update(&job->chunk_sha_ctx, c->recv.buf, take);
             }
             job->resp_received += (uint64_t) take;
             job->offset += (uint64_t) take;
@@ -1087,8 +1200,8 @@ static bool pull_send_range_req(struct mg_connection *c, file_pull_job_t *job) {
         snprintf(range_hdr, sizeof(range_hdr), "Range: bytes=%llu-%llu\r\n",
                  (unsigned long long) job->offset, (unsigned long long) end);
     }
-    return write_http_request_head(c, "GET", url, NULL, NULL, 0u, range_hdr, true,
-                                   job->req_nonce, job->req_path, sizeof(job->req_path));
+    return write_http_request(c, "GET", url, NULL, NULL, 0u, range_hdr, true,
+                              job->req_nonce, job->req_path, sizeof(job->req_path));
 }
 
 /* Reverse-HTTP file PUT pull handler: fetches file data from console via
@@ -1157,12 +1270,14 @@ static void pull_ev_handler(struct mg_connection *c, int ev, void *ev_data) {
         job->is_chunked = false;
         opslet_http_chunk_init(&job->chunk_dec, false);
         opslet_sha256_init(&job->chunk_sha_ctx);
+        opslet_chacha20_wipe(&job->chacha);
+        job->crypto_active = false;
         job->expected_chunk_sha[0] = '\0';
         job->full_stream = false;
 
         if (status == 416 && !job->has_total && job->expected_size == 0u) {
             bool sig_ok = http_cli_verify_resp(hm, "GET", job->req_path, job->req_nonce,
-                                               false, job->expected_chunk_sha, NULL);
+                                               false, job->expected_chunk_sha, NULL, NULL);
             mg_iobuf_del(&c->recv, 0, head_len);
             if (!sig_ok) {
                 file_xfer_http_pull_abort(job->xfer_id, OPSLET_ERR_UNAUTHORIZED,
@@ -1199,15 +1314,38 @@ static void pull_ev_handler(struct mg_connection *c, int ev, void *ev_data) {
             return;
         }
 
-        if (!http_cli_verify_resp(hm, "GET", job->req_path, job->req_nonce,
-                                  false, job->expected_chunk_sha, NULL)) {
-            mg_iobuf_del(&c->recv, 0, head_len);
-            file_xfer_http_pull_abort(job->xfer_id, OPSLET_ERR_UNAUTHORIZED,
-                                      "invalid file response signature");
-            pull_pop_front();
-            g_hc.pull_conn_xfer_id[0] = '\0';
-            c->is_closing = 1;
-            return;
+        {
+            char resp_nonce[33];
+            if (!http_cli_verify_resp(hm, "GET", job->req_path, job->req_nonce,
+                                      false, job->expected_chunk_sha, resp_nonce, NULL)) {
+                mg_iobuf_del(&c->recv, 0, head_len);
+                file_xfer_http_pull_abort(job->xfer_id, OPSLET_ERR_UNAUTHORIZED,
+                                          "invalid file response signature");
+                pull_pop_front();
+                g_hc.pull_conn_xfer_id[0] = '\0';
+                c->is_closing = 1;
+                return;
+            }
+            if (g_hc.cfg != NULL && g_hc.cfg->encrypt) {
+                uint8_t key[OPSLET_SEC_KEY_SIZE];
+                uint8_t nonce[OPSLET_SEC_AEAD_NONCE_SIZE];
+                if (opslet_sec_http_derive_resp_key(
+                        g_hc.cfg->token, strlen(g_hc.cfg->token),
+                        g_hc.cfg->node_id, strlen(g_hc.cfg->node_id),
+                        job->req_nonce, resp_nonce, key, nonce) != 0) {
+                    mg_iobuf_del(&c->recv, 0, head_len);
+                    file_xfer_http_pull_abort(job->xfer_id, OPSLET_ERR_INTERNAL_ERROR,
+                                              "crypto init error");
+                    pull_pop_front();
+                    g_hc.pull_conn_xfer_id[0] = '\0';
+                    c->is_closing = 1;
+                    return;
+                }
+                opslet_chacha20_init(&job->chacha, key, nonce, 0u);
+                opslet_sec_wipe(key, sizeof(key));
+                opslet_sec_wipe(nonce, sizeof(nonce));
+                job->crypto_active = true;
+            }
         }
 
         hdr_mtime = mg_http_get_header(hm, "X-File-Mtime");
@@ -1294,7 +1432,7 @@ static void pull_ev_handler(struct mg_connection *c, int ev, void *ev_data) {
             file_pull_job_t *job = &g_hc.pull_q[0];
             bool calibrated = false;
             bool sig_ok = http_cli_verify_resp(hm, "GET", job->req_path, job->req_nonce,
-                                               true, NULL, &calibrated);
+                                               true, NULL, NULL, &calibrated);
             if (sig_ok && calibrated && !job->skew_retried) {
                 job->skew_retried = true;
                 job->retry_pending = true;
@@ -1329,6 +1467,8 @@ static void pull_ev_handler(struct mg_connection *c, int ev, void *ev_data) {
             }
             if (matched) {
                 file_pull_job_t *job = &g_hc.pull_q[0];
+                opslet_chacha20_wipe(&job->chacha);
+                job->crypto_active = false;
                 if (!file_xfer_http_pull_is_active(job->xfer_id)) {
                     pull_pop_front();
                 } else if (job->retry_pending) {
@@ -1462,6 +1602,7 @@ static void http_cli_abort_file(transport_channel_t *ch, const char *xfer_id) {
     }
     for (i = 0; i < g_hc.pull_count; i++) {
         if (strcmp(g_hc.pull_q[i].xfer_id, xfer_id) == 0) {
+            opslet_chacha20_wipe(&g_hc.pull_q[i].chacha);
             if (i == 0u && g_hc.pull_conn != NULL) {
                 g_hc.pull_conn_xfer_id[0] = '\0';
                 g_hc.pull_conn->is_closing = 1;
@@ -1777,6 +1918,11 @@ static void http_client_shutdown(void) {
     for (i = 0; i < g_hc.reply_count; i++) {
         free(g_hc.reply_q[i].json);
     }
+#if OPSLET_ENABLE_FILE_XFER
+    for (i = 0; i < g_hc.pull_count; i++) {
+        opslet_chacha20_wipe(&g_hc.pull_q[i].chacha);
+    }
+#endif
     memset(&g_hc, 0, sizeof(g_hc));
 }
 

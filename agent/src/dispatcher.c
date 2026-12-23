@@ -302,8 +302,9 @@ opslet_sec_http_rc_t dispatcher_verify_http_req(const struct mg_http_message *hm
         }
     }
 
-    return opslet_sec_http_verify_req(
+    return opslet_sec_http_verify_req_ex(
         g_disp.cfg->token, strlen(g_disp.cfg->token),
+        g_disp.cfg->encrypt,
         hm->method.buf, hm->method.len,
         hm->uri.buf, hm->uri.len,
         hm->query.buf, hm->query.len,
@@ -320,12 +321,14 @@ opslet_sec_http_rc_t dispatcher_verify_http_req(const struct mg_http_message *hm
         out_ctx);
 }
 
-int dispatcher_sign_http_resp(int http_status,
-                              const opslet_sec_http_req_ctx_t *req_ctx,
-                              const char *body, size_t body_len,
-                              const char *body_sha256_hex,
-                              bool include_server_ts,
-                              char *out_hdrs, size_t out_cap) {
+int dispatcher_sign_http_resp_ex(int http_status,
+                                 const opslet_sec_http_req_ctx_t *req_ctx,
+                                 const char *body, size_t body_len,
+                                 const char *body_sha256_hex,
+                                 bool include_server_ts,
+                                 const char *preset_resp_nonce_hex,
+                                 char out_resp_nonce_hex[33],
+                                 char *out_hdrs, size_t out_cap) {
     char computed_sha[65];
     const char *sha_use;
 
@@ -344,11 +347,23 @@ int dispatcher_sign_http_resp(int http_status,
         opslet_sec_sha256_hex(body, body_len, computed_sha);
         sha_use = computed_sha;
     }
-    return opslet_sec_http_format_resp_headers(
+    return opslet_sec_http_format_resp_headers_ex(
         g_disp.cfg->token, strlen(g_disp.cfg->token),
         http_status, req_ctx, sha_use,
         pal_wall_time_ms(), include_server_ts,
+        preset_resp_nonce_hex, out_resp_nonce_hex,
         out_hdrs, out_cap);
+}
+
+int dispatcher_sign_http_resp(int http_status,
+                              const opslet_sec_http_req_ctx_t *req_ctx,
+                              const char *body, size_t body_len,
+                              const char *body_sha256_hex,
+                              bool include_server_ts,
+                              char *out_hdrs, size_t out_cap) {
+    return dispatcher_sign_http_resp_ex(http_status, req_ctx, body, body_len,
+                                        body_sha256_hex, include_server_ts,
+                                        NULL, NULL, out_hdrs, out_cap);
 }
 
 static void append_cap(opslet_jbuf_t *jb, bool *first, const char *cap) {

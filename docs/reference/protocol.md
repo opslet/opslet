@@ -158,8 +158,8 @@ Over WebSocket, MQTT, and Reverse streaming file transfers, the data plane uses 
 Record layout: `20B Header (BE) || payload || 16B truncated HMAC-SHA256` (total overhead `36B`):
 
 - `0..1`: `magic` fixed `"OS"` (`0x4F 0x53`)
-- `2`: `ver_alg` fixed `0x11` (v1 + HMAC-SHA256-128)
-- `3`: `flags` (high 5 bits must be `0`; low 3 bits are record type: `0x01 AUTH_INIT`, `0x02 AUTH_RESP`, `0x03 AUTH_RESET`, `0x04 DATA_CTRL`, `0x05 DATA_FRAME`)
+- `2`: `ver_alg`: `0x11` (v1 + HMAC-SHA256-128 plaintext) or `0x12` (v1 + RFC 8439 `ChaCha20-Poly1305` AEAD when `--encrypt` is enabled)
+- `3`: `flags` (high 5 bits must be `0`; low 3 bits are record type: `0x01 AUTH_INIT`, `0x02 AUTH_RESP`, `0x03 AUTH_RESET`, `0x04 DATA_CTRL`, `0x05 DATA_FRAME`, `0x06 STATUS` for encrypted MQTT `status`/LWT)
 - `4..11`: `sid` (u64 BE, derived via HKDF after handshake; forced to `1` if `0`)
 - `12..19`: `seq` (u64 BE, strictly incrementing from `1` for data frames; receiver maintains a 64-bit sliding anti-replay window and **verifies MAC before advancing the window**)
 - MAC input: `u16be(len(AAD)) || AAD || hdr_20B || payload`
@@ -174,3 +174,11 @@ Record layout: `20B Header (BE) || payload || 16B truncated HMAC-SHA256` (total 
 - The 2-step handshake (`AUTH_INIT` / `AUTH_RESP`) authenticates with `SK` and derives `sid (8B) || K_c2a (32B) || K_a2c (32B)` via `HKDF-SHA256(salt=nonce_init||nonce_resp, ikm=SK, info="opslet-sec-v1|"||channel_id)`. The responder keeps a 4-slot `pending` pool (15s TTL) and promotes a session to `active` only upon receiving a business frame with a valid MAC and `seq >= 1`. During promotion, any existing `active` session moves into a `prev` grace slot (15s TTL) to continue accepting in-flight frames from the previous session for seamless rotation.
   - Handshake direction: Under Direct WS and MQTT, the controller initiates `AUTH_INIT` (for MQTT, the payload must carry a non-empty target `node_id`, and the agent verifies that payload, topic, and local `node_id` all match). Under Reverse WS, the agent initiates `AUTH_INIT`.
   - MQTT self-healing: When a slot is missing or `unwrap_data` returns `UNKNOWN_SID`, the agent sends a rate-limited `AUTH_RESET` signed with `SK` and the uplink control AAD (`flags = 0x03, sid = sid_old, seq = 0, payload = 16B random`). After verifying `flags`/`seq`/`sid`/`payload_len`/`SK MAC`, the controller clears stale pending calls and re-handshakes.
+
+### 6.3 Optional Payload Encryption (`encrypt = true`)
+
+Disabled by default (`ver_alg = 0x11` / `OPSLET-HMAC-SHA256`). When enabled on both sides (strict mode match, zero downgrade):
+
+- **WS / MQTT data frames (`ver_alg = 0x12`)**: Handshake (`AUTH_INIT`/`AUTH_RESP`/`AUTH_RESET`) carries `ver_alg = 0x12` and remains authenticated with `SK` via `HMAC-SHA256-128`. Session keys are derived with `info = "opslet-sec-v1-aead|" || channel_id`. `DATA_CTRL` (`0x04`) and `DATA_FRAME` (`0x05`) replace the 16B HMAC with RFC 8439 `ChaCha20-Poly1305` (`0B` extra overhead), `nonce = 0x00000000 || be64(seq)`, `AAD = u16be(len(ctx_aad)) || ctx_aad || hdr_20B`.
+- **MQTT `status` & LWT (`ver_alg = 0x12, flags = 0x06`)**: 20B header (`"OS"`, `0x12`, `0x06`, 16B CSPRNG `status_salt`) + ciphertext + 16B Poly1305 tag (valid length `37..1024B`). Key/nonce derived via `HKDF-SHA256(salt=status_salt, ikm=SK, info="opslet-mqtt-status-v1-aead|" || full_status_topic, 44B)`; `AAD = u16be(len("mqtt:status:" || topic)) || "mqtt:status:" || topic || hdr_20B`.
+- **HTTP (`OPSLET-HMAC-SHA256-ENC`)**: Request/response canonical domain lines switch to `opslet-http-req-enc-v1` / `opslet-http-resp-enc-v1`; `X-Opslet-Content-Sha256` hashes wire ciphertext; non-empty bodies use `Content-Type: application/octet-stream` and RFC 8439 streaming `ChaCha20` (`counter = 0`) keyed via `HKDF-SHA256(salt=req_nonce_bytes, ikm=SK, info="opslet-http-enc-req-v1|" || node_id, 44B)` (requests) and `HKDF-SHA256(salt=req_nonce_bytes || resp_nonce_bytes, ikm=SK, info="opslet-http-enc-resp-v1|" || node_id, 44B)` (responses). All implementations enforce an explicit 32-bit block-counter byte limit (`fail-closed`).

@@ -76,6 +76,13 @@ struct file_http_conn {
     uint64_t                     get_send_len;
     uint64_t                     get_hash_remaining;
     uint64_t                     get_remaining;
+
+    /* HTTP payload encryption state (PUT decrypt / GET prehash+send encrypt) */
+    bool                         crypto_active;
+    opslet_chacha20_ctx_t        chacha;
+    uint8_t                      get_key[OPSLET_SEC_KEY_SIZE];
+    uint8_t                      get_nonce[OPSLET_SEC_AEAD_NONCE_SIZE];
+    char                         get_resp_nonce[33];
 };
 
 /* Event-loop single-threaded scratch buffers to avoid large stack frames on embedded targets */
@@ -165,6 +172,9 @@ static void free_http_conn(file_http_conn_t **slot) {
             file_xfer_http_slot_release();
         }
     }
+    opslet_chacha20_wipe(&st->chacha);
+    opslet_sec_wipe(st->get_key, sizeof(st->get_key));
+    opslet_sec_wipe(st->get_nonce, sizeof(st->get_nonce));
     free(st);
     *slot = NULL;
 }
@@ -205,7 +215,7 @@ bool file_http_is_upload_seg_uri(struct mg_str uri, char *upload_id_out, size_t 
     return true;
 }
 
-void file_http_handle_upload_init(struct mg_connection *c, struct mg_http_message *hm,
+void file_http_handle_upload_init(struct mg_connection *c, const char *req_body, size_t req_body_len,
                                   const opslet_sec_http_req_ctx_t *req_ctx) {
     char path_raw[1024];
     char resume_id_in[33];
@@ -227,21 +237,21 @@ void file_http_handle_upload_init(struct mg_connection *c, struct mg_http_messag
     resume_id_in[0] = '\0';
     err_msg[0] = '\0';
 
-    if (opslet_json_get_str(hm->body.buf, hm->body.len, "path", path_raw, sizeof(path_raw)) != OPSLET_OK ||
+    if (opslet_json_get_str(req_body, req_body_len, "path", path_raw, sizeof(path_raw)) != OPSLET_OK ||
         path_raw[0] == '\0') {
         send_err_reply(c, 400, req_ctx, false, OPSLET_ERR_BAD_REQUEST, "path is required", false);
         return;
     }
-    if (opslet_json_get_u64(hm->body.buf, hm->body.len, "size", &size) == OPSLET_OK) {
+    if (opslet_json_get_u64(req_body, req_body_len, "size", &size) == OPSLET_OK) {
         has_size = true;
     }
-    (void) opslet_json_get_u64(hm->body.buf, hm->body.len, "mtime_ms", &mtime_ms);
-    if (opslet_json_get_u32(hm->body.buf, hm->body.len, "mode", &mode_val) == OPSLET_OK) {
+    (void) opslet_json_get_u64(req_body, req_body_len, "mtime_ms", &mtime_ms);
+    if (opslet_json_get_u32(req_body, req_body_len, "mode", &mode_val) == OPSLET_OK) {
         has_mode = true;
     }
-    (void) opslet_json_get_bool(hm->body.buf, hm->body.len, "overwrite", &overwrite);
-    (void) opslet_json_get_u32(hm->body.buf, hm->body.len, "segment_size", &seg_size_req);
-    (void) opslet_json_get_str(hm->body.buf, hm->body.len, "resume_id",
+    (void) opslet_json_get_bool(req_body, req_body_len, "overwrite", &overwrite);
+    (void) opslet_json_get_u32(req_body, req_body_len, "segment_size", &seg_size_req);
+    (void) opslet_json_get_str(req_body, req_body_len, "resume_id",
                                resume_id_in, sizeof(resume_id_in));
 
     rc = file_xfer_http_upload_init(path_raw, has_size, size, mtime_ms, has_mode, mode_val, overwrite,
@@ -260,7 +270,7 @@ void file_http_handle_upload_init(struct mg_connection *c, struct mg_http_messag
     http_server_reply_json_signed(c, 200, req_ctx, false, body, strlen(body), false);
 }
 
-void file_http_handle_upload_commit(struct mg_connection *c, struct mg_http_message *hm,
+void file_http_handle_upload_commit(struct mg_connection *c, const char *req_body, size_t req_body_len,
                                     const opslet_sec_http_req_ctx_t *req_ctx,
                                     const char *upload_id) {
     uint64_t final_size = 0u;
@@ -272,11 +282,11 @@ void file_http_handle_upload_commit(struct mg_connection *c, struct mg_http_mess
     char body[160];
 
     err_msg[0] = '\0';
-    if (opslet_json_get_u64(hm->body.buf, hm->body.len, "size", &final_size) != OPSLET_OK) {
+    if (opslet_json_get_u64(req_body, req_body_len, "size", &final_size) != OPSLET_OK) {
         send_err_reply(c, 400, req_ctx, false, OPSLET_ERR_BAD_REQUEST, "size is required", false);
         return;
     }
-    if (opslet_json_get_u64(hm->body.buf, hm->body.len, "mtime_ms", &final_mtime_ms) == OPSLET_OK) {
+    if (opslet_json_get_u64(req_body, req_body_len, "mtime_ms", &final_mtime_ms) == OPSLET_OK) {
         has_mtime = true;
     }
 
@@ -372,16 +382,39 @@ static bool put_seg_check_bounds(file_http_conn_t *st, size_t add_len) {
     return true;
 }
 
+static int put_write_wire_bytes(file_http_conn_t *st, const uint8_t *data, size_t len) {
+    opslet_sha256_update(&st->sha_ctx, data, len);
+    if (!st->crypto_active) {
+        return (fwrite(data, 1, len, st->fp) == len) ? 0 : -1;
+    }
+    {
+        size_t off = 0u;
+        while (off < len) {
+            size_t chunk = len - off;
+            if (chunk > sizeof(s_io_buf)) {
+                chunk = sizeof(s_io_buf);
+            }
+            if (opslet_chacha20_update(&st->chacha, data + off, s_io_buf, chunk) != 0) {
+                return -1;
+            }
+            if (fwrite(s_io_buf, 1, chunk, st->fp) != chunk) {
+                return -1;
+            }
+            off += chunk;
+        }
+    }
+    return 0;
+}
+
 static int file_http_put_chunk_cb(void *ctx, const uint8_t *data, size_t len) {
     file_http_conn_t *st = (file_http_conn_t *) ctx;
     if (!put_seg_check_bounds(st, len)) {
         st->size_exceeded = true;
         return -1;
     }
-    if (fwrite(data, 1, len, st->fp) != len) {
+    if (put_write_wire_bytes(st, data, len) != 0) {
         return -1;
     }
-    opslet_sha256_update(&st->sha_ctx, data, len);
     st->bytes_received += (uint64_t) len;
     return 0;
 }
@@ -445,13 +478,12 @@ static void process_put_recv(struct mg_connection *c, file_http_conn_t **slot) {
             free_http_conn(slot);
             return;
         }
-        if (fwrite(c->recv.buf, 1, take, st->fp) != take) {
+        if (put_write_wire_bytes(st, c->recv.buf, take) != 0) {
             const opslet_sec_http_req_ctx_t *rctx = st->has_req_ctx ? &st->req_ctx : NULL;
             send_err_reply_close(c, 500, rctx, false, OPSLET_ERR_INTERNAL_ERROR, "disk write error");
             free_http_conn(slot);
             return;
         }
-        opslet_sha256_update(&st->sha_ctx, c->recv.buf, take);
         st->bytes_received += (uint64_t) take;
         mg_iobuf_del(&c->recv, 0, take);
     }
@@ -618,6 +650,23 @@ bool file_http_try_start_put(struct mg_connection *c, struct mg_http_message *hm
     st->content_length = content_len;
     opslet_http_chunk_init(&st->chunk_dec, false);
     opslet_sha256_init(&st->sha_ctx);
+    if (st->req_ctx.encrypted) {
+        uint8_t key[OPSLET_SEC_KEY_SIZE];
+        uint8_t nonce[OPSLET_SEC_AEAD_NONCE_SIZE];
+        if (cfg == NULL ||
+            opslet_sec_http_derive_req_key(
+                cfg->token, strlen(cfg->token),
+                st->req_ctx.node_id, strlen(st->req_ctx.node_id),
+                st->req_ctx.req_nonce, key, nonce) != 0) {
+            free_http_conn(&st);
+            send_err_reply_close(c, 500, rctx, false, OPSLET_ERR_INTERNAL_ERROR, "crypto init error");
+            return true;
+        }
+        opslet_chacha20_init(&st->chacha, key, nonce, 0u);
+        opslet_sec_wipe(key, sizeof(key));
+        opslet_sec_wipe(nonce, sizeof(nonce));
+        st->crypto_active = true;
+    }
 
     *slot = st;
 
@@ -710,6 +759,13 @@ static void pump_get_send(struct mg_connection *c, file_http_conn_t **slot) {
             c->is_closing = 1;
             return;
         }
+        if (st->crypto_active &&
+            opslet_chacha20_update(&st->chacha, s_io_buf, s_io_buf, nread) != 0) {
+            free_http_conn(slot);
+            c->is_resp = 0;
+            c->is_closing = 1;
+            return;
+        }
         if (!mg_send(c, s_io_buf, nread)) {
             free_http_conn(slot);
             c->is_resp = 0;
@@ -740,8 +796,9 @@ static void send_get_headers_and_start(struct mg_connection *c, file_http_conn_t
     http_server_build_cors_hdrs(cors, sizeof(cors), false);
     sig_hdrs[0] = '\0';
     if (!st->has_req_ctx ||
-        dispatcher_sign_http_resp(http_status, &st->req_ctx, NULL, 0u, sha_use,
-                                  false, sig_hdrs, sizeof(sig_hdrs)) <= 0) {
+        dispatcher_sign_http_resp_ex(http_status, &st->req_ctx, NULL, 0u, sha_use,
+                                     false, st->crypto_active ? st->get_resp_nonce : NULL,
+                                     NULL, sig_hdrs, sizeof(sig_hdrs)) <= 0) {
         free_http_conn(slot);
         c->is_resp = 0;
         mg_http_reply(c, 500, "Connection: close\r\n", "internal error\n");
@@ -822,6 +879,15 @@ static void pump_get_prehash(struct mg_connection *c, file_http_conn_t **slot) {
             free_http_conn(slot);
             return;
         }
+        if (st->crypto_active &&
+            opslet_chacha20_update(&st->chacha, s_io_buf, s_io_buf, nread) != 0) {
+            const opslet_sec_http_req_ctx_t *rctx = st->has_req_ctx ? &st->req_ctx : NULL;
+            c->is_resp = 0;
+            send_err_reply_close(c, 500, rctx, false, OPSLET_ERR_INTERNAL_ERROR,
+                                 "crypto error during prehash");
+            free_http_conn(slot);
+            return;
+        }
         opslet_sha256_update(&st->sha_ctx, s_io_buf, nread);
         st->get_hash_remaining -= (uint64_t) nread;
         budget -= nread;
@@ -838,6 +904,9 @@ static void pump_get_prehash(struct mg_connection *c, file_http_conn_t **slot) {
             send_err_reply_close(c, 500, rctx, false, OPSLET_ERR_INTERNAL_ERROR, "seek failed");
             free_http_conn(slot);
             return;
+        }
+        if (st->crypto_active) {
+            opslet_chacha20_init(&st->chacha, st->get_key, st->get_nonce, 0u);
         }
         send_get_headers_and_start(c, slot, hex);
     }
@@ -996,6 +1065,22 @@ void file_http_start_get(struct mg_connection *c, struct mg_http_message *hm,
     if (send_len == 0u) {
         send_get_headers_and_start(c, slot, OPSLET_SEC_EMPTY_SHA256_HEX);
         return;
+    }
+
+    if (st->has_req_ctx && st->req_ctx.encrypted) {
+        if (cfg == NULL ||
+            opslet_sec_gen_nonce_hex(st->get_resp_nonce) != 0 ||
+            opslet_sec_http_derive_resp_key(
+                cfg->token, strlen(cfg->token),
+                st->req_ctx.node_id, strlen(st->req_ctx.node_id),
+                st->req_ctx.req_nonce, st->get_resp_nonce,
+                st->get_key, st->get_nonce) != 0) {
+            free_http_conn(slot);
+            send_err_reply_close(c, 500, req_ctx, false, OPSLET_ERR_INTERNAL_ERROR, "crypto init error");
+            return;
+        }
+        opslet_chacha20_init(&st->chacha, st->get_key, st->get_nonce, 0u);
+        st->crypto_active = true;
     }
 
     prehash_set_active(st, true);

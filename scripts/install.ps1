@@ -50,7 +50,9 @@ param(
     [string]$TlsClientCert,
     [string]$TlsClientKey,
     [switch]$TlsInsecure,
-    [switch]$NoTlsInsecure
+    [switch]$NoTlsInsecure,
+    [switch]$Encrypt,
+    [switch]$NoEncrypt
 )
 
 Set-StrictMode -Version Latest
@@ -139,6 +141,7 @@ Agent config parameters written to opslet.conf (reuse OPSLET_* environment varia
   -TlsClientKey <path>         Client mTLS key PEM path (env: OPSLET_TLS_CLIENT_KEY)
   -TlsInsecure / -NoTlsInsecure
                                Skip outbound TLS cert verification (env: OPSLET_TLS_INSECURE)
+  -Encrypt / -NoEncrypt        Enable or disable optional payload encryption (env: OPSLET_ENCRYPT)
 '@
     [Console]::Out.WriteLine($helpText)
 }
@@ -900,6 +903,7 @@ if ($InstallCli -and $NoCli) { Exit-WithError 'cannot specify both -InstallCli a
 if ($Service -and $NoService) { Exit-WithError 'cannot specify both -Service and -NoService' }
 if ($AddPath -and $NoPath) { Exit-WithError 'cannot specify both -AddPath and -NoPath' }
 if ($TlsInsecure -and $NoTlsInsecure) { Exit-WithError 'cannot specify both -TlsInsecure and -NoTlsInsecure' }
+if ($Encrypt -and $NoEncrypt) { Exit-WithError 'cannot specify both -Encrypt and -NoEncrypt' }
 
 $effVersion = Get-EnvString -Name 'OPSLET_INSTALL_VERSION' -Default 'latest'
 if ($PSBoundParameters.ContainsKey('Version')) { $effVersion = $Version }
@@ -1042,6 +1046,21 @@ if ($NoTlsInsecure) { $cfgTlsInsecure = $false; $cfgTlsInsecureSrc = 2 }
 if ($cfgTlsInsecureSrc -gt 0) {
     $cfgValues['tls_insecure'] = if ($cfgTlsInsecure) { 'true' } else { 'false' }
     $cfgSources['tls_insecure'] = $cfgTlsInsecureSrc
+    $hasAnyCfgSet = $true
+}
+
+$cfgEncrypt = $null
+$cfgEncryptSrc = 0
+$envVal = Get-EnvString -Name 'OPSLET_ENCRYPT'
+if (-not [string]::IsNullOrEmpty($envVal)) {
+    $cfgEncrypt = ConvertTo-StrictBool -Name 'OPSLET_ENCRYPT' -Raw $envVal
+    $cfgEncryptSrc = 1
+}
+if ($Encrypt) { $cfgEncrypt = $true; $cfgEncryptSrc = 2 }
+if ($NoEncrypt) { $cfgEncrypt = $false; $cfgEncryptSrc = 2 }
+if ($cfgEncryptSrc -gt 0) {
+    $cfgValues['encrypt'] = if ($cfgEncrypt) { 'true' } else { 'false' }
+    $cfgSources['encrypt'] = $cfgEncryptSrc
     $hasAnyCfgSet = $true
 }
 

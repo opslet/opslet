@@ -88,6 +88,35 @@ void opslet_sec_hex_encode(const uint8_t *src, size_t src_len, char *out_hex) {
     out_hex[src_len * 2u] = '\0';
 }
 
+bool opslet_sec_hex_decode(const char *hex, size_t hex_len, uint8_t *out, size_t out_len) {
+    size_t i;
+    if (hex == NULL || out == NULL || hex_len != out_len * 2u) {
+        return false;
+    }
+    for (i = 0u; i < out_len; i++) {
+        unsigned char hi = (unsigned char) hex[i * 2u];
+        unsigned char lo = (unsigned char) hex[i * 2u + 1u];
+        uint8_t v_hi;
+        uint8_t v_lo;
+        if (hi >= '0' && hi <= '9') {
+            v_hi = (uint8_t) (hi - '0');
+        } else if (hi >= 'a' && hi <= 'f') {
+            v_hi = (uint8_t) (hi - 'a' + 10u);
+        } else {
+            return false;
+        }
+        if (lo >= '0' && lo <= '9') {
+            v_lo = (uint8_t) (lo - '0');
+        } else if (lo >= 'a' && lo <= 'f') {
+            v_lo = (uint8_t) (lo - 'a' + 10u);
+        } else {
+            return false;
+        }
+        out[i] = (uint8_t) ((v_hi << 4) | v_lo);
+    }
+    return true;
+}
+
 bool opslet_sec_valid_lower_hex(const char *s, size_t len, size_t expected_len) {
     size_t i;
     if (s == NULL || len != expected_len) {
@@ -688,24 +717,141 @@ bool opslet_sec_nonce_cache_check_and_add(opslet_sec_nonce_cache_t *cache,
  * HTTP Bidirectional Signing & Verification
  * ========================================================================= */
 
-bool opslet_sec_parse_auth_sig(const char *hdr_val, size_t hdr_len, char out_sig_hex[65]) {
-    const size_t expected_total = OPSLET_SEC_HTTP_SCHEME_LEN + 1u + 64u;
+bool opslet_sec_parse_auth_sig_ex(const char *hdr_val, size_t hdr_len,
+                                  bool *out_encrypted, char out_sig_hex[65]) {
+    const size_t plain_total = OPSLET_SEC_HTTP_SCHEME_LEN + 1u + 64u;
+    const size_t enc_total = OPSLET_SEC_HTTP_SCHEME_ENC_LEN + 1u + 64u;
+    size_t scheme_len;
+    bool is_enc;
+
     if (hdr_val == NULL || out_sig_hex == NULL) {
         return false;
     }
-    if (hdr_len != expected_total) {
+    if (hdr_len == plain_total &&
+        memcmp(hdr_val, OPSLET_SEC_HTTP_SCHEME, OPSLET_SEC_HTTP_SCHEME_LEN) == 0 &&
+        hdr_val[OPSLET_SEC_HTTP_SCHEME_LEN] == ' ') {
+        scheme_len = OPSLET_SEC_HTTP_SCHEME_LEN;
+        is_enc = false;
+    } else if (hdr_len == enc_total &&
+               memcmp(hdr_val, OPSLET_SEC_HTTP_SCHEME_ENC, OPSLET_SEC_HTTP_SCHEME_ENC_LEN) == 0 &&
+               hdr_val[OPSLET_SEC_HTTP_SCHEME_ENC_LEN] == ' ') {
+        scheme_len = OPSLET_SEC_HTTP_SCHEME_ENC_LEN;
+        is_enc = true;
+    } else {
         return false;
     }
-    if (memcmp(hdr_val, OPSLET_SEC_HTTP_SCHEME, OPSLET_SEC_HTTP_SCHEME_LEN) != 0 ||
-        hdr_val[OPSLET_SEC_HTTP_SCHEME_LEN] != ' ') {
+    if (!opslet_sec_valid_lower_hex(hdr_val + scheme_len + 1u, 64u, 64u)) {
         return false;
     }
-    if (!opslet_sec_valid_lower_hex(hdr_val + OPSLET_SEC_HTTP_SCHEME_LEN + 1u, 64u, 64u)) {
-        return false;
-    }
-    memcpy(out_sig_hex, hdr_val + OPSLET_SEC_HTTP_SCHEME_LEN + 1u, 64u);
+    memcpy(out_sig_hex, hdr_val + scheme_len + 1u, 64u);
     out_sig_hex[64] = '\0';
+    if (out_encrypted != NULL) {
+        *out_encrypted = is_enc;
+    }
     return true;
+}
+
+bool opslet_sec_parse_auth_sig(const char *hdr_val, size_t hdr_len, char out_sig_hex[65]) {
+    bool is_enc = false;
+    if (!opslet_sec_parse_auth_sig_ex(hdr_val, hdr_len, &is_enc, out_sig_hex)) {
+        return false;
+    }
+    return !is_enc;
+}
+
+int opslet_sec_http_derive_req_key(const char *sk, size_t sk_len,
+                                   const char *node_id, size_t node_id_len,
+                                   const char *req_nonce_hex,
+                                   uint8_t out_key[OPSLET_SEC_KEY_SIZE],
+                                   uint8_t out_nonce[OPSLET_SEC_AEAD_NONCE_SIZE]) {
+    uint8_t salt[OPSLET_SEC_NONCE_SIZE];
+    uint8_t prk[OPSLET_SEC_HMAC_SIZE];
+    uint8_t info[256];
+    uint8_t okm[OPSLET_SEC_KEY_SIZE + OPSLET_SEC_AEAD_NONCE_SIZE];
+    const char *prefix = "opslet-http-enc-req-v1|";
+    const size_t prefix_len = 23u;
+
+    if (sk == NULL || sk_len == 0u || req_nonce_hex == NULL ||
+        out_key == NULL || out_nonce == NULL) {
+        return -1;
+    }
+    if (node_id_len > 0u && (node_id == NULL || !opslet_sec_valid_node_id(node_id, node_id_len))) {
+        return -1;
+    }
+    if (prefix_len + node_id_len > sizeof(info)) {
+        return -1;
+    }
+    if (!opslet_sec_hex_decode(req_nonce_hex, strlen(req_nonce_hex), salt, sizeof(salt))) {
+        return -1;
+    }
+
+    opslet_sec_hkdf_extract(salt, sizeof(salt), (const uint8_t *) sk, sk_len, prk);
+    memcpy(info, prefix, prefix_len);
+    if (node_id_len > 0u) {
+        memcpy(info + prefix_len, node_id, node_id_len);
+    }
+    if (opslet_sec_hkdf_expand(prk, info, prefix_len + node_id_len, okm, sizeof(okm)) != 0) {
+        opslet_sec_wipe(salt, sizeof(salt));
+        opslet_sec_wipe(prk, sizeof(prk));
+        return -1;
+    }
+    memcpy(out_key, okm, OPSLET_SEC_KEY_SIZE);
+    memcpy(out_nonce, okm + OPSLET_SEC_KEY_SIZE, OPSLET_SEC_AEAD_NONCE_SIZE);
+
+    opslet_sec_wipe(salt, sizeof(salt));
+    opslet_sec_wipe(prk, sizeof(prk));
+    opslet_sec_wipe(okm, sizeof(okm));
+    return 0;
+}
+
+int opslet_sec_http_derive_resp_key(const char *sk, size_t sk_len,
+                                    const char *node_id, size_t node_id_len,
+                                    const char *req_nonce_hex,
+                                    const char *resp_nonce_hex,
+                                    uint8_t out_key[OPSLET_SEC_KEY_SIZE],
+                                    uint8_t out_nonce[OPSLET_SEC_AEAD_NONCE_SIZE]) {
+    uint8_t salt[OPSLET_SEC_NONCE_SIZE * 2u];
+    uint8_t prk[OPSLET_SEC_HMAC_SIZE];
+    uint8_t info[256];
+    uint8_t okm[OPSLET_SEC_KEY_SIZE + OPSLET_SEC_AEAD_NONCE_SIZE];
+    const char *prefix = "opslet-http-enc-resp-v1|";
+    const size_t prefix_len = 24u;
+
+    if (sk == NULL || sk_len == 0u || req_nonce_hex == NULL || resp_nonce_hex == NULL ||
+        out_key == NULL || out_nonce == NULL) {
+        return -1;
+    }
+    if (node_id_len > 0u && (node_id == NULL || !opslet_sec_valid_node_id(node_id, node_id_len))) {
+        return -1;
+    }
+    if (prefix_len + node_id_len > sizeof(info)) {
+        return -1;
+    }
+    if (!opslet_sec_hex_decode(req_nonce_hex, strlen(req_nonce_hex),
+                               salt, OPSLET_SEC_NONCE_SIZE) ||
+        !opslet_sec_hex_decode(resp_nonce_hex, strlen(resp_nonce_hex),
+                               salt + OPSLET_SEC_NONCE_SIZE, OPSLET_SEC_NONCE_SIZE)) {
+        opslet_sec_wipe(salt, sizeof(salt));
+        return -1;
+    }
+
+    opslet_sec_hkdf_extract(salt, sizeof(salt), (const uint8_t *) sk, sk_len, prk);
+    memcpy(info, prefix, prefix_len);
+    if (node_id_len > 0u) {
+        memcpy(info + prefix_len, node_id, node_id_len);
+    }
+    if (opslet_sec_hkdf_expand(prk, info, prefix_len + node_id_len, okm, sizeof(okm)) != 0) {
+        opslet_sec_wipe(salt, sizeof(salt));
+        opslet_sec_wipe(prk, sizeof(prk));
+        return -1;
+    }
+    memcpy(out_key, okm, OPSLET_SEC_KEY_SIZE);
+    memcpy(out_nonce, okm + OPSLET_SEC_KEY_SIZE, OPSLET_SEC_AEAD_NONCE_SIZE);
+
+    opslet_sec_wipe(salt, sizeof(salt));
+    opslet_sec_wipe(prk, sizeof(prk));
+    opslet_sec_wipe(okm, sizeof(okm));
+    return 0;
 }
 
 static void hmac_update_upper(opslet_hmac_sha256_t *ctx, const char *s, size_t len) {
@@ -750,21 +896,24 @@ static bool sec_canonical_field_valid(const char *s, size_t len) {
 }
 
 /* Compute canonical HTTP request HMAC-SHA256 signature:
- *   "opslet-http-req-v1\nMETHOD\npath\nraw_query\nnode_id\nts\nnonce\nbody_sha256" */
-int opslet_sec_http_sign_req(const char *sk, size_t sk_len,
-                             const char *method, size_t method_len,
-                             const char *path, size_t path_len,
-                             const char *raw_query, size_t raw_query_len,
-                             const char *node_id, size_t node_id_len,
-                             uint64_t req_ts,
-                             const char *req_nonce_hex,
-                             const char *content_sha256_hex,
-                             char out_sig_hex[65]) {
+ *   "opslet-http-req[-enc]-v1\nMETHOD\npath\nraw_query\nnode_id\nts\nnonce\nbody_sha256" */
+int opslet_sec_http_sign_req_ex(const char *sk, size_t sk_len,
+                                bool encrypt,
+                                const char *method, size_t method_len,
+                                const char *path, size_t path_len,
+                                const char *raw_query, size_t raw_query_len,
+                                const char *node_id, size_t node_id_len,
+                                uint64_t req_ts,
+                                const char *req_nonce_hex,
+                                const char *content_sha256_hex,
+                                char out_sig_hex[65]) {
     opslet_hmac_sha256_t ctx;
     uint8_t mac[OPSLET_SEC_HMAC_SIZE];
     char ts_buf[32];
     int ts_len;
     static const char nl = '\n';
+    const char *domain = encrypt ? "opslet-http-req-enc-v1" : "opslet-http-req-v1";
+    const size_t domain_len = encrypt ? 22u : 18u;
 
     if (sk == NULL || sk_len == 0 || method == NULL || method_len == 0 ||
         path == NULL || path_len == 0 || req_nonce_hex == NULL ||
@@ -786,7 +935,7 @@ int opslet_sec_http_sign_req(const char *sk, size_t sk_len,
     }
 
     opslet_hmac_sha256_init(&ctx, sk, sk_len);
-    hmac_update_line(&ctx, "opslet-http-req-v1", 18u);
+    hmac_update_line(&ctx, domain, domain_len);
     hmac_update_upper(&ctx, method, method_len);
     opslet_hmac_sha256_update(&ctx, &nl, 1u);
     hmac_update_line(&ctx, path, path_len);
@@ -802,19 +951,35 @@ int opslet_sec_http_sign_req(const char *sk, size_t sk_len,
     return 0;
 }
 
+int opslet_sec_http_sign_req(const char *sk, size_t sk_len,
+                             const char *method, size_t method_len,
+                             const char *path, size_t path_len,
+                             const char *raw_query, size_t raw_query_len,
+                             const char *node_id, size_t node_id_len,
+                             uint64_t req_ts,
+                             const char *req_nonce_hex,
+                             const char *content_sha256_hex,
+                             char out_sig_hex[65]) {
+    return opslet_sec_http_sign_req_ex(sk, sk_len, false, method, method_len,
+                                       path, path_len, raw_query, raw_query_len,
+                                       node_id, node_id_len, req_ts, req_nonce_hex,
+                                       content_sha256_hex, out_sig_hex);
+}
+
 /* Compute canonical HTTP response HMAC-SHA256 signature bound to the request nonce:
- *   "opslet-http-resp-v1\nstatus\nMETHOD\npath\nraw_query\nnode_id\nreq_nonce\nresp_ts\nresp_nonce\nbody_sha256" */
-int opslet_sec_http_sign_resp(const char *sk, size_t sk_len,
-                              int http_status,
-                              const char *method, size_t method_len,
-                              const char *path, size_t path_len,
-                              const char *raw_query, size_t raw_query_len,
-                              const char *node_id, size_t node_id_len,
-                              const char *req_nonce_hex,
-                              uint64_t resp_ts,
-                              const char *resp_nonce_hex,
-                              const char *content_sha256_hex,
-                              char out_sig_hex[65]) {
+ *   "opslet-http-resp[-enc]-v1\nstatus\nMETHOD\npath\nraw_query\nnode_id\nreq_nonce\nresp_ts\nresp_nonce\nbody_sha256" */
+int opslet_sec_http_sign_resp_ex(const char *sk, size_t sk_len,
+                                 bool encrypt,
+                                 int http_status,
+                                 const char *method, size_t method_len,
+                                 const char *path, size_t path_len,
+                                 const char *raw_query, size_t raw_query_len,
+                                 const char *node_id, size_t node_id_len,
+                                 const char *req_nonce_hex,
+                                 uint64_t resp_ts,
+                                 const char *resp_nonce_hex,
+                                 const char *content_sha256_hex,
+                                 char out_sig_hex[65]) {
     opslet_hmac_sha256_t ctx;
     uint8_t mac[OPSLET_SEC_HMAC_SIZE];
     char status_buf[16];
@@ -822,6 +987,8 @@ int opslet_sec_http_sign_resp(const char *sk, size_t sk_len,
     int status_len;
     int ts_len;
     static const char nl = '\n';
+    const char *domain = encrypt ? "opslet-http-resp-enc-v1" : "opslet-http-resp-v1";
+    const size_t domain_len = encrypt ? 23u : 19u;
 
     if (sk == NULL || sk_len == 0 || http_status < 100 || http_status > 999 ||
         method == NULL || method_len == 0 || path == NULL || path_len == 0 ||
@@ -847,7 +1014,7 @@ int opslet_sec_http_sign_resp(const char *sk, size_t sk_len,
     }
 
     opslet_hmac_sha256_init(&ctx, sk, sk_len);
-    hmac_update_line(&ctx, "opslet-http-resp-v1", 19u);
+    hmac_update_line(&ctx, domain, domain_len);
     hmac_update_line(&ctx, status_buf, (size_t) status_len);
     hmac_update_upper(&ctx, method, method_len);
     opslet_hmac_sha256_update(&ctx, &nl, 1u);
@@ -865,6 +1032,24 @@ int opslet_sec_http_sign_resp(const char *sk, size_t sk_len,
     return 0;
 }
 
+int opslet_sec_http_sign_resp(const char *sk, size_t sk_len,
+                              int http_status,
+                              const char *method, size_t method_len,
+                              const char *path, size_t path_len,
+                              const char *raw_query, size_t raw_query_len,
+                              const char *node_id, size_t node_id_len,
+                              const char *req_nonce_hex,
+                              uint64_t resp_ts,
+                              const char *resp_nonce_hex,
+                              const char *content_sha256_hex,
+                              char out_sig_hex[65]) {
+    return opslet_sec_http_sign_resp_ex(sk, sk_len, false, http_status,
+                                        method, method_len, path, path_len,
+                                        raw_query, raw_query_len, node_id, node_id_len,
+                                        req_nonce_hex, resp_ts, resp_nonce_hex,
+                                        content_sha256_hex, out_sig_hex);
+}
+
 static bool sec_copy_slice(char *dst, size_t dst_cap, const char *src, size_t src_len) {
     if (dst == NULL || dst_cap == 0 || src_len >= dst_cap) {
         return false;
@@ -879,8 +1064,9 @@ static bool sec_copy_slice(char *dst, size_t dst_cap, const char *src, size_t sr
     return true;
 }
 
-opslet_sec_http_rc_t opslet_sec_http_verify_req(
+opslet_sec_http_rc_t opslet_sec_http_verify_req_ex(
     const char *sk, size_t sk_len,
+    bool expected_encrypt,
     const char *method, size_t method_len,
     const char *path, size_t path_len,
     const char *raw_query, size_t raw_query_len,
@@ -902,6 +1088,7 @@ opslet_sec_http_rc_t opslet_sec_http_verify_req(
     char sha_buf[65];
     uint64_t req_ts = 0;
     uint64_t diff_ms;
+    bool req_encrypted = false;
     size_t i;
 
     if (out_ctx != NULL) {
@@ -912,8 +1099,9 @@ opslet_sec_http_rc_t opslet_sec_http_verify_req(
         return OPSLET_SEC_HTTP_ERR_FORMAT;
     }
 
-    /* Step 1: strict header format validation */
-    if (!opslet_sec_parse_auth_sig(hdr_auth, hdr_auth_len, provided_sig)) {
+    /* Step 1: strict header format & encryption-mode validation */
+    if (!opslet_sec_parse_auth_sig_ex(hdr_auth, hdr_auth_len, &req_encrypted, provided_sig) ||
+        req_encrypted != expected_encrypt) {
         return OPSLET_SEC_HTTP_ERR_FORMAT;
     }
     if (!opslet_sec_parse_u64_strict(hdr_ts, hdr_ts_len, &req_ts)) {
@@ -931,9 +1119,10 @@ opslet_sec_http_rc_t opslet_sec_http_verify_req(
     sha_buf[64] = '\0';
 
     /* Step 2: verify HMAC-SHA256 signature BEFORE timestamp check */
-    if (opslet_sec_http_sign_req(sk, sk_len, method, method_len, path, path_len,
-                                 raw_query, raw_query_len, node_id, node_id_len,
-                                 req_ts, nonce_buf, sha_buf, expected_sig) != 0) {
+    if (opslet_sec_http_sign_req_ex(sk, sk_len, expected_encrypt,
+                                    method, method_len, path, path_len,
+                                    raw_query, raw_query_len, node_id, node_id_len,
+                                    req_ts, nonce_buf, sha_buf, expected_sig) != 0) {
         return OPSLET_SEC_HTTP_ERR_FORMAT;
     }
     if (!opslet_sec_ct_equal(provided_sig, expected_sig, 64u)) {
@@ -960,6 +1149,7 @@ opslet_sec_http_rc_t opslet_sec_http_verify_req(
         memcpy(out_ctx->req_nonce, nonce_buf, sizeof(nonce_buf));
         memcpy(out_ctx->req_content_sha256, sha_buf, sizeof(sha_buf));
         out_ctx->req_ts = req_ts;
+        out_ctx->encrypted = expected_encrypt;
     }
 
     /* Step 3: timestamp window (+/- 300s) */
@@ -987,13 +1177,40 @@ opslet_sec_http_rc_t opslet_sec_http_verify_req(
     return OPSLET_SEC_HTTP_OK;
 }
 
-int opslet_sec_http_format_resp_headers(
+opslet_sec_http_rc_t opslet_sec_http_verify_req(
+    const char *sk, size_t sk_len,
+    const char *method, size_t method_len,
+    const char *path, size_t path_len,
+    const char *raw_query, size_t raw_query_len,
+    const char *node_id, size_t node_id_len,
+    const char *hdr_auth, size_t hdr_auth_len,
+    const char *hdr_ts, size_t hdr_ts_len,
+    const char *hdr_nonce, size_t hdr_nonce_len,
+    const char *hdr_content_sha256, size_t hdr_content_sha256_len,
+    const char *actual_body_sha256_hex,
+    uint64_t server_wall_ms,
+    uint64_t server_mono_ms,
+    opslet_sec_nonce_cache_t *nonce_cache,
+    const char *scope_key,
+    opslet_sec_http_req_ctx_t *out_ctx) {
+    return opslet_sec_http_verify_req_ex(
+        sk, sk_len, false, method, method_len, path, path_len,
+        raw_query, raw_query_len, node_id, node_id_len,
+        hdr_auth, hdr_auth_len, hdr_ts, hdr_ts_len,
+        hdr_nonce, hdr_nonce_len, hdr_content_sha256, hdr_content_sha256_len,
+        actual_body_sha256_hex, server_wall_ms, server_mono_ms,
+        nonce_cache, scope_key, out_ctx);
+}
+
+int opslet_sec_http_format_resp_headers_ex(
     const char *sk, size_t sk_len,
     int http_status,
     const opslet_sec_http_req_ctx_t *req_ctx,
     const char *resp_content_sha256_hex,
     uint64_t resp_wall_ms,
     bool include_server_ts,
+    const char *preset_resp_nonce_hex,
+    char out_resp_nonce_hex[33],
     char *out_buf, size_t out_cap) {
 
     char resp_nonce[33];
@@ -1001,28 +1218,40 @@ int opslet_sec_http_format_resp_headers(
     const char *sha = (resp_content_sha256_hex != NULL && resp_content_sha256_hex[0] != '\0')
                           ? resp_content_sha256_hex
                           : OPSLET_SEC_EMPTY_SHA256_HEX;
+    const char *scheme;
     int n;
 
+    if (out_resp_nonce_hex != NULL) {
+        out_resp_nonce_hex[0] = '\0';
+    }
     if (sk == NULL || sk_len == 0 || req_ctx == NULL || out_buf == NULL || out_cap == 0) {
         return -1;
     }
     if (!opslet_sec_valid_lower_hex(sha, strlen(sha), 64u)) {
         return -1;
     }
-    if (opslet_sec_gen_nonce_hex(resp_nonce) != 0) {
-        return -1;
+    if (preset_resp_nonce_hex != NULL && preset_resp_nonce_hex[0] != '\0') {
+        if (!opslet_sec_valid_lower_hex(preset_resp_nonce_hex, strlen(preset_resp_nonce_hex), 32u)) {
+            return -1;
+        }
+        memcpy(resp_nonce, preset_resp_nonce_hex, 33u);
+    } else {
+        if (opslet_sec_gen_nonce_hex(resp_nonce) != 0) {
+            return -1;
+        }
     }
-    if (opslet_sec_http_sign_resp(sk, sk_len, http_status,
-                                  req_ctx->method, strlen(req_ctx->method),
-                                  req_ctx->path, strlen(req_ctx->path),
-                                  req_ctx->raw_query, strlen(req_ctx->raw_query),
-                                  req_ctx->node_id, strlen(req_ctx->node_id),
-                                  req_ctx->req_nonce,
-                                  resp_wall_ms, resp_nonce, sha,
-                                  sig_hex) != 0) {
+    if (opslet_sec_http_sign_resp_ex(sk, sk_len, req_ctx->encrypted, http_status,
+                                     req_ctx->method, strlen(req_ctx->method),
+                                     req_ctx->path, strlen(req_ctx->path),
+                                     req_ctx->raw_query, strlen(req_ctx->raw_query),
+                                     req_ctx->node_id, strlen(req_ctx->node_id),
+                                     req_ctx->req_nonce,
+                                     resp_wall_ms, resp_nonce, sha,
+                                     sig_hex) != 0) {
         return -1;
     }
 
+    scheme = req_ctx->encrypted ? OPSLET_SEC_HTTP_SCHEME_ENC : OPSLET_SEC_HTTP_SCHEME;
     if (include_server_ts) {
         n = snprintf(out_buf, out_cap,
                      "X-Opslet-Ts: %" PRIu64 "\r\n"
@@ -1031,7 +1260,7 @@ int opslet_sec_http_format_resp_headers(
                      "X-Opslet-Sig: %s %s\r\n"
                      "X-Opslet-Server-Ts: %" PRIu64 "\r\n",
                      resp_wall_ms, resp_nonce, sha,
-                     OPSLET_SEC_HTTP_SCHEME, sig_hex,
+                     scheme, sig_hex,
                      resp_wall_ms);
     } else {
         n = snprintf(out_buf, out_cap,
@@ -1040,7 +1269,93 @@ int opslet_sec_http_format_resp_headers(
                      "X-Opslet-Content-Sha256: %s\r\n"
                      "X-Opslet-Sig: %s %s\r\n",
                      resp_wall_ms, resp_nonce, sha,
-                     OPSLET_SEC_HTTP_SCHEME, sig_hex);
+                     scheme, sig_hex);
+    }
+    opslet_sec_wipe(sig_hex, sizeof(sig_hex));
+    if (n < 0 || (size_t) n >= out_cap) {
+        return -1;
+    }
+    if (out_resp_nonce_hex != NULL) {
+        memcpy(out_resp_nonce_hex, resp_nonce, 33u);
+    }
+    return n;
+}
+
+int opslet_sec_http_format_resp_headers(
+    const char *sk, size_t sk_len,
+    int http_status,
+    const opslet_sec_http_req_ctx_t *req_ctx,
+    const char *resp_content_sha256_hex,
+    uint64_t resp_wall_ms,
+    bool include_server_ts,
+    char *out_buf, size_t out_cap) {
+    return opslet_sec_http_format_resp_headers_ex(
+        sk, sk_len, http_status, req_ctx, resp_content_sha256_hex,
+        resp_wall_ms, include_server_ts, NULL, NULL, out_buf, out_cap);
+}
+
+int opslet_sec_http_format_req_headers_ex(
+    const char *sk, size_t sk_len,
+    bool encrypt,
+    const char *method, size_t method_len,
+    const char *path, size_t path_len,
+    const char *raw_query, size_t raw_query_len,
+    const char *node_id, size_t node_id_len,
+    const char *content_sha256_hex,
+    uint64_t req_ts,
+    const char *preset_req_nonce_hex,
+    char out_nonce_hex[33],
+    char *out_buf, size_t out_cap) {
+
+    char sig_hex[65];
+    const char *sha = (content_sha256_hex != NULL && content_sha256_hex[0] != '\0')
+                          ? content_sha256_hex
+                          : OPSLET_SEC_EMPTY_SHA256_HEX;
+    const char *scheme = encrypt ? OPSLET_SEC_HTTP_SCHEME_ENC : OPSLET_SEC_HTTP_SCHEME;
+    int n;
+
+    if (sk == NULL || sk_len == 0 || out_nonce_hex == NULL || out_buf == NULL || out_cap == 0) {
+        return -1;
+    }
+    if (!opslet_sec_valid_lower_hex(sha, strlen(sha), 64u)) {
+        return -1;
+    }
+    if (node_id_len > 0 && !opslet_sec_valid_node_id(node_id, node_id_len)) {
+        return -1;
+    }
+    if (preset_req_nonce_hex != NULL && preset_req_nonce_hex[0] != '\0') {
+        if (!opslet_sec_valid_lower_hex(preset_req_nonce_hex, strlen(preset_req_nonce_hex), 32u)) {
+            return -1;
+        }
+        memcpy(out_nonce_hex, preset_req_nonce_hex, 33u);
+    } else {
+        if (opslet_sec_gen_nonce_hex(out_nonce_hex) != 0) {
+            return -1;
+        }
+    }
+    if (opslet_sec_http_sign_req_ex(sk, sk_len, encrypt, method, method_len, path, path_len,
+                                    raw_query, raw_query_len, node_id, node_id_len,
+                                    req_ts, out_nonce_hex, sha, sig_hex) != 0) {
+        return -1;
+    }
+    if (node_id != NULL && node_id_len > 0) {
+        n = snprintf(out_buf, out_cap,
+                     "Authorization: %s %s\r\n"
+                     "X-Opslet-Ts: %" PRIu64 "\r\n"
+                     "X-Opslet-Nonce: %s\r\n"
+                     "X-Opslet-Content-Sha256: %s\r\n"
+                     "X-Node-Id: %.*s\r\n",
+                     scheme, sig_hex,
+                     req_ts, out_nonce_hex, sha,
+                     (int) node_id_len, node_id);
+    } else {
+        n = snprintf(out_buf, out_cap,
+                     "Authorization: %s %s\r\n"
+                     "X-Opslet-Ts: %" PRIu64 "\r\n"
+                     "X-Opslet-Nonce: %s\r\n"
+                     "X-Opslet-Content-Sha256: %s\r\n",
+                     scheme, sig_hex,
+                     req_ts, out_nonce_hex, sha);
     }
     opslet_sec_wipe(sig_hex, sizeof(sig_hex));
     if (n < 0 || (size_t) n >= out_cap) {
@@ -1059,58 +1374,15 @@ int opslet_sec_http_format_req_headers(
     uint64_t req_ts,
     char out_nonce_hex[33],
     char *out_buf, size_t out_cap) {
-
-    char sig_hex[65];
-    const char *sha = (content_sha256_hex != NULL && content_sha256_hex[0] != '\0')
-                          ? content_sha256_hex
-                          : OPSLET_SEC_EMPTY_SHA256_HEX;
-    int n;
-
-    if (sk == NULL || sk_len == 0 || out_nonce_hex == NULL || out_buf == NULL || out_cap == 0) {
-        return -1;
-    }
-    if (!opslet_sec_valid_lower_hex(sha, strlen(sha), 64u)) {
-        return -1;
-    }
-    if (node_id_len > 0 && !opslet_sec_valid_node_id(node_id, node_id_len)) {
-        return -1;
-    }
-    if (opslet_sec_gen_nonce_hex(out_nonce_hex) != 0) {
-        return -1;
-    }
-    if (opslet_sec_http_sign_req(sk, sk_len, method, method_len, path, path_len,
-                                 raw_query, raw_query_len, node_id, node_id_len,
-                                 req_ts, out_nonce_hex, sha, sig_hex) != 0) {
-        return -1;
-    }
-    if (node_id != NULL && node_id_len > 0) {
-        n = snprintf(out_buf, out_cap,
-                     "Authorization: %s %s\r\n"
-                     "X-Opslet-Ts: %" PRIu64 "\r\n"
-                     "X-Opslet-Nonce: %s\r\n"
-                     "X-Opslet-Content-Sha256: %s\r\n"
-                     "X-Node-Id: %.*s\r\n",
-                     OPSLET_SEC_HTTP_SCHEME, sig_hex,
-                     req_ts, out_nonce_hex, sha,
-                     (int) node_id_len, node_id);
-    } else {
-        n = snprintf(out_buf, out_cap,
-                     "Authorization: %s %s\r\n"
-                     "X-Opslet-Ts: %" PRIu64 "\r\n"
-                     "X-Opslet-Nonce: %s\r\n"
-                     "X-Opslet-Content-Sha256: %s\r\n",
-                     OPSLET_SEC_HTTP_SCHEME, sig_hex,
-                     req_ts, out_nonce_hex, sha);
-    }
-    opslet_sec_wipe(sig_hex, sizeof(sig_hex));
-    if (n < 0 || (size_t) n >= out_cap) {
-        return -1;
-    }
-    return n;
+    return opslet_sec_http_format_req_headers_ex(
+        sk, sk_len, false, method, method_len, path, path_len,
+        raw_query, raw_query_len, node_id, node_id_len,
+        content_sha256_hex, req_ts, NULL, out_nonce_hex, out_buf, out_cap);
 }
 
-bool opslet_sec_http_verify_resp(
+bool opslet_sec_http_verify_resp_ex(
     const char *sk, size_t sk_len,
+    bool expected_encrypt,
     int http_status,
     const char *method, size_t method_len,
     const char *path, size_t path_len,
@@ -1123,18 +1395,24 @@ bool opslet_sec_http_verify_resp(
     const char *hdr_content_sha256, size_t hdr_content_sha256_len,
     const char *actual_body_sha256_hex,
     uint64_t *out_resp_ts,
-    char out_expected_sha256[65]) {
+    char out_expected_sha256[65],
+    char out_resp_nonce_hex[33]) {
 
     char provided_sig[65];
     char expected_sig[65];
     char resp_nonce[33];
     char sha_buf[65];
     uint64_t resp_ts = 0;
+    bool resp_encrypted = false;
 
+    if (out_resp_nonce_hex != NULL) {
+        out_resp_nonce_hex[0] = '\0';
+    }
     if (sk == NULL || sk_len == 0 || req_nonce_hex == NULL) {
         return false;
     }
-    if (!opslet_sec_parse_auth_sig(hdr_sig, hdr_sig_len, provided_sig)) {
+    if (!opslet_sec_parse_auth_sig_ex(hdr_sig, hdr_sig_len, &resp_encrypted, provided_sig) ||
+        resp_encrypted != expected_encrypt) {
         return false;
     }
     if (!opslet_sec_parse_u64_strict(hdr_ts, hdr_ts_len, &resp_ts)) {
@@ -1151,11 +1429,11 @@ bool opslet_sec_http_verify_resp(
     memcpy(sha_buf, hdr_content_sha256, 64u);
     sha_buf[64] = '\0';
 
-    if (opslet_sec_http_sign_resp(sk, sk_len, http_status,
-                                  method, method_len, path, path_len,
-                                  raw_query, raw_query_len, node_id, node_id_len,
-                                  req_nonce_hex, resp_ts, resp_nonce, sha_buf,
-                                  expected_sig) != 0) {
+    if (opslet_sec_http_sign_resp_ex(sk, sk_len, expected_encrypt, http_status,
+                                     method, method_len, path, path_len,
+                                     raw_query, raw_query_len, node_id, node_id_len,
+                                     req_nonce_hex, resp_ts, resp_nonce, sha_buf,
+                                     expected_sig) != 0) {
         return false;
     }
     if (!opslet_sec_ct_equal(provided_sig, expected_sig, 64u)) {
@@ -1177,7 +1455,33 @@ bool opslet_sec_http_verify_resp(
     if (out_expected_sha256 != NULL) {
         memcpy(out_expected_sha256, sha_buf, 65u);
     }
+    if (out_resp_nonce_hex != NULL) {
+        memcpy(out_resp_nonce_hex, resp_nonce, 33u);
+    }
     return true;
+}
+
+bool opslet_sec_http_verify_resp(
+    const char *sk, size_t sk_len,
+    int http_status,
+    const char *method, size_t method_len,
+    const char *path, size_t path_len,
+    const char *raw_query, size_t raw_query_len,
+    const char *node_id, size_t node_id_len,
+    const char *req_nonce_hex,
+    const char *hdr_sig, size_t hdr_sig_len,
+    const char *hdr_ts, size_t hdr_ts_len,
+    const char *hdr_nonce, size_t hdr_nonce_len,
+    const char *hdr_content_sha256, size_t hdr_content_sha256_len,
+    const char *actual_body_sha256_hex,
+    uint64_t *out_resp_ts,
+    char out_expected_sha256[65]) {
+    return opslet_sec_http_verify_resp_ex(
+        sk, sk_len, false, http_status, method, method_len, path, path_len,
+        raw_query, raw_query_len, node_id, node_id_len, req_nonce_hex,
+        hdr_sig, hdr_sig_len, hdr_ts, hdr_ts_len, hdr_nonce, hdr_nonce_len,
+        hdr_content_sha256, hdr_content_sha256_len, actual_body_sha256_hex,
+        out_resp_ts, out_expected_sha256, NULL);
 }
 
 void opslet_sec_http_split_uri(const char *uri,
@@ -1205,15 +1509,17 @@ void opslet_sec_http_split_uri(const char *uri,
     }
 }
 
-bool opslet_sec_http_build_client_req_headers(const char *sk,
-                                              const char *node_id,
-                                              int64_t clock_offset_ms,
-                                              const char *method,
-                                              const char *full_url,
-                                              const void *body, size_t body_len,
-                                              const char *content_sha256_hex,
-                                              char out_req_nonce[33],
-                                              char *out_hdrs, size_t out_hdrs_cap) {
+bool opslet_sec_http_build_client_req_headers_ex(const char *sk,
+                                                 const char *node_id,
+                                                 bool encrypt,
+                                                 int64_t clock_offset_ms,
+                                                 const char *method,
+                                                 const char *full_url,
+                                                 const void *body, size_t body_len,
+                                                 const char *content_sha256_hex,
+                                                 const char *preset_req_nonce_hex,
+                                                 char out_req_nonce[33],
+                                                 char *out_hdrs, size_t out_hdrs_cap) {
     const char *uri;
     const char *path = NULL;
     const char *query = NULL;
@@ -1249,12 +1555,12 @@ bool opslet_sec_http_build_client_req_headers(const char *sk,
     opslet_sec_http_split_uri(uri, &path, &path_len, &query, &query_len);
     req_ts = opslet_sec_clock_now_ms(clock_offset_ms);
 
-    if (opslet_sec_http_format_req_headers(
-            sk, strlen(sk),
+    if (opslet_sec_http_format_req_headers_ex(
+            sk, strlen(sk), encrypt,
             method, strlen(method),
             path, path_len, query, query_len,
             nid, strlen(nid),
-            sha_ptr, req_ts, nonce_buf,
+            sha_ptr, req_ts, preset_req_nonce_hex, nonce_buf,
             out_hdrs, out_hdrs_cap) <= 0) {
         out_hdrs[0] = '\0';
         return false;
@@ -1265,16 +1571,33 @@ bool opslet_sec_http_build_client_req_headers(const char *sk,
     return true;
 }
 
-bool opslet_sec_http_verify_client_resp(const char *sk,
-                                        const char *node_id,
-                                        struct mg_http_message *hm,
-                                        const char *method,
-                                        const char *req_uri,
-                                        const char *req_nonce,
-                                        bool check_body,
-                                        char out_expected_sha[65],
-                                        int64_t *io_clock_offset_ms,
-                                        bool *out_calibrated) {
+bool opslet_sec_http_build_client_req_headers(const char *sk,
+                                              const char *node_id,
+                                              int64_t clock_offset_ms,
+                                              const char *method,
+                                              const char *full_url,
+                                              const void *body, size_t body_len,
+                                              const char *content_sha256_hex,
+                                              char out_req_nonce[33],
+                                              char *out_hdrs, size_t out_hdrs_cap) {
+    return opslet_sec_http_build_client_req_headers_ex(
+        sk, node_id, false, clock_offset_ms, method, full_url,
+        body, body_len, content_sha256_hex, NULL, out_req_nonce,
+        out_hdrs, out_hdrs_cap);
+}
+
+bool opslet_sec_http_verify_client_resp_ex(const char *sk,
+                                           const char *node_id,
+                                           bool expected_encrypt,
+                                           struct mg_http_message *hm,
+                                           const char *method,
+                                           const char *req_uri,
+                                           const char *req_nonce,
+                                           bool check_body,
+                                           char out_expected_sha[65],
+                                           char out_resp_nonce[33],
+                                           int64_t *io_clock_offset_ms,
+                                           bool *out_calibrated) {
     const char *path = NULL;
     const char *query = NULL;
     size_t path_len = 0u;
@@ -1295,6 +1618,9 @@ bool opslet_sec_http_verify_client_resp(const char *sk,
     }
     if (out_expected_sha != NULL) {
         out_expected_sha[0] = '\0';
+    }
+    if (out_resp_nonce != NULL) {
+        out_resp_nonce[0] = '\0';
     }
     if (sk == NULL || hm == NULL || method == NULL || req_uri == NULL ||
         req_nonce == NULL || req_nonce[0] == '\0') {
@@ -1318,8 +1644,8 @@ bool opslet_sec_http_verify_client_resp(const char *sk,
         }
     }
 
-    if (!opslet_sec_http_verify_resp(
-            sk, strlen(sk),
+    if (!opslet_sec_http_verify_resp_ex(
+            sk, strlen(sk), expected_encrypt,
             status,
             method, strlen(method),
             path, path_len, query, query_len,
@@ -1331,7 +1657,8 @@ bool opslet_sec_http_verify_client_resp(const char *sk,
             h_sha != NULL ? h_sha->buf : NULL, h_sha != NULL ? h_sha->len : 0u,
             body_sha_ptr,
             &resp_ts,
-            out_expected_sha)) {
+            out_expected_sha,
+            out_resp_nonce)) {
         return false;
     }
 
@@ -1349,6 +1676,21 @@ bool opslet_sec_http_verify_client_resp(const char *sk,
         }
     }
     return true;
+}
+
+bool opslet_sec_http_verify_client_resp(const char *sk,
+                                        const char *node_id,
+                                        struct mg_http_message *hm,
+                                        const char *method,
+                                        const char *req_uri,
+                                        const char *req_nonce,
+                                        bool check_body,
+                                        char out_expected_sha[65],
+                                        int64_t *io_clock_offset_ms,
+                                        bool *out_calibrated) {
+    return opslet_sec_http_verify_client_resp_ex(
+        sk, node_id, false, hm, method, req_uri, req_nonce, check_body,
+        out_expected_sha, NULL, io_clock_offset_ms, out_calibrated);
 }
 
 /* =========================================================================
@@ -1398,19 +1740,20 @@ void opslet_sec_win_accept(opslet_sec_replay_win_t *w, uint64_t seq) {
 /* Derive session ID (8B, clamped non-zero) and directional MAC keys
  * (32B client->agent, 32B agent->client) via HKDF-SHA256 bound to both
  * handshake nonces and channel_id. */
-int opslet_sec_derive_keys(const char *sk, size_t sk_len,
-                           const uint8_t nonce_init[OPSLET_SEC_NONCE_SIZE],
-                           const uint8_t nonce_resp[OPSLET_SEC_NONCE_SIZE],
-                           const char *channel_id, size_t channel_id_len,
-                           uint64_t *out_sid,
-                           uint8_t out_k_c2a[OPSLET_SEC_KEY_SIZE],
-                           uint8_t out_k_a2c[OPSLET_SEC_KEY_SIZE]) {
+int opslet_sec_derive_keys_ex(const char *sk, size_t sk_len,
+                              const uint8_t nonce_init[OPSLET_SEC_NONCE_SIZE],
+                              const uint8_t nonce_resp[OPSLET_SEC_NONCE_SIZE],
+                              const char *channel_id, size_t channel_id_len,
+                              bool encrypt,
+                              uint64_t *out_sid,
+                              uint8_t out_k_c2a[OPSLET_SEC_KEY_SIZE],
+                              uint8_t out_k_a2c[OPSLET_SEC_KEY_SIZE]) {
     uint8_t salt[OPSLET_SEC_NONCE_SIZE * 2u];
     uint8_t prk[OPSLET_SEC_HMAC_SIZE];
     uint8_t info[512];
     uint8_t okm[72];
-    const char *prefix = "opslet-sec-v1|";
-    const size_t prefix_len = 14u;
+    const char *prefix = encrypt ? "opslet-sec-v1-aead|" : "opslet-sec-v1|";
+    const size_t prefix_len = encrypt ? 19u : 14u;
     uint64_t sid;
 
     if (sk == NULL || sk_len == 0 || nonce_init == NULL || nonce_resp == NULL ||
@@ -1448,6 +1791,18 @@ int opslet_sec_derive_keys(const char *sk, size_t sk_len,
     return 0;
 }
 
+int opslet_sec_derive_keys(const char *sk, size_t sk_len,
+                           const uint8_t nonce_init[OPSLET_SEC_NONCE_SIZE],
+                           const uint8_t nonce_resp[OPSLET_SEC_NONCE_SIZE],
+                           const char *channel_id, size_t channel_id_len,
+                           uint64_t *out_sid,
+                           uint8_t out_k_c2a[OPSLET_SEC_KEY_SIZE],
+                           uint8_t out_k_a2c[OPSLET_SEC_KEY_SIZE]) {
+    return opslet_sec_derive_keys_ex(sk, sk_len, nonce_init, nonce_resp,
+                                     channel_id, channel_id_len, false,
+                                     out_sid, out_k_c2a, out_k_a2c);
+}
+
 /* =========================================================================
  * Security Record Framing
  * ========================================================================= */
@@ -1455,21 +1810,29 @@ int opslet_sec_derive_keys(const char *sk, size_t sk_len,
 bool opslet_sec_rec_peek(const uint8_t *buf, size_t len,
                          opslet_sec_rec_hdr_t *out_hdr,
                          const uint8_t **out_payload, size_t *out_payload_len) {
+    uint8_t ver_alg;
     uint8_t flags;
     if (buf == NULL || len < OPSLET_SEC_OVERHEAD) {
         return false;
     }
-    if (buf[0] != OPSLET_SEC_MAGIC0 || buf[1] != OPSLET_SEC_MAGIC1 ||
-        buf[2] != OPSLET_SEC_VER_ALG) {
+    if (buf[0] != OPSLET_SEC_MAGIC0 || buf[1] != OPSLET_SEC_MAGIC1) {
+        return false;
+    }
+    ver_alg = buf[2];
+    if (ver_alg != OPSLET_SEC_VER_ALG && ver_alg != OPSLET_SEC_VER_ALG_AEAD) {
         return false;
     }
     flags = buf[3];
     if ((flags & 0xF8u) != 0u ||
         flags < (uint8_t) OPSLET_SEC_REC_AUTH_INIT ||
-        flags > (uint8_t) OPSLET_SEC_REC_DATA_FRAME) {
+        flags > (uint8_t) OPSLET_SEC_REC_STATUS) {
+        return false;
+    }
+    if (flags == (uint8_t) OPSLET_SEC_REC_STATUS && ver_alg != OPSLET_SEC_VER_ALG_AEAD) {
         return false;
     }
     if (out_hdr != NULL) {
+        out_hdr->ver_alg = ver_alg;
         out_hdr->flags = flags;
         out_hdr->sid = sec_get_u64be(buf + 4u);
         out_hdr->seq = sec_get_u64be(buf + 12u);
@@ -1511,11 +1874,11 @@ static bool sec_compute_rec_mac(const void *key, size_t key_len,
     return true;
 }
 
-int opslet_sec_rec_seal(uint8_t flags, uint64_t sid, uint64_t seq,
-                        const void *key, size_t key_len,
-                        const char *aad, size_t aad_len,
-                        const uint8_t *payload, size_t payload_len,
-                        uint8_t *out_buf, size_t out_cap, size_t *out_len) {
+int opslet_sec_rec_seal_ex(uint8_t ver_alg, uint8_t flags, uint64_t sid, uint64_t seq,
+                           const void *key, size_t key_len,
+                           const char *aad, size_t aad_len,
+                           const uint8_t *payload, size_t payload_len,
+                           uint8_t *out_buf, size_t out_cap, size_t *out_len) {
     size_t total;
     uint8_t mac[OPSLET_SEC_MAC_SIZE];
 
@@ -1523,6 +1886,9 @@ int opslet_sec_rec_seal(uint8_t flags, uint64_t sid, uint64_t seq,
         *out_len = 0;
     }
     if (out_buf == NULL || key == NULL || key_len == 0 || aad_len > 0xFFFFu) {
+        return -1;
+    }
+    if (ver_alg != OPSLET_SEC_VER_ALG && ver_alg != OPSLET_SEC_VER_ALG_AEAD) {
         return -1;
     }
     if ((flags & 0xF8u) != 0u ||
@@ -1543,7 +1909,7 @@ int opslet_sec_rec_seal(uint8_t flags, uint64_t sid, uint64_t seq,
 
     out_buf[0] = OPSLET_SEC_MAGIC0;
     out_buf[1] = OPSLET_SEC_MAGIC1;
-    out_buf[2] = OPSLET_SEC_VER_ALG;
+    out_buf[2] = ver_alg;
     out_buf[3] = flags;
     sec_put_u64be(out_buf + 4u, sid);
     sec_put_u64be(out_buf + 12u, seq);
@@ -1560,6 +1926,16 @@ int opslet_sec_rec_seal(uint8_t flags, uint64_t sid, uint64_t seq,
         *out_len = total;
     }
     return 0;
+}
+
+int opslet_sec_rec_seal(uint8_t flags, uint64_t sid, uint64_t seq,
+                        const void *key, size_t key_len,
+                        const char *aad, size_t aad_len,
+                        const uint8_t *payload, size_t payload_len,
+                        uint8_t *out_buf, size_t out_cap, size_t *out_len) {
+    return opslet_sec_rec_seal_ex(OPSLET_SEC_VER_ALG, flags, sid, seq,
+                                  key, key_len, aad, aad_len,
+                                  payload, payload_len, out_buf, out_cap, out_len);
 }
 
 bool opslet_sec_rec_verify_mac(const uint8_t *buf, size_t len,
@@ -1584,22 +1960,36 @@ bool opslet_sec_rec_verify_mac(const uint8_t *buf, size_t len,
  * Session State Machine (2-Step Binary Handshake + Pending Slot)
  * ========================================================================= */
 
-void opslet_sec_session_init(opslet_sec_session_t *sess, bool is_agent) {
+void opslet_sec_session_init_ex(opslet_sec_session_t *sess, bool is_agent, bool encrypt) {
     if (sess == NULL) {
         return;
     }
     memset(sess, 0, sizeof(*sess));
     sess->is_agent = is_agent;
+    sess->encrypt = encrypt;
+}
+
+void opslet_sec_session_init(opslet_sec_session_t *sess, bool is_agent) {
+    opslet_sec_session_init_ex(sess, is_agent, false);
+}
+
+void opslet_sec_session_set_encrypt(opslet_sec_session_t *sess, bool encrypt) {
+    if (sess != NULL) {
+        sess->encrypt = encrypt;
+    }
 }
 
 void opslet_sec_session_reset(opslet_sec_session_t *sess) {
     bool is_agent;
+    bool encrypt;
     if (sess == NULL) {
         return;
     }
     is_agent = sess->is_agent;
+    encrypt = sess->encrypt;
     opslet_sec_wipe(sess, sizeof(*sess));
     sess->is_agent = is_agent;
+    sess->encrypt = encrypt;
 }
 
 bool opslet_sec_session_is_ready(const opslet_sec_session_t *sess) {
@@ -1630,10 +2020,11 @@ int opslet_sec_session_build_init(opslet_sec_session_t *sess,
         memcpy(payload + OPSLET_SEC_NONCE_SIZE + 1u, node_id, node_id_len);
     }
 
-    if (opslet_sec_rec_seal((uint8_t) OPSLET_SEC_REC_AUTH_INIT, 0ULL, 0ULL,
-                            sk, sk_len, aad, aad_len,
-                            payload, OPSLET_SEC_NONCE_SIZE + 1u + node_id_len,
-                            out_buf, out_cap, out_len) != 0) {
+    if (opslet_sec_rec_seal_ex(opslet_sec_session_expected_ver_alg(sess),
+                               (uint8_t) OPSLET_SEC_REC_AUTH_INIT, 0ULL, 0ULL,
+                               sk, sk_len, aad, aad_len,
+                               payload, OPSLET_SEC_NONCE_SIZE + 1u + node_id_len,
+                               out_buf, out_cap, out_len) != 0) {
         opslet_sec_wipe(nonce_init, sizeof(nonce_init));
         opslet_sec_wipe(payload, sizeof(payload));
         return -1;
@@ -1703,6 +2094,9 @@ int opslet_sec_session_handle_init(opslet_sec_session_t *sess,
         return -1;
     }
     if (!opslet_sec_rec_peek(in_pkt, in_len, &hdr, &payload, &payload_len)) {
+        return -1;
+    }
+    if (hdr.ver_alg != opslet_sec_session_expected_ver_alg(sess)) {
         return -1;
     }
     if (hdr.flags != (uint8_t) OPSLET_SEC_REC_AUTH_INIT || hdr.sid != 0ULL || hdr.seq != 0ULL) {
@@ -1783,9 +2177,9 @@ int opslet_sec_session_handle_init(opslet_sec_session_t *sess,
     }
 
     memset(&next_keys, 0, sizeof(next_keys));
-    if (opslet_sec_derive_keys(sk, sk_len, payload, nonce_resp,
-                               channel_id, channel_id_len,
-                               &next_keys.sid, next_keys.k_c2a, next_keys.k_a2c) != 0) {
+    if (opslet_sec_derive_keys_ex(sk, sk_len, payload, nonce_resp,
+                                  channel_id, channel_id_len, sess->encrypt,
+                                  &next_keys.sid, next_keys.k_c2a, next_keys.k_a2c) != 0) {
         opslet_sec_wipe(nonce_resp, sizeof(nonce_resp));
         return -1;
     }
@@ -1796,10 +2190,11 @@ int opslet_sec_session_handle_init(opslet_sec_session_t *sess,
     memcpy(resp_payload + OPSLET_SEC_NONCE_SIZE, nonce_resp, OPSLET_SEC_NONCE_SIZE);
     opslet_sec_wipe(nonce_resp, sizeof(nonce_resp));
 
-    if (opslet_sec_rec_seal((uint8_t) OPSLET_SEC_REC_AUTH_RESP, next_keys.sid, 0ULL,
-                            sk, sk_len, tx_aad, tx_aad_len,
-                            resp_payload, sizeof(resp_payload),
-                            out_resp, out_resp_cap, out_resp_len) != 0) {
+    if (opslet_sec_rec_seal_ex(opslet_sec_session_expected_ver_alg(sess),
+                               (uint8_t) OPSLET_SEC_REC_AUTH_RESP, next_keys.sid, 0ULL,
+                               sk, sk_len, tx_aad, tx_aad_len,
+                               resp_payload, sizeof(resp_payload),
+                               out_resp, out_resp_cap, out_resp_len) != 0) {
         opslet_sec_wipe(&next_keys, sizeof(next_keys));
         opslet_sec_wipe(resp_payload, sizeof(resp_payload));
         return -1;
@@ -1854,6 +2249,9 @@ int opslet_sec_session_handle_resp_at(opslet_sec_session_t *sess,
     if (!opslet_sec_rec_peek(in_pkt, in_len, &hdr, &payload, &payload_len)) {
         return -1;
     }
+    if (hdr.ver_alg != opslet_sec_session_expected_ver_alg(sess)) {
+        return -1;
+    }
     if (hdr.flags != (uint8_t) OPSLET_SEC_REC_AUTH_RESP || hdr.sid == 0ULL || hdr.seq != 0ULL) {
         return -1;
     }
@@ -1869,9 +2267,9 @@ int opslet_sec_session_handle_resp_at(opslet_sec_session_t *sess,
     }
 
     memset(&next_keys, 0, sizeof(next_keys));
-    if (opslet_sec_derive_keys(sk, sk_len, payload, payload + OPSLET_SEC_NONCE_SIZE,
-                               channel_id, channel_id_len,
-                               &next_keys.sid, next_keys.k_c2a, next_keys.k_a2c) != 0) {
+    if (opslet_sec_derive_keys_ex(sk, sk_len, payload, payload + OPSLET_SEC_NONCE_SIZE,
+                                  channel_id, channel_id_len, sess->encrypt,
+                                  &next_keys.sid, next_keys.k_c2a, next_keys.k_a2c) != 0) {
         return -1;
     }
     if (next_keys.sid != hdr.sid) {
@@ -1916,10 +2314,11 @@ int opslet_sec_session_handle_resp(opslet_sec_session_t *sess,
                                              pal_time_ms(), in_pkt, in_len);
 }
 
-int opslet_sec_build_reset(const char *sk, size_t sk_len,
-                           const char *tx_aad, size_t tx_aad_len,
-                           uint64_t unknown_sid,
-                           uint8_t *out_buf, size_t out_cap, size_t *out_len) {
+int opslet_sec_build_reset_ex(const char *sk, size_t sk_len,
+                              const char *tx_aad, size_t tx_aad_len,
+                              uint64_t unknown_sid,
+                              bool encrypt,
+                              uint8_t *out_buf, size_t out_cap, size_t *out_len) {
     uint8_t nonce[OPSLET_SEC_NONCE_SIZE];
     int rc;
 
@@ -1934,12 +2333,21 @@ int opslet_sec_build_reset(const char *sk, size_t sk_len,
     if (pal_random_bytes(nonce, sizeof(nonce)) != 0) {
         return -1;
     }
-    rc = opslet_sec_rec_seal((uint8_t) OPSLET_SEC_REC_AUTH_RESET, unknown_sid, 0ULL,
-                             sk, sk_len, tx_aad, tx_aad_len,
-                             nonce, OPSLET_SEC_NONCE_SIZE,
-                             out_buf, out_cap, out_len);
+    rc = opslet_sec_rec_seal_ex(encrypt ? OPSLET_SEC_VER_ALG_AEAD : OPSLET_SEC_VER_ALG,
+                                (uint8_t) OPSLET_SEC_REC_AUTH_RESET, unknown_sid, 0ULL,
+                                sk, sk_len, tx_aad, tx_aad_len,
+                                nonce, OPSLET_SEC_NONCE_SIZE,
+                                out_buf, out_cap, out_len);
     opslet_sec_wipe(nonce, sizeof(nonce));
     return rc;
+}
+
+int opslet_sec_build_reset(const char *sk, size_t sk_len,
+                           const char *tx_aad, size_t tx_aad_len,
+                           uint64_t unknown_sid,
+                           uint8_t *out_buf, size_t out_cap, size_t *out_len) {
+    return opslet_sec_build_reset_ex(sk, sk_len, tx_aad, tx_aad_len, unknown_sid,
+                                     false, out_buf, out_cap, out_len);
 }
 
 bool opslet_sec_session_verify_reset(const opslet_sec_session_t *sess,
@@ -1956,12 +2364,21 @@ bool opslet_sec_session_verify_reset(const opslet_sec_session_t *sess,
     if (!opslet_sec_rec_peek(in_pkt, in_len, &hdr, &payload, &payload_len)) {
         return false;
     }
-    if (hdr.flags != (uint8_t) OPSLET_SEC_REC_AUTH_RESET ||
+    if (hdr.ver_alg != opslet_sec_session_expected_ver_alg(sess) ||
+        hdr.flags != (uint8_t) OPSLET_SEC_REC_AUTH_RESET ||
         hdr.seq != 0ULL || hdr.sid != sess->active.sid ||
         payload_len != OPSLET_SEC_NONCE_SIZE) {
         return false;
     }
     return opslet_sec_rec_verify_mac(in_pkt, in_len, sk, sk_len, rx_aad, rx_aad_len);
+}
+
+static void sec_make_data_aead_nonce(uint64_t seq, uint8_t out_nonce[OPSLET_SEC_AEAD_NONCE_SIZE]) {
+    out_nonce[0] = 0u;
+    out_nonce[1] = 0u;
+    out_nonce[2] = 0u;
+    out_nonce[3] = 0u;
+    sec_put_u64be(out_nonce + 4u, seq);
 }
 
 int opslet_sec_session_wrap_data(opslet_sec_session_t *sess,
@@ -1976,6 +2393,9 @@ int opslet_sec_session_wrap_data(opslet_sec_session_t *sess,
     if (out_need_rekey != NULL) {
         *out_need_rekey = false;
     }
+    if (out_len != NULL) {
+        *out_len = 0u;
+    }
     if (sess == NULL || !sess->active.active) {
         return -1;
     }
@@ -1989,12 +2409,53 @@ int opslet_sec_session_wrap_data(opslet_sec_session_t *sess,
 
     next_seq = sess->active.tx_seq + 1ULL;
     tx_key = sess->is_agent ? sess->active.k_a2c : sess->active.k_c2a;
-    if (opslet_sec_rec_seal(rec_type, sess->active.sid, next_seq,
-                            tx_key, OPSLET_SEC_KEY_SIZE,
-                            tx_aad, tx_aad_len,
-                            payload, payload_len,
-                            out_buf, out_cap, out_len) != 0) {
-        return -1;
+    if (!sess->encrypt) {
+        if (opslet_sec_rec_seal_ex(OPSLET_SEC_VER_ALG, rec_type, sess->active.sid, next_seq,
+                                   tx_key, OPSLET_SEC_KEY_SIZE,
+                                   tx_aad, tx_aad_len,
+                                   payload, payload_len,
+                                   out_buf, out_cap, out_len) != 0) {
+            return -1;
+        }
+    } else {
+        size_t total;
+        uint8_t aad_len_be[2];
+        uint8_t nonce[OPSLET_SEC_AEAD_NONCE_SIZE];
+
+        if (out_buf == NULL || tx_aad_len > 0xFFFFu ||
+            (tx_aad_len > 0u && tx_aad == NULL) ||
+            (payload_len > 0u && payload == NULL) ||
+            payload_len > SIZE_MAX - OPSLET_SEC_OVERHEAD) {
+            return -1;
+        }
+        total = OPSLET_SEC_OVERHEAD + payload_len;
+        if (out_cap < total) {
+            return -1;
+        }
+        out_buf[0] = OPSLET_SEC_MAGIC0;
+        out_buf[1] = OPSLET_SEC_MAGIC1;
+        out_buf[2] = OPSLET_SEC_VER_ALG_AEAD;
+        out_buf[3] = rec_type;
+        sec_put_u64be(out_buf + 4u, sess->active.sid);
+        sec_put_u64be(out_buf + 12u, next_seq);
+
+        sec_put_u16be(aad_len_be, (uint16_t) tx_aad_len);
+        sec_make_data_aead_nonce(next_seq, nonce);
+        if (opslet_chacha20_poly1305_seal_parts(
+                tx_key, nonce,
+                aad_len_be, 2u,
+                (const uint8_t *) tx_aad, tx_aad_len,
+                out_buf, OPSLET_SEC_HDR_SIZE,
+                payload, payload_len,
+                out_buf + OPSLET_SEC_HDR_SIZE,
+                out_buf + OPSLET_SEC_HDR_SIZE + payload_len) != 0) {
+            opslet_sec_wipe(nonce, sizeof(nonce));
+            return -1;
+        }
+        opslet_sec_wipe(nonce, sizeof(nonce));
+        if (out_len != NULL) {
+            *out_len = total;
+        }
     }
     sess->active.tx_seq = next_seq;
     if (out_need_rekey != NULL && next_seq >= OPSLET_SEC_REKEY_SEQ) {
@@ -2003,16 +2464,70 @@ int opslet_sec_session_wrap_data(opslet_sec_session_t *sess,
     return 0;
 }
 
-/* Unwrap an incoming DATA_CTRL or DATA_FRAME record. Checks pending slots
- * first (promoting a pending key set to active on first valid record), then
- * active, then the brief receive-only prev grace window for in-flight packets
- * during rekey; unknown sids return OPSLET_SEC_UNWRAP_UNKNOWN_SID. */
-opslet_sec_unwrap_rc_t opslet_sec_session_unwrap_data(
+static bool sec_unwrap_verify_and_decrypt(bool encrypt,
+                                          const uint8_t *rx_key,
+                                          const char *rx_aad, size_t rx_aad_len,
+                                          const uint8_t *in_pkt, size_t in_len,
+                                          uint64_t seq,
+                                          const uint8_t *payload, size_t payload_len,
+                                          uint8_t *out_pt_buf, size_t out_pt_cap,
+                                          const uint8_t **out_payload) {
+    if (!encrypt) {
+        if (!opslet_sec_rec_verify_mac(in_pkt, in_len, rx_key, OPSLET_SEC_KEY_SIZE,
+                                       rx_aad, rx_aad_len)) {
+            return false;
+        }
+        if (out_payload != NULL) {
+            if (out_pt_buf != NULL && payload_len > 0u) {
+                if (out_pt_cap < payload_len) {
+                    return false;
+                }
+                memcpy(out_pt_buf, payload, payload_len);
+                *out_payload = out_pt_buf;
+            } else {
+                *out_payload = payload;
+            }
+        }
+        return true;
+    } else {
+        uint8_t aad_len_be[2];
+        uint8_t nonce[OPSLET_SEC_AEAD_NONCE_SIZE];
+        bool ok;
+
+        if (rx_aad_len > 0xFFFFu || (rx_aad_len > 0u && rx_aad == NULL)) {
+            return false;
+        }
+        if (payload_len > 0u && (out_pt_buf == NULL || out_pt_cap < payload_len)) {
+            return false;
+        }
+        sec_put_u16be(aad_len_be, (uint16_t) rx_aad_len);
+        sec_make_data_aead_nonce(seq, nonce);
+        ok = opslet_chacha20_poly1305_open_parts(
+            rx_key, nonce,
+            aad_len_be, 2u,
+            (const uint8_t *) rx_aad, rx_aad_len,
+            in_pkt, OPSLET_SEC_HDR_SIZE,
+            payload, payload_len,
+            in_pkt + OPSLET_SEC_HDR_SIZE + payload_len,
+            out_pt_buf);
+        opslet_sec_wipe(nonce, sizeof(nonce));
+        if (!ok) {
+            return false;
+        }
+        if (out_payload != NULL) {
+            *out_payload = (payload_len > 0u) ? out_pt_buf : payload;
+        }
+        return true;
+    }
+}
+
+opslet_sec_unwrap_rc_t opslet_sec_session_unwrap_data_ex(
     opslet_sec_session_t *sess,
     const char *rx_aad, size_t rx_aad_len,
     uint64_t now_mono_ms,
     const uint8_t *in_pkt, size_t in_len,
     uint8_t *out_rec_type,
+    uint8_t *out_pt_buf, size_t out_pt_cap,
     const uint8_t **out_payload, size_t *out_payload_len,
     uint64_t *out_sid) {
 
@@ -2028,8 +2543,16 @@ opslet_sec_unwrap_rc_t opslet_sec_session_unwrap_data(
     if (sess == NULL || in_pkt == NULL) {
         return OPSLET_SEC_UNWRAP_ERR;
     }
+    if (in_len >= OPSLET_SEC_OVERHEAD &&
+        in_pkt[0] == OPSLET_SEC_MAGIC0 && in_pkt[1] == OPSLET_SEC_MAGIC1 &&
+        in_pkt[2] != opslet_sec_session_expected_ver_alg(sess)) {
+        return OPSLET_SEC_UNWRAP_VER_MISMATCH;
+    }
     if (!opslet_sec_rec_peek(in_pkt, in_len, &hdr, &payload, &payload_len)) {
         return OPSLET_SEC_UNWRAP_ERR;
+    }
+    if (hdr.ver_alg != opslet_sec_session_expected_ver_alg(sess)) {
+        return OPSLET_SEC_UNWRAP_VER_MISMATCH;
     }
     if (hdr.flags != (uint8_t) OPSLET_SEC_REC_DATA_CTRL &&
         hdr.flags != (uint8_t) OPSLET_SEC_REC_DATA_FRAME) {
@@ -2058,7 +2581,7 @@ opslet_sec_unwrap_rc_t opslet_sec_session_unwrap_data(
         sess->prev_expires_ms = 0ULL;
     }
 
-    /* Try pending slots first (promotes to active only on valid MAC + seq >= 1) */
+    /* Try pending slots first (promotes to active only on valid MAC/Tag + seq >= 1) */
     {
         size_t i;
         for (i = 0u; i < OPSLET_SEC_PENDING_CAP; i++) {
@@ -2068,8 +2591,9 @@ opslet_sec_unwrap_rc_t opslet_sec_session_unwrap_data(
                 if (!opslet_sec_win_check(&sess->pending[i].rx_win, hdr.seq)) {
                     return OPSLET_SEC_UNWRAP_ERR;
                 }
-                if (!opslet_sec_rec_verify_mac(in_pkt, in_len, rx_key, OPSLET_SEC_KEY_SIZE,
-                                               rx_aad, rx_aad_len)) {
+                if (!sec_unwrap_verify_and_decrypt(sess->encrypt, rx_key, rx_aad, rx_aad_len,
+                                                   in_pkt, in_len, hdr.seq, payload, payload_len,
+                                                   out_pt_buf, out_pt_cap, out_payload)) {
                     return OPSLET_SEC_UNWRAP_ERR;
                 }
                 opslet_sec_win_accept(&sess->pending[i].rx_win, hdr.seq);
@@ -2089,7 +2613,6 @@ opslet_sec_unwrap_rc_t opslet_sec_session_unwrap_data(
                     sess->pending_expires_ms[j] = 0ULL;
                 }
                 if (out_rec_type != NULL) *out_rec_type = hdr.flags;
-                if (out_payload != NULL) *out_payload = payload;
                 if (out_payload_len != NULL) *out_payload_len = payload_len;
                 return OPSLET_SEC_UNWRAP_OK;
             }
@@ -2102,13 +2625,13 @@ opslet_sec_unwrap_rc_t opslet_sec_session_unwrap_data(
         if (!opslet_sec_win_check(&sess->active.rx_win, hdr.seq)) {
             return OPSLET_SEC_UNWRAP_ERR;
         }
-        if (!opslet_sec_rec_verify_mac(in_pkt, in_len, rx_key, OPSLET_SEC_KEY_SIZE,
-                                       rx_aad, rx_aad_len)) {
+        if (!sec_unwrap_verify_and_decrypt(sess->encrypt, rx_key, rx_aad, rx_aad_len,
+                                           in_pkt, in_len, hdr.seq, payload, payload_len,
+                                           out_pt_buf, out_pt_cap, out_payload)) {
             return OPSLET_SEC_UNWRAP_ERR;
         }
         opslet_sec_win_accept(&sess->active.rx_win, hdr.seq);
         if (out_rec_type != NULL) *out_rec_type = hdr.flags;
-        if (out_payload != NULL) *out_payload = payload;
         if (out_payload_len != NULL) *out_payload_len = payload_len;
         return OPSLET_SEC_UNWRAP_OK;
     }
@@ -2119,16 +2642,206 @@ opslet_sec_unwrap_rc_t opslet_sec_session_unwrap_data(
         if (!opslet_sec_win_check(&sess->prev.rx_win, hdr.seq)) {
             return OPSLET_SEC_UNWRAP_ERR;
         }
-        if (!opslet_sec_rec_verify_mac(in_pkt, in_len, rx_key, OPSLET_SEC_KEY_SIZE,
-                                       rx_aad, rx_aad_len)) {
+        if (!sec_unwrap_verify_and_decrypt(sess->encrypt, rx_key, rx_aad, rx_aad_len,
+                                           in_pkt, in_len, hdr.seq, payload, payload_len,
+                                           out_pt_buf, out_pt_cap, out_payload)) {
             return OPSLET_SEC_UNWRAP_ERR;
         }
         opslet_sec_win_accept(&sess->prev.rx_win, hdr.seq);
         if (out_rec_type != NULL) *out_rec_type = hdr.flags;
-        if (out_payload != NULL) *out_payload = payload;
         if (out_payload_len != NULL) *out_payload_len = payload_len;
         return OPSLET_SEC_UNWRAP_OK;
     }
 
     return OPSLET_SEC_UNWRAP_UNKNOWN_SID;
+}
+
+opslet_sec_unwrap_rc_t opslet_sec_session_unwrap_data(
+    opslet_sec_session_t *sess,
+    const char *rx_aad, size_t rx_aad_len,
+    uint64_t now_mono_ms,
+    const uint8_t *in_pkt, size_t in_len,
+    uint8_t *out_rec_type,
+    const uint8_t **out_payload, size_t *out_payload_len,
+    uint64_t *out_sid) {
+    return opslet_sec_session_unwrap_data_ex(
+        sess, rx_aad, rx_aad_len, now_mono_ms, in_pkt, in_len,
+        out_rec_type, NULL, 0u, out_payload, out_payload_len, out_sid);
+}
+
+/* =========================================================================
+ * MQTT Encrypted Status / LWT (ver_alg=0x12, flags=0x06, ChaCha20-Poly1305)
+ * ========================================================================= */
+
+static int sec_mqtt_status_derive(const char *sk, size_t sk_len,
+                                  const char *status_topic, size_t status_topic_len,
+                                  const uint8_t salt[OPSLET_SEC_NONCE_SIZE],
+                                  uint8_t out_key[OPSLET_SEC_KEY_SIZE],
+                                  uint8_t out_nonce[OPSLET_SEC_AEAD_NONCE_SIZE]) {
+    uint8_t prk[OPSLET_SEC_HMAC_SIZE];
+    uint8_t info[512];
+    uint8_t okm[OPSLET_SEC_KEY_SIZE + OPSLET_SEC_AEAD_NONCE_SIZE];
+    const char *prefix = "opslet-mqtt-status-v1-aead|";
+    const size_t prefix_len = 27u;
+
+    if (sk == NULL || sk_len == 0u || status_topic == NULL || status_topic_len == 0u ||
+        salt == NULL || prefix_len + status_topic_len > sizeof(info)) {
+        return -1;
+    }
+    opslet_sec_hkdf_extract(salt, OPSLET_SEC_NONCE_SIZE, (const uint8_t *) sk, sk_len, prk);
+    memcpy(info, prefix, prefix_len);
+    memcpy(info + prefix_len, status_topic, status_topic_len);
+    if (opslet_sec_hkdf_expand(prk, info, prefix_len + status_topic_len, okm, sizeof(okm)) != 0) {
+        opslet_sec_wipe(prk, sizeof(prk));
+        return -1;
+    }
+    memcpy(out_key, okm, OPSLET_SEC_KEY_SIZE);
+    memcpy(out_nonce, okm + OPSLET_SEC_KEY_SIZE, OPSLET_SEC_AEAD_NONCE_SIZE);
+    opslet_sec_wipe(prk, sizeof(prk));
+    opslet_sec_wipe(okm, sizeof(okm));
+    return 0;
+}
+
+int opslet_sec_mqtt_status_seal_with_salt(const char *sk, size_t sk_len,
+                                          const char *status_topic, size_t status_topic_len,
+                                          const uint8_t salt[OPSLET_SEC_NONCE_SIZE],
+                                          const uint8_t *plaintext, size_t plaintext_len,
+                                          uint8_t *out_buf, size_t out_cap, size_t *out_len) {
+    uint8_t key[OPSLET_SEC_KEY_SIZE];
+    uint8_t nonce[OPSLET_SEC_AEAD_NONCE_SIZE];
+    uint8_t ctx_aad[512];
+    uint8_t aad_len_be[2];
+    const char *aad_pfx = "mqtt:status:";
+    const size_t aad_pfx_len = 12u;
+    size_t ctx_aad_len;
+    size_t total;
+    int rc;
+
+    if (out_len != NULL) {
+        *out_len = 0u;
+    }
+    if (sk == NULL || sk_len == 0u || status_topic == NULL || status_topic_len == 0u ||
+        salt == NULL || plaintext == NULL || plaintext_len == 0u || out_buf == NULL) {
+        return -1;
+    }
+    if (plaintext_len > OPSLET_SEC_STATUS_MAX_SIZE - OPSLET_SEC_OVERHEAD) {
+        return -1;
+    }
+    total = OPSLET_SEC_OVERHEAD + plaintext_len;
+    if (out_cap < total || aad_pfx_len + status_topic_len > sizeof(ctx_aad)) {
+        return -1;
+    }
+    if (sec_mqtt_status_derive(sk, sk_len, status_topic, status_topic_len, salt, key, nonce) != 0) {
+        return -1;
+    }
+
+    out_buf[0] = OPSLET_SEC_MAGIC0;
+    out_buf[1] = OPSLET_SEC_MAGIC1;
+    out_buf[2] = OPSLET_SEC_VER_ALG_AEAD;
+    out_buf[3] = (uint8_t) OPSLET_SEC_REC_STATUS;
+    memcpy(out_buf + 4u, salt, OPSLET_SEC_NONCE_SIZE);
+
+    ctx_aad_len = aad_pfx_len + status_topic_len;
+    memcpy(ctx_aad, aad_pfx, aad_pfx_len);
+    memcpy(ctx_aad + aad_pfx_len, status_topic, status_topic_len);
+    sec_put_u16be(aad_len_be, (uint16_t) ctx_aad_len);
+
+    rc = opslet_chacha20_poly1305_seal_parts(
+        key, nonce,
+        aad_len_be, 2u,
+        ctx_aad, ctx_aad_len,
+        out_buf, OPSLET_SEC_HDR_SIZE,
+        plaintext, plaintext_len,
+        out_buf + OPSLET_SEC_HDR_SIZE,
+        out_buf + OPSLET_SEC_HDR_SIZE + plaintext_len);
+    opslet_sec_wipe(key, sizeof(key));
+    opslet_sec_wipe(nonce, sizeof(nonce));
+    if (rc != 0) {
+        return -1;
+    }
+    if (out_len != NULL) {
+        *out_len = total;
+    }
+    return 0;
+}
+
+int opslet_sec_mqtt_status_seal(const char *sk, size_t sk_len,
+                                const char *status_topic, size_t status_topic_len,
+                                const uint8_t *plaintext, size_t plaintext_len,
+                                uint8_t *out_buf, size_t out_cap, size_t *out_len) {
+    uint8_t salt[OPSLET_SEC_NONCE_SIZE];
+    int rc;
+
+    if (out_len != NULL) {
+        *out_len = 0u;
+    }
+    if (pal_random_bytes(salt, sizeof(salt)) != 0) {
+        return -1;
+    }
+    rc = opslet_sec_mqtt_status_seal_with_salt(sk, sk_len, status_topic, status_topic_len,
+                                               salt, plaintext, plaintext_len,
+                                               out_buf, out_cap, out_len);
+    opslet_sec_wipe(salt, sizeof(salt));
+    return rc;
+}
+
+bool opslet_sec_mqtt_status_open(const char *sk, size_t sk_len,
+                                 const char *status_topic, size_t status_topic_len,
+                                 const uint8_t *in_pkt, size_t in_len,
+                                 uint8_t *out_pt, size_t out_pt_cap, size_t *out_pt_len) {
+    uint8_t key[OPSLET_SEC_KEY_SIZE];
+    uint8_t nonce[OPSLET_SEC_AEAD_NONCE_SIZE];
+    uint8_t ctx_aad[512];
+    uint8_t aad_len_be[2];
+    const char *aad_pfx = "mqtt:status:";
+    const size_t aad_pfx_len = 12u;
+    size_t ctx_aad_len;
+    size_t pt_len;
+    bool ok;
+
+    if (out_pt_len != NULL) {
+        *out_pt_len = 0u;
+    }
+    if (sk == NULL || sk_len == 0u || status_topic == NULL || status_topic_len == 0u ||
+        in_pkt == NULL || out_pt == NULL) {
+        return false;
+    }
+    if (in_len < OPSLET_SEC_STATUS_MIN_SIZE || in_len > OPSLET_SEC_STATUS_MAX_SIZE) {
+        return false;
+    }
+    if (in_pkt[0] != OPSLET_SEC_MAGIC0 || in_pkt[1] != OPSLET_SEC_MAGIC1 ||
+        in_pkt[2] != OPSLET_SEC_VER_ALG_AEAD || in_pkt[3] != (uint8_t) OPSLET_SEC_REC_STATUS) {
+        return false;
+    }
+    pt_len = in_len - OPSLET_SEC_OVERHEAD;
+    if (out_pt_cap < pt_len || aad_pfx_len + status_topic_len > sizeof(ctx_aad)) {
+        return false;
+    }
+    if (sec_mqtt_status_derive(sk, sk_len, status_topic, status_topic_len,
+                               in_pkt + 4u, key, nonce) != 0) {
+        return false;
+    }
+
+    ctx_aad_len = aad_pfx_len + status_topic_len;
+    memcpy(ctx_aad, aad_pfx, aad_pfx_len);
+    memcpy(ctx_aad + aad_pfx_len, status_topic, status_topic_len);
+    sec_put_u16be(aad_len_be, (uint16_t) ctx_aad_len);
+
+    ok = opslet_chacha20_poly1305_open_parts(
+        key, nonce,
+        aad_len_be, 2u,
+        ctx_aad, ctx_aad_len,
+        in_pkt, OPSLET_SEC_HDR_SIZE,
+        in_pkt + OPSLET_SEC_HDR_SIZE, pt_len,
+        in_pkt + OPSLET_SEC_HDR_SIZE + pt_len,
+        out_pt);
+    opslet_sec_wipe(key, sizeof(key));
+    opslet_sec_wipe(nonce, sizeof(nonce));
+    if (!ok) {
+        return false;
+    }
+    if (out_pt_len != NULL) {
+        *out_pt_len = pt_len;
+    }
+    return true;
 }

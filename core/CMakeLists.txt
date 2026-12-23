@@ -294,6 +294,7 @@ endif()
 
 # Core shared static library (opslet_core)
 set(_OPSLET_CORE_SOURCES
+    src/chacha20_poly1305.c
     src/conf.c
     src/dns.c
     src/hash.c
