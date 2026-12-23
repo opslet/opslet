@@ -17,7 +17,7 @@
 - **双端 NAT 穿透，零后端即管**：受控端与单文件 Web 控制台（或 `opsctl`）接入同一个 MQTT Broker 即可跨内网直控，无需公网 IP、端口映射、VPN 或自建后端；同时内置反向回连与正向直连模式。
 - **纯 C11 单文件，零运行时依赖**：编译期按需裁剪传输协议与 TLS 后端（无 TLS / 内置轻量 TLS 1.3 / Mbed TLS / OpenSSL），覆盖 12 平台预编译产物：Linux 静态 musl（`amd64`、`386`、`arm64`、`armv7`、`mipsle`、`mips`、`riscv64`）、Windows（`amd64`、`386`、`arm64`）与 macOS（`darwin-arm64`、`darwin-amd64`）。
 - **可靠的远程执行与大文件传输**：支持流式输出、`stdin` 交互与进程树强杀；全协议（含 MQTT）支持分段 SHA-256 校验、原子落盘与断点续传（`--resume`）。
-- **跨网默认安全**：默认强制全协议 AK/SK（`HMAC-SHA256`）双向认证与防重放，配合 TLS / mTLS 与 `--root-dir` 目录隔离，即便经由共享 MQTT Broker 也能防止伪造注入。
+- **跨网默认安全**：内置全协议 AK/SK（`HMAC-SHA256`）双向认证与防重放，配合 TLS / mTLS 与 `--root-dir` 目录隔离，即便经由共享 MQTT Broker 也能防止伪造注入。
 - **开箱即用，也可嵌入平台**：零散设备直接用单文件 Web 控制台或 `opsctl` 操控；规模化纳管可通过官方 Python（`opslet-sdk`）/ Node.js（`@opslet/sdk`）SDK 嵌入自有业务系统。
 
 ## 30 秒快速体验（MQTT 双端 NAT 穿透）
@@ -37,7 +37,8 @@ curl -fsSL https://github.com/opslet/opslet/releases/latest/download/install.sh 
     --id demo-node \
     --mqtt mqtts://broker.emqx.io:8883 \
     --mqtt-prefix "$PREFIX" \
-  && printf '\nWeb 控制台预填链接：\nhttps://opslet.github.io/web-console/#add?transport=mqtt&endpoint=wss://broker.emqx.io:8084/mqtt&node=demo-node&prefix=%s&name=demo-node\n' "$PREFIX"
+    --encrypt \
+  && printf '\nWeb 控制台预填链接：\nhttps://opslet.github.io/web-console/#add?transport=mqtt&endpoint=wss://broker.emqx.io:8084/mqtt&node=demo-node&prefix=%s&encrypt=1&name=demo-node\n' "$PREFIX"
 ```
 
 **OpenWrt**（需固件支持 HTTPS，即 `libustream` + `ca-bundle`；极简固件请使用 `--archive` 离线安装）
@@ -49,7 +50,8 @@ uclient-fetch -qO- https://github.com/opslet/opslet/releases/latest/download/ins
     --id demo-node \
     --mqtt mqtts://broker.emqx.io:8883 \
     --mqtt-prefix "$PREFIX" \
-  && printf '\nWeb 控制台预填链接：\nhttps://opslet.github.io/web-console/#add?transport=mqtt&endpoint=wss://broker.emqx.io:8084/mqtt&node=demo-node&prefix=%s&name=demo-node\n' "$PREFIX"
+    --encrypt \
+  && printf '\nWeb 控制台预填链接：\nhttps://opslet.github.io/web-console/#add?transport=mqtt&endpoint=wss://broker.emqx.io:8084/mqtt&node=demo-node&prefix=%s&encrypt=1&name=demo-node\n' "$PREFIX"
 ```
 
 **Windows**（请以管理员身份打开 PowerShell 执行）
@@ -58,9 +60,10 @@ uclient-fetch -qO- https://github.com/opslet/opslet/releases/latest/download/ins
 $env:OPSLET_NODE_ID = 'demo-node'
 $env:OPSLET_MQTT = 'mqtts://broker.emqx.io:8883'
 $env:OPSLET_MQTT_PREFIX = "opslet-demo-$([guid]::NewGuid().ToString('N').Substring(0, 8))"
+$env:OPSLET_ENCRYPT = 'true'
 irm https://github.com/opslet/opslet/releases/latest/download/install.ps1 | iex
 Write-Host "`nWeb 控制台预填链接："
-Write-Host "https://opslet.github.io/web-console/#add?transport=mqtt&endpoint=wss://broker.emqx.io:8084/mqtt&node=demo-node&prefix=${env:OPSLET_MQTT_PREFIX}&name=demo-node"
+Write-Host "https://opslet.github.io/web-console/#add?transport=mqtt&endpoint=wss://broker.emqx.io:8084/mqtt&node=demo-node&prefix=${env:OPSLET_MQTT_PREFIX}&encrypt=1&name=demo-node"
 ```
 
 ### 2. 打开链接，粘贴 Token 即可控制
@@ -89,7 +92,7 @@ $env:OPSLET_INSTALL_UNINSTALL = '1'; $env:OPSLET_INSTALL_PURGE = '1'
 irm https://github.com/opslet/opslet/releases/latest/download/install.ps1 | iex
 ```
 
-或保留现有 Token，直接切换到自建 Mosquitto / EMQX 进入生产：
+或保留现有 Token 与 `encrypt = true` 配置，直接切换到自建 Mosquitto / EMQX 进入生产（如需关闭载荷加密，请追加 `--no-encrypt` 或 PowerShell `-NoEncrypt`，并同步关闭控制端加密选项）：
 
 ```sh
 # Linux
@@ -111,8 +114,8 @@ irm https://github.com/opslet/opslet/releases/latest/download/install.ps1 | iex
 
 > **关于公共 MQTT Broker 的安全说明**
 >
-> - **链路与防伪造**：默认使用 `mqtts://`（8883）与 `wss://`（8084）加密传输，并强制启用全协议 AK/SK（`HMAC-SHA256`）双向认证与防重放；配合随机 `--mqtt-prefix` 及 `client_id` 前缀隔离，共享 Broker 上的其他用户无法撞车或注入命令。
-> - **适用边界**：`broker.emqx.io` 为公开共享测试服务且无 ACL 隔离，Broker 运营方仍可见消息载荷。**仅限快速体验，切勿用于生产环境或传输敏感数据**；生产使用请切换为自建 Mosquitto / EMQX 或私有云 MQTT。
+> - **链路、认证与载荷加密**：默认使用 `mqtts://`（8883）与 `wss://`（8084）传输加密，内置全协议 AK/SK（`HMAC-SHA256`）双向认证与防重放，并默认开启可选端到端载荷加密（`--encrypt`，RFC 8439 `ChaCha20-Poly1305`，隐藏命令、输出、文件载荷与 MQTT `status`/LWT 内容）；配合随机 `--mqtt-prefix` 及 `client_id` 前缀隔离，共享 Broker 上的其他用户无法撞车或注入命令。
+> - **适用边界**：`broker.emqx.io` 为公开共享测试服务且无 ACL 隔离，Broker 端仍可见连接来源、Topic（含前缀与 `node_id`）、消息时序与包大小等传输元数据。**仅限快速体验，切勿用于生产环境或传输敏感数据**；生产使用请切换为自建 Mosquitto / EMQX 或私有云 MQTT。
 
 ## 为什么选择 opslet
 

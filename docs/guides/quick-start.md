@@ -89,19 +89,20 @@ All subcommands except `shell` support `-j` / `--json` for structured JSON outpu
 
 ## 4. Quick Test via Public MQTT Broker (Optional)
 
-When the control side and agent are on separate networks and you do not have a private MQTT Broker ready, you can test temporarily against EMQX's public test server (`broker.emqx.io:1883`). The example below uses `OPSLET_*` environment variables and generates a random `--mqtt-prefix` to avoid colliding with other users:
+When the control side and agent are on separate networks and you do not have a private MQTT Broker ready, you can test temporarily against EMQX's public test server (`broker.emqx.io:1883`). The example below uses `OPSLET_*` environment variables, generates a random `--mqtt-prefix` to avoid colliding with other users, and enables `OPSLET_ENCRYPT=true` for end-to-end payload encryption (both sides must match):
 
 ```bash
 # Terminal 1: generate a random prefix, export env vars, and start the agent
 export OPSLET_NODE_ID=demo-node-01
 export OPSLET_MQTT_PREFIX="opslet-demo-$(openssl rand -hex 4)"
 export OPSLET_TOKEN=my-strong-secret-token
+export OPSLET_ENCRYPT=true
 echo "Active mqtt-prefix: $OPSLET_MQTT_PREFIX"
 
 ./opslet-linux-amd64-tls-none --mqtt mqtt://broker.emqx.io:1883
 ```
 
-In a second terminal, use the same `OPSLET_NODE_ID`, `OPSLET_MQTT_PREFIX`, and `OPSLET_TOKEN` to probe and execute commands with `opsctl`:
+In a second terminal, use the same `OPSLET_NODE_ID`, `OPSLET_MQTT_PREFIX`, `OPSLET_TOKEN`, and `OPSLET_ENCRYPT` to probe and execute commands with `opsctl`:
 
 ```bash
 # Terminal 2: replace <mqtt-prefix from Terminal 1> with the printed value
@@ -109,12 +110,13 @@ export OPSLET_HOST=mqtt://broker.emqx.io:1883
 export OPSLET_NODE_ID=demo-node-01
 export OPSLET_MQTT_PREFIX=<mqtt-prefix from Terminal 1>
 export OPSLET_TOKEN=my-strong-secret-token
+export OPSLET_ENCRYPT=true
 
 ./opsctl ping
 ./opsctl exec "uname -a"
 ```
 
-> **Note**: `broker.emqx.io` is a shared public test environment—**never use it in production** or transmit sensitive data over it. Always use a random `--mqtt-prefix` and a strong `--token` during testing. For `mqtts://` encrypted connections, CA certificate verification, or self-hosted brokers, see [deployment-modes.md](./deployment-modes.md).
+> **Note**: `broker.emqx.io` is a shared public test environment—**never use it in production** or transmit sensitive data over it. Always use a random `--mqtt-prefix` and a strong `--token` during testing. `OPSLET_ENCRYPT=true` (`ChaCha20-Poly1305`) hides commands, output, and file payloads, while the broker can still observe transport metadata (source address, topic, timing, and packet sizes). For `mqtts://` transport encryption, CA certificate verification, or self-hosted brokers, see [deployment-modes.md](./deployment-modes.md).
 
 ---
 

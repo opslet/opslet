@@ -17,7 +17,7 @@
 - **Double-NAT management with zero backend**: Point both `opslet` and the browser-based single-file Web Console (or `opsctl`) at any MQTT broker to manage devices across separate private networks — no public IP, port forwarding, VPN, or control server required. Direct HTTP/WS and Reverse Console modes are also built in.
 - **Zero-dependency C11 single binary**: Pure C11 with compile-time protocol and TLS pruning (`none` / built-in TLS 1.3 / Mbed TLS / OpenSSL). Ships prebuilt release archives across 12 platforms: Linux static musl (`amd64`, `386`, `arm64`, `armv7`, `mipsle`, `mips`, `riscv64`), Windows (`amd64`, `386`, `arm64`), and macOS (`darwin-arm64`, `darwin-amd64`).
 - **Reliable remote exec & large-file transfer**: Streaming stdout/stderr, interactive `stdin`, and full process-tree termination; chunked SHA-256 verification, atomic writes, and resumable transfers (`--resume`) across every transport — including MQTT.
-- **Secure over untrusted networks by default**: Mandatory cross-protocol AK/SK (`HMAC-SHA256`) mutual authentication and anti-replay protection out of the box, plus TLS / mTLS and `--root-dir` filesystem isolation.
+- **Secure over untrusted networks by default**: Built-in cross-protocol AK/SK (`HMAC-SHA256`) mutual authentication and anti-replay protection out of the box, plus TLS / mTLS and `--root-dir` filesystem isolation.
 - **Standalone or embeddable**: Use immediately with `opsctl` or the offline single-file Web Console, or integrate fleet management into your own platform via the Python (`opslet-sdk`) and Node.js (`@opslet/sdk`) SDKs.
 
 ## Try It in 30 Seconds (Double-NAT via MQTT)
@@ -37,7 +37,8 @@ curl -fsSL https://github.com/opslet/opslet/releases/latest/download/install.sh 
     --id demo-node \
     --mqtt mqtts://broker.emqx.io:8883 \
     --mqtt-prefix "$PREFIX" \
-  && printf '\nWeb Console prefill link:\nhttps://opslet.github.io/web-console/#add?transport=mqtt&endpoint=wss://broker.emqx.io:8084/mqtt&node=demo-node&prefix=%s&name=demo-node\n' "$PREFIX"
+    --encrypt \
+  && printf '\nWeb Console prefill link:\nhttps://opslet.github.io/web-console/#add?transport=mqtt&endpoint=wss://broker.emqx.io:8084/mqtt&node=demo-node&prefix=%s&encrypt=1&name=demo-node\n' "$PREFIX"
 ```
 
 **OpenWrt** (requires HTTPS support in firmware, i.e., `libustream` + `ca-bundle`; for minimal firmware, install offline with `--archive`)
@@ -49,7 +50,8 @@ uclient-fetch -qO- https://github.com/opslet/opslet/releases/latest/download/ins
     --id demo-node \
     --mqtt mqtts://broker.emqx.io:8883 \
     --mqtt-prefix "$PREFIX" \
-  && printf '\nWeb Console prefill link:\nhttps://opslet.github.io/web-console/#add?transport=mqtt&endpoint=wss://broker.emqx.io:8084/mqtt&node=demo-node&prefix=%s&name=demo-node\n' "$PREFIX"
+    --encrypt \
+  && printf '\nWeb Console prefill link:\nhttps://opslet.github.io/web-console/#add?transport=mqtt&endpoint=wss://broker.emqx.io:8084/mqtt&node=demo-node&prefix=%s&encrypt=1&name=demo-node\n' "$PREFIX"
 ```
 
 **Windows** (run in elevated PowerShell)
@@ -58,9 +60,10 @@ uclient-fetch -qO- https://github.com/opslet/opslet/releases/latest/download/ins
 $env:OPSLET_NODE_ID = 'demo-node'
 $env:OPSLET_MQTT = 'mqtts://broker.emqx.io:8883'
 $env:OPSLET_MQTT_PREFIX = "opslet-demo-$([guid]::NewGuid().ToString('N').Substring(0, 8))"
+$env:OPSLET_ENCRYPT = 'true'
 irm https://github.com/opslet/opslet/releases/latest/download/install.ps1 | iex
 Write-Host "`nWeb Console prefill link:"
-Write-Host "https://opslet.github.io/web-console/#add?transport=mqtt&endpoint=wss://broker.emqx.io:8084/mqtt&node=demo-node&prefix=${env:OPSLET_MQTT_PREFIX}&name=demo-node"
+Write-Host "https://opslet.github.io/web-console/#add?transport=mqtt&endpoint=wss://broker.emqx.io:8084/mqtt&node=demo-node&prefix=${env:OPSLET_MQTT_PREFIX}&encrypt=1&name=demo-node"
 ```
 
 ### 2. Open the link, paste the Token, and connect
@@ -89,7 +92,7 @@ $env:OPSLET_INSTALL_UNINSTALL = '1'; $env:OPSLET_INSTALL_PURGE = '1'
 irm https://github.com/opslet/opslet/releases/latest/download/install.ps1 | iex
 ```
 
-Or keep your existing token and switch to a self-hosted Mosquitto / EMQX broker for production:
+Or keep your existing token and `encrypt = true` setting and switch to a self-hosted Mosquitto / EMQX broker for production (append `--no-encrypt` or PowerShell `-NoEncrypt` if you want to disable payload encryption, and keep controllers matched):
 
 ```sh
 # Linux
@@ -111,8 +114,8 @@ irm https://github.com/opslet/opslet/releases/latest/download/install.ps1 | iex
 
 > **Public MQTT broker notice**
 >
-> - **Transport & anti-spoofing**: Uses `mqtts://` (8883) and `wss://` (8084) encryption with mandatory cross-protocol AK/SK (`HMAC-SHA256`) mutual authentication and anti-replay protection. Together with a random `--mqtt-prefix` and `client_id` prefix isolation, other users on the shared broker cannot collide with or inject commands into your node.
-> - **Scope**: `broker.emqx.io` is a shared public test broker without ACL isolation and its operator can still observe payloads. **For quick evaluation only — do not use for production workloads or sensitive data.** Switch to a self-hosted Mosquitto / EMQX or private MQTT broker for production.
+> - **Transport, auth & payload encryption**: Uses `mqtts://` (8883) and `wss://` (8084) encryption, built-in cross-protocol AK/SK (`HMAC-SHA256`) mutual authentication and anti-replay protection, and optional end-to-end payload encryption (`--encrypt`, RFC 8439 `ChaCha20-Poly1305` hiding commands, output, file payloads, and MQTT `status`/LWT). Together with a random `--mqtt-prefix` and `client_id` prefix isolation, other users on the shared broker cannot collide with or inject commands into your node.
+> - **Scope**: `broker.emqx.io` is a shared public test broker without ACL isolation, and the broker can still observe transport metadata (source address, topic prefix/`node_id`, message timing, and packet sizes). **For quick evaluation only — do not use for production workloads or sensitive data.** Switch to a self-hosted Mosquitto / EMQX or private MQTT broker for production.
 
 ## Why opslet
 

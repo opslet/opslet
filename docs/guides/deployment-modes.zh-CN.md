@@ -125,26 +125,29 @@ opslet \
 # 下载公共 Broker CA 证书
 curl -fsSLO https://assets.emqx.com/data/broker.emqx.io-ca.crt
 
-# 启动受控端（务必使用唯一的 --mqtt-prefix 与强 --token）
+# 启动受控端（务必使用唯一的 --mqtt-prefix 与强 --token；--encrypt 开启端到端载荷加密）
 opslet \
   --id demo-node-01 \
   --mqtt mqtts://broker.emqx.io:8883 \
   --mqtt-prefix opslet-demo-unique \
   --token "$OPSLET_TOKEN" \
-  --tls-client-ca ./broker.emqx.io-ca.crt
+  --tls-client-ca ./broker.emqx.io-ca.crt \
+  --encrypt
 
-# 使用 opsctl 探活与执行命令
+# 使用 opsctl 探活与执行命令（需同样传入 --encrypt）
 opsctl -H mqtts://broker.emqx.io:8883 \
   -n demo-node-01 \
   --mqtt-prefix opslet-demo-unique \
   -t "$OPSLET_TOKEN" \
   --tls-ca ./broker.emqx.io-ca.crt \
+  --encrypt \
   ping
 ```
 
 > **公共环境安全提示**：
 > - `broker.emqx.io` 为公开共享测试环境，**切勿用于生产环境**，也不要传输敏感命令、密钥或业务数据。
 > - 公共 Broker 无隔离与 ACL 限制，其他用户可能订阅或向同前缀 Topic 发包：务必设置高强度 `--token` 并使用足够独特的前缀（`--mqtt-prefix`）及 `--id` 避免碰撞。
+> - 建议双端同时启用 `--encrypt`（`ChaCha20-Poly1305`）隐藏命令、输出、文件载荷与 `status`/LWT 内容；但 Broker 仍可见连接来源、Topic（含前缀与 `node_id`）、消息时序与包大小等元数据。
 > - 若构建启用了 TLS（`OPENSSL` / `MBEDTLS`），建议优先使用 `mqtts://broker.emqx.io:8883` 或 `wss://broker.emqx.io:8084/mqtt`，避免在公网明文传输内容。
 
 ### 2.5 多链路共存与独立 TLS 配置示例

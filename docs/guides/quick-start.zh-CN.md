@@ -89,19 +89,20 @@ echo "hello opslet" > /tmp/demo-src.txt
 
 ## 4. 通过公共 MQTT Broker 快速体验（可选）
 
-如果控制端与受控端不在同一网络且手头暂时没有自建 MQTT Broker，可以直接使用 EMQX 提供的公共测试服务器（`broker.emqx.io:1883`）进行临时联调。下面结合统一的 `OPSLET_*` 环境变量启动受控端，并随机生成 `--mqtt-prefix` 以避免与他人测试冲突：
+如果控制端与受控端不在同一网络且手头暂时没有自建 MQTT Broker，可以直接使用 EMQX 提供的公共测试服务器（`broker.emqx.io:1883`）进行临时联调。下面结合统一的 `OPSLET_*` 环境变量启动受控端，随机生成 `--mqtt-prefix` 以避免与他人测试冲突，并开启 `OPSLET_ENCRYPT=true` 对载荷做端到端加密（通信双方须保持一致）：
 
 ```bash
 # 终端 1：生成随机前缀，设置环境变量并启动受控端
 export OPSLET_NODE_ID=demo-node-01
 export OPSLET_MQTT_PREFIX="opslet-demo-$(openssl rand -hex 4)"
 export OPSLET_TOKEN=my-strong-secret-token
+export OPSLET_ENCRYPT=true
 echo "当前使用的 mqtt-prefix: $OPSLET_MQTT_PREFIX"
 
 ./opslet-linux-amd64-tls-none --mqtt mqtt://broker.emqx.io:1883
 ```
 
-在另一个终端中，使用相同的 `OPSLET_NODE_ID`、`OPSLET_MQTT_PREFIX` 和 `OPSLET_TOKEN` 运行 `opsctl` 进行探活与命令执行：
+在另一个终端中，使用相同的 `OPSLET_NODE_ID`、`OPSLET_MQTT_PREFIX`、`OPSLET_TOKEN` 和 `OPSLET_ENCRYPT` 运行 `opsctl` 进行探活与命令执行：
 
 ```bash
 # 终端 2：将 <终端 1 输出的 mqtt-prefix> 替换为上一步打印的值
@@ -109,12 +110,13 @@ export OPSLET_HOST=mqtt://broker.emqx.io:1883
 export OPSLET_NODE_ID=demo-node-01
 export OPSLET_MQTT_PREFIX=<终端 1 输出的 mqtt-prefix>
 export OPSLET_TOKEN=my-strong-secret-token
+export OPSLET_ENCRYPT=true
 
 ./opsctl ping
 ./opsctl exec "uname -a"
 ```
 
-> **提示**：`broker.emqx.io` 为公开共享测试环境，**切勿用于生产环境**，也不要传输敏感信息；测试时请务必使用随机 `--mqtt-prefix` 与高强度 `--token`。如需 `mqtts://` 加密接入、配置 CA 证书或自建 Broker，见 [deployment-modes.zh-CN.md](./deployment-modes.zh-CN.md)。
+> **提示**：`broker.emqx.io` 为公开共享测试环境，**切勿用于生产环境**，也不要传输敏感信息；测试时请务必使用随机 `--mqtt-prefix` 与高强度 `--token`。上述示例通过 `OPSLET_ENCRYPT=true`（`ChaCha20-Poly1305`）隐藏命令、输出与文件载荷，但 Broker 仍可见连接来源、Topic 与消息时序/大小等元数据；如需 `mqtts://` 链路加密、CA 证书校验或自建 Broker，见 [deployment-modes.zh-CN.md](./deployment-modes.zh-CN.md)。
 
 ---
 

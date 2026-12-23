@@ -125,26 +125,29 @@ Public broker test example (TLS-encrypted):
 # Download the public broker CA certificate
 curl -fsSLO https://assets.emqx.com/data/broker.emqx.io-ca.crt
 
-# Start the agent (always use a unique --mqtt-prefix and a strong --token)
+# Start the agent (always use a unique --mqtt-prefix and strong --token; --encrypt enables E2E payload encryption)
 opslet \
   --id demo-node-01 \
   --mqtt mqtts://broker.emqx.io:8883 \
   --mqtt-prefix opslet-demo-unique \
   --token "$OPSLET_TOKEN" \
-  --tls-client-ca ./broker.emqx.io-ca.crt
+  --tls-client-ca ./broker.emqx.io-ca.crt \
+  --encrypt
 
-# Probe the node using opsctl
+# Probe the node using opsctl (pass --encrypt on both sides)
 opsctl -H mqtts://broker.emqx.io:8883 \
   -n demo-node-01 \
   --mqtt-prefix opslet-demo-unique \
   -t "$OPSLET_TOKEN" \
   --tls-ca ./broker.emqx.io-ca.crt \
+  --encrypt \
   ping
 ```
 
 > **Public broker security notice**:
 > - `broker.emqx.io` is a shared public test environment. **Never use it in production**, and never transmit sensitive commands, credentials, or business data over it.
 > - Because the public broker has no tenant isolation or ACLs, other users may subscribe to or publish on the same topic prefix: always use a strong `--token` along with a unique `--mqtt-prefix` and `--id` to avoid collisions.
+> - Enable `--encrypt` (`ChaCha20-Poly1305`) on both sides to hide commands, output, file payloads, and `status`/LWT contents; the broker can still observe transport metadata (source address, topic prefix/`node_id`, message timing, and packet sizes).
 > - When using a TLS-enabled build (`OPENSSL` / `MBEDTLS`), prefer `mqtts://broker.emqx.io:8883` or `wss://broker.emqx.io:8084/mqtt` to avoid sending traffic in plaintext over the public internet.
 
 ### 2.5 Multi-Transport Coexistence & Independent TLS Config
