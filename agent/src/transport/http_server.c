@@ -424,6 +424,7 @@ static void handle_http_msg(struct mg_connection *c, http_conn_state_t *st,
                            (auth_rc == OPSLET_SEC_HTTP_ERR_REPLAY) ? "replayed nonce" :
                            (auth_rc == OPSLET_SEC_HTTP_ERR_BODY_HASH) ? "content sha256 mismatch" :
                                                                         "unauthorized";
+        const char *log_reason = (auth_rc == OPSLET_SEC_HTTP_ERR_MODE) ? "encryption mode mismatch" : emsg;
         bool sign_401 = (auth_rc == OPSLET_SEC_HTTP_ERR_SKEW ||
                          auth_rc == OPSLET_SEC_HTTP_ERR_REPLAY ||
                          auth_rc == OPSLET_SEC_HTTP_ERR_BODY_HASH);
@@ -432,7 +433,7 @@ static void handle_http_msg(struct mg_connection *c, http_conn_state_t *st,
         char *err;
         OPSLET_LOGW("http-srv", "auth rejected conn=%llu path=%.*s status=401 reason=%s",
                     (unsigned long long) c->id,
-                    hm->uri.len > 128u ? 128 : (int) hm->uri.len, hm->uri.buf, emsg);
+                    hm->uri.len > 128u ? 128 : (int) hm->uri.len, hm->uri.buf, log_reason);
         err = opslet_envelope_build_resp_err("-", "sys.auth", (int64_t) pal_wall_time_ms(),
                                                    OPSLET_ERR_UNAUTHORIZED, emsg, &elen);
         if (err != NULL) {

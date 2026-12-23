@@ -762,9 +762,13 @@ int mqtt_ensure_connected(cli_client_t *cli, uint32_t timeout_ms, cli_err_t *err
             return CLI_E_INTERRUPTED;
         }
         if (now_ms >= deadline) {
+            bool waiting_auth = cli->mqtt_broker_open && cli->mqtt_sub_ready && !cli->mqtt_sec_ready;
             mqtt_abort_connection(cli);
             cli_invalidate_host_resolved(cli);
-            set_cli_err(err, OPSLET_ERR_TIMEOUT, "MQTT connect timeout");
+            set_cli_err(err, OPSLET_ERR_TIMEOUT,
+                        waiting_auth
+                            ? "MQTT auth handshake timeout (check node online, token, and encrypt mode)"
+                            : "MQTT connect timeout");
             return CLI_E_TIMEOUT;
         }
         if (cli->mqtt_broker_open && cli->mqtt_sub_ready && !cli->mqtt_sec_ready) {

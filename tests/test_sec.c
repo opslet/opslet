@@ -961,7 +961,7 @@ static void test_aead_session_and_status_and_http_enc(void) {
                              auth_line, alen, "1700000000000", 13u, preset_req, 32u,
                              wire_sha, 64u, wire_sha, 1700000000000ULL, 1000ULL,
                              NULL, "direct", &rctx),
-                         OPSLET_SEC_HTTP_ERR_FORMAT);
+                         OPSLET_SEC_HTTP_ERR_MODE);
 
             /* Encrypted server accepts and marks rctx.encrypted=true */
             CHECK_INT_EQ(opslet_sec_http_verify_req_ex(

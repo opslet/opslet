@@ -555,9 +555,13 @@ bool file_http_try_start_put(struct mg_connection *c, struct mg_http_message *hm
         const char *emsg = (auth_rc == OPSLET_SEC_HTTP_ERR_SKEW) ? "clock skew" :
                            (auth_rc == OPSLET_SEC_HTTP_ERR_REPLAY) ? "replayed nonce" :
                                                                      "unauthorized";
+        const char *log_reason = (auth_rc == OPSLET_SEC_HTTP_ERR_MODE) ? "encryption mode mismatch" : emsg;
         bool sign_401 = (auth_rc == OPSLET_SEC_HTTP_ERR_SKEW ||
                          auth_rc == OPSLET_SEC_HTTP_ERR_REPLAY);
         bool include_ts = (auth_rc == OPSLET_SEC_HTTP_ERR_SKEW);
+        OPSLET_LOGW("file", "auth rejected conn=%llu path=%.*s status=401 reason=%s",
+                    (unsigned long long) c->id,
+                    hm->uri.len > 128u ? 128 : (int) hm->uri.len, hm->uri.buf, log_reason);
         mg_iobuf_del(&c->recv, 0, del_len);
         send_err_reply_close(c, 401, sign_401 ? &s_put_req_ctx : NULL, include_ts,
                              OPSLET_ERR_UNAUTHORIZED, emsg);

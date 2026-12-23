@@ -486,7 +486,7 @@ static int file_put_http(cli_client_t *cli, FILE *fp, const char *local_path,
         }
         if (status == 401) {
             free(resp_body);
-            set_cli_err(err, OPSLET_ERR_UNAUTHORIZED, "unauthorized (HTTP 401)");
+            set_cli_err(err, OPSLET_ERR_UNAUTHORIZED, "unauthorized (HTTP 401; check token and encrypt mode)");
             return CLI_E_AUTH;
         }
         if (status == 409 && saved_resume_id[0] != '\0') {
@@ -737,7 +737,7 @@ static int file_put_http(cli_client_t *cli, FILE *fp, const char *local_path,
                 if (!resume) {
                     http_upload_abort_best_effort(cli, upload_id);
                 }
-                set_cli_err(err, OPSLET_ERR_UNAUTHORIZED, "unauthorized (HTTP 401)");
+                set_cli_err(err, OPSLET_ERR_UNAUTHORIZED, "unauthorized (HTTP 401; check token and encrypt mode)");
                 return CLI_E_AUTH;
             }
             if (ctx.http_status != 0 && !ctx.resp_sig_ok) {
@@ -875,7 +875,7 @@ static int file_put_http(cli_client_t *cli, FILE *fp, const char *local_path,
             if (!resume) {
                 http_upload_abort_best_effort(cli, upload_id);
             }
-            set_cli_err(err, OPSLET_ERR_UNAUTHORIZED, "unauthorized (HTTP 401)");
+            set_cli_err(err, OPSLET_ERR_UNAUTHORIZED, "unauthorized (HTTP 401; check token and encrypt mode)");
             return CLI_E_AUTH;
         }
         if (status != 200) {

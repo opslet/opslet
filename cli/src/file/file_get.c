@@ -911,7 +911,7 @@ static int file_get_http_ranged(cli_client_t *cli, const char *url, const char *
             }
             if (ctx.http_status == 401) {
                 free(ctx.err_body);
-                set_cli_err(err, OPSLET_ERR_UNAUTHORIZED, "unauthorized (HTTP 401)");
+                set_cli_err(err, OPSLET_ERR_UNAUTHORIZED, "unauthorized (HTTP 401; check token and encrypt mode)");
                 ret = CLI_E_AUTH;
                 goto fail;
             }
@@ -1186,7 +1186,7 @@ static int file_get_http(cli_client_t *cli, const char *remote_path, const char 
         if (ctx.fp != NULL) fclose(ctx.fp);
         if (ctx.tmp_path[0] != '\0') (void) pal_file_remove(ctx.tmp_path);
         free(ctx.err_body);
-        set_cli_err(err, OPSLET_ERR_UNAUTHORIZED, "unauthorized (HTTP 401)");
+        set_cli_err(err, OPSLET_ERR_UNAUTHORIZED, "unauthorized (HTTP 401; check token and encrypt mode)");
         return CLI_E_AUTH;
     }
     if (ctx.http_status != 0 && !ctx.resp_sig_ok) {

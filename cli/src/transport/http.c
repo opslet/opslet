@@ -396,7 +396,8 @@ int http_do_simple(cli_client_t *cli, const char *method, const char *url,
         return CLI_OK;
     }
 
-    set_cli_err(err, OPSLET_ERR_UNAUTHORIZED, "unauthorized (HTTP 401)");
+    set_cli_err(err, OPSLET_ERR_UNAUTHORIZED,
+                "unauthorized (HTTP 401; check token and encrypt mode)");
     return CLI_E_AUTH;
 }
 
@@ -410,7 +411,8 @@ int parse_rpc_envelope_result(const char *body, size_t body_len, int http_status
         return CLI_INTERNAL_FALLBACK_WS;
     }
     if (http_status == 401) {
-        set_cli_err(err, OPSLET_ERR_UNAUTHORIZED, "unauthorized (HTTP 401)");
+        set_cli_err(err, OPSLET_ERR_UNAUTHORIZED,
+                "unauthorized (HTTP 401; check token and encrypt mode)");
         return CLI_E_AUTH;
     }
 

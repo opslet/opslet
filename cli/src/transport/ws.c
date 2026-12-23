@@ -318,7 +318,9 @@ int ws_ensure_connected(cli_client_t *cli, uint32_t timeout_ms, cli_err_t *err) 
     if (cli->ws_handshake_status == 401) {
         if (cli->ws_upgraded || cli->proto == CLI_PROTO_WS) {
             set_cli_err(err, OPSLET_ERR_UNAUTHORIZED,
-                        cli->ws_last_err[0] != '\0' ? cli->ws_last_err : "unauthorized (HTTP 401)");
+                        cli->ws_last_err[0] != '\0'
+                            ? cli->ws_last_err
+                            : "unauthorized (check token and encrypt mode)");
             return CLI_E_AUTH;
         }
         set_cli_err(err, OPSLET_ERR_NOT_SUPPORTED,

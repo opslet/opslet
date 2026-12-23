@@ -1100,9 +1100,11 @@ opslet_sec_http_rc_t opslet_sec_http_verify_req_ex(
     }
 
     /* Step 1: strict header format & encryption-mode validation */
-    if (!opslet_sec_parse_auth_sig_ex(hdr_auth, hdr_auth_len, &req_encrypted, provided_sig) ||
-        req_encrypted != expected_encrypt) {
+    if (!opslet_sec_parse_auth_sig_ex(hdr_auth, hdr_auth_len, &req_encrypted, provided_sig)) {
         return OPSLET_SEC_HTTP_ERR_FORMAT;
+    }
+    if (req_encrypted != expected_encrypt) {
+        return OPSLET_SEC_HTTP_ERR_MODE;
     }
     if (!opslet_sec_parse_u64_strict(hdr_ts, hdr_ts_len, &req_ts)) {
         return OPSLET_SEC_HTTP_ERR_FORMAT;

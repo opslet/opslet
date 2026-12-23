@@ -44,6 +44,7 @@
 #define MQTT_RESET_GLOBAL_MAX     4u
 #define MQTT_RESET_RECENT_CAP     8u
 #define MQTT_SEEN_INIT_CAP        128u
+#define MQTT_VER_MISMATCH_LOG_MS  60000ULL
 
 typedef struct {
     bool                  in_use;
@@ -104,6 +105,8 @@ typedef struct {
     uint8_t                seen_init_nonces[MQTT_SEEN_INIT_CAP][OPSLET_SEC_NONCE_SIZE];
     uint16_t               seen_init_count;
     uint16_t               seen_init_next;
+    uint64_t               last_ver_mismatch_log_ms;
+    uint32_t               ver_mismatch_suppressed;
 
     mqtt_session_slot_t    slots[MQTT_MAX_SESSIONS];
 } mqtt_client_state_t;
@@ -730,8 +733,23 @@ static void mqtt_handle_auth_msg(const struct mg_mqtt_message *mm,
     if (!opslet_sec_rec_peek(data, data_len, &hdr, &rec_payload, &rec_payload_len)) {
         return;
     }
-    if (hdr.ver_alg != (cfg->encrypt ? OPSLET_SEC_VER_ALG_AEAD : OPSLET_SEC_VER_ALG)) {
-        return;
+    {
+        uint8_t expected_ver_alg = cfg->encrypt ? OPSLET_SEC_VER_ALG_AEAD : OPSLET_SEC_VER_ALG;
+        if (hdr.ver_alg != expected_ver_alg) {
+            if (g_mq.last_ver_mismatch_log_ms == 0u ||
+                (now_ms >= g_mq.last_ver_mismatch_log_ms &&
+                 (now_ms - g_mq.last_ver_mismatch_log_ms) >= MQTT_VER_MISMATCH_LOG_MS)) {
+                OPSLET_LOGW("mqtt",
+                            "protocol mode mismatch ctrl_id=%s got=0x%02x expected=0x%02x suppressed=%u",
+                            ctrl_id, (unsigned) hdr.ver_alg, (unsigned) expected_ver_alg,
+                            (unsigned) g_mq.ver_mismatch_suppressed);
+                g_mq.last_ver_mismatch_log_ms = now_ms;
+                g_mq.ver_mismatch_suppressed = 0u;
+            } else if (g_mq.ver_mismatch_suppressed < UINT32_MAX) {
+                g_mq.ver_mismatch_suppressed++;
+            }
+            return;
+        }
     }
 
     if (!is_stream && hdr.flags == (uint8_t) OPSLET_SEC_REC_AUTH_INIT) {

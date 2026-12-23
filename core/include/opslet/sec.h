@@ -75,6 +75,7 @@ typedef enum {
     OPSLET_SEC_HTTP_ERR_SKEW      = -3, /* Valid sig, timestamp out of window -> signed 401 + X-Opslet-Server-Ts */
     OPSLET_SEC_HTTP_ERR_REPLAY    = -4, /* Replayed nonce -> signed 401 */
     OPSLET_SEC_HTTP_ERR_BODY_HASH = -5, /* Body SHA-256 mismatch -> signed 401 */
+    OPSLET_SEC_HTTP_ERR_MODE      = -6, /* Encryption mode mismatch -> unsigned 401 */
 } opslet_sec_http_rc_t;
 
 /* Record unwrap result codes */
