@@ -591,7 +591,7 @@ function Write-ConfigText {
     try {
         [System.IO.File]::WriteAllText($tmpPath, $content, $utf8NoBom)
         if (Test-Path -Path $Path -PathType Leaf) {
-            [System.IO.File]::Replace($tmpPath, $Path, $null)
+            [System.IO.File]::Replace($tmpPath, $Path, [NullString]::Value)
         } else {
             [System.IO.File]::Move($tmpPath, $Path)
         }
