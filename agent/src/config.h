@@ -62,6 +62,9 @@ typedef struct {
     bool          log_level_env_invalid;
     char          log_level_env_raw[32];
     bool          check_config;
+#ifdef _WIN32
+    bool          win_service;
+#endif
     bool          show_version;
     bool          show_help;
 } opslet_config_t;

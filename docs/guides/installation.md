@@ -2,7 +2,7 @@
 
 English | [简体中文](installation.zh-CN.md)
 
-`opslet` provides zero-dependency installation scripts for Linux (`systemd`, 7 architectures), OpenWrt (`procd`), init-less containers, macOS (`darwin-arm64` / `darwin-amd64`, binaries & config only), and Windows (`amd64` / `386` / `arm64`, with Scheduled Task supervision). Both scripts are published as top-level assets alongside each GitHub Release and included in `SHA256SUMS.txt`.
+`opslet` provides zero-dependency installation scripts for Linux (`systemd`, 7 architectures), OpenWrt (`procd`), init-less containers, macOS (`darwin-arm64` / `darwin-amd64`, binaries & config only), and Windows (`amd64` / `386` / `arm64`, with native Windows Service supervision). Both scripts are published as top-level assets alongside each GitHub Release and included in `SHA256SUMS.txt`.
 
 ---
 
@@ -46,7 +46,7 @@ Running either installer without extra options performs the following steps:
 - **Service supervision**:
   - **Linux (`systemd`)**: Registers and starts `opslet.service`, running as `root` by default (override with `--user` / `OPSLET_INSTALL_USER`; non-existent accounts are created automatically as system users).
   - **OpenWrt (`procd`)**: Installs, enables, and restarts `/etc/init.d/opslet`.
-  - **Windows**: Registers and starts a Scheduled Task named `opslet` (`AtStartup`, `NT AUTHORITY\SYSTEM`, unlimited execution time, automatic restart on failure).
+  - **Windows**: Registers and starts a native Windows Service named `opslet` (`--win-service`, `Automatic` startup, `LocalSystem` on initial creation, `Tcpip` dependency, automatic restart on failure and non-zero exit). If a legacy root Scheduled Task with the same name exists from an older installation, the installer automatically stops and removes it during migration.
   - **macOS (`darwin-arm64` / `darwin-amd64`)**: Installs binaries and config file without registering a `launchd` service (`INIT_SYSTEM=none`), then prints the manual startup command.
   - **Containers / init-less hosts**: Installs the binary and config file, then prints the manual startup command.
 
@@ -142,7 +142,7 @@ Every option can be controlled via environment variables or CLI flags. Precedenc
 | `OPSLET_INSTALL_UNSET` | `--unset <keys>` | `-Unset <keys>` | Empty; with `--update-config`, remove comma-separated `snake_case` keys (`install.sh` `--unset` is repeatable; `install.ps1` takes `-Unset a,b`) |
 | `OPSLET_INSTALL_FORCE_CONFIG` | `--force-config` | `-ForceConfig` | `0`; back up and overwrite existing config (reuses existing `token` if `--token`/`OPSLET_TOKEN` is omitted) |
 | `OPSLET_INSTALL_SERVICE` | `--service` / `--no-service` | `-Service` / `-NoService` | `1` when installing agent or running `--update-config` (controls service restart on Linux/OpenWrt/Windows; skipped on macOS), `0` otherwise |
-| `OPSLET_INSTALL_SERVICE_NAME` | `--service-name <name>` | `-ServiceName <name>` | `opslet`; `systemd` unit, `procd` script, or Scheduled Task name |
+| `OPSLET_INSTALL_SERVICE_NAME` | `--service-name <name>` | `-ServiceName <name>` | `opslet`; `systemd` unit, `procd` script, or Windows Service name |
 | `OPSLET_INSTALL_USER` | `--user <name>` | — | `root`; `systemd` service user (auto-created if missing) |
 | `OPSLET_INSTALL_BASE_URL` | `--base-url <url>` | `-BaseUrl <url>` | `https://github.com/opslet/opslet/releases`; custom mirror or internal release host |
 | `OPSLET_INSTALL_ARCHIVE` | `--archive <path>` | `-Archive <path>` | Empty; offline installation from a local `.tar.gz` / `.zip` archive |
@@ -207,13 +207,16 @@ For full configuration semantics and validation rules, see [../reference/cli-and
   # Verify with new settings (e.g. --encrypt or new token), then confirm to cancel rollback:
   opsctl -H <host> -t <new_token> --encrypt reload --confirm
   ```
-- **Windows (Scheduled Task)**:
+- **Windows (Windows Service)**:
   ```powershell
-  Get-ScheduledTask -TaskName opslet
-  Start-ScheduledTask -TaskName opslet
-  Stop-ScheduledTask -TaskName opslet
+  Get-Service -Name opslet
+  Start-Service -Name opslet
+  Stop-Service -Name opslet
+  Restart-Service -Name opslet
+  # Inspect startup or fatal service errors recorded in the Application Event Log:
+  Get-WinEvent -FilterHashtable @{ LogName = 'Application'; ProviderName = 'opslet' } -MaxEvents 20
   ```
-  To inspect foreground startup logs on Windows, stop the task and run:
+  To inspect live foreground logs on Windows, stop the service and run:
   ```powershell
   & "$env:ProgramFiles\opslet\opslet.exe" -c "$env:ProgramData\opslet\opslet.conf"
   ```
@@ -236,7 +239,7 @@ For full configuration semantics and validation rules, see [../reference/cli-and
   ```
   On CLI you can also clear a single key by passing an empty value (e.g. `--listen ""`) or remove multiple keys via `--unset listen,cors_origin` (`OPSLET_INSTALL_UNSET=listen,cors_origin`).
 - **Full config rewrite**: Pass `--force-config` (`-ForceConfig`) during installation to back up and rewrite `opslet.conf` from scratch; if `--token` / `OPSLET_TOKEN` is omitted, the existing `token` from the previous `key=value` config is preserved automatically.
-- **Upgrade in place**: Re-run the installer (optionally pinning `--version <tag>` or switching `--tls mbedtls`). Binaries are replaced cleanly (on Windows the existing task and `opslet.exe` process are stopped first), the existing `opslet.conf` is preserved, and the service is restarted.
+- **Upgrade in place**: Re-run the installer (optionally pinning `--version <tag>` or switching `--tls mbedtls`). Binaries are replaced cleanly (on Windows the existing service and `opslet.exe` process are stopped first, any legacy Scheduled Task with the same name is removed, and the service configuration is updated in place while preserving any custom service account), the existing `opslet.conf` is preserved, and the service is restarted.
 - **Custom mirror / internal server**: Pass `--base-url <url>` (or `OPSLET_INSTALL_BASE_URL`) pointing to a host mirroring `<base-url>/download/<version>/opslet-<version>-<os>-<arch>.<ext>` and `SHA256SUMS.txt`. When using a static mirror without `/latest` redirect support, pass `--version <tag>` explicitly.
 - **Self-signed HTTPS mirrors / minimal hosts without CA bundles**: Only in trusted networks where installing CA certificates is impractical, pass `--insecure` (`-Insecure` / `OPSLET_INSTALL_INSECURE=1`) to skip HTTPS certificate verification during installer downloads (and add `-k` / `--no-check-certificate` / `-SkipCertificateCheck` to the outer command fetching the script itself). This does not modify `tls_insecure` in `opslet.conf`:
   ```sh

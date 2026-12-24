@@ -60,6 +60,12 @@ if(OPSLET_ENABLE_MQTT)
     )
 endif()
 
+if(WIN32)
+    list(APPEND _OPSLET_AGENT_SOURCES
+        src/win_service.c
+    )
+endif()
+
 add_executable(opslet_agent ${_OPSLET_AGENT_SOURCES})
 set_target_properties(opslet_agent PROPERTIES OUTPUT_NAME "${OPSLET_AGENT_NAME}")
 
@@ -70,3 +76,7 @@ target_include_directories(opslet_agent
 target_link_libraries(opslet_agent
     PRIVATE opslet_core opslet_warnings opslet_size_opts
 )
+
+if(WIN32)
+    target_link_libraries(opslet_agent PRIVATE advapi32)
+endif()

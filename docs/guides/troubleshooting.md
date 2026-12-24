@@ -35,3 +35,17 @@ English | [简体中文](troubleshooting.zh-CN.md)
 - **Symptom**: Connecting to a node fails with `shell mode is not supported on Windows agents; use 'opsctl exec' instead`.
 - **Cause**: `opsctl shell` only supports Linux/POSIX agents.
 - **Resolution**: Use `opsctl exec` for running commands and scripts on Windows agents.
+
+## 7. Windows Service Fails to Start or Stops Immediately
+
+- **Symptom**: `Start-Service -Name opslet` fails with a service-specific error (e.g. `1` or `2`), or the service exits shortly after startup.
+- **Resolution**:
+  1. Check the Windows `Application` Event Log for error details recorded under provider `opslet`:
+     ```powershell
+     Get-WinEvent -FilterHashtable @{ LogName = 'Application'; ProviderName = 'opslet' } -MaxEvents 20
+     ```
+  2. Validate the configuration offline:
+     ```powershell
+     & "$env:ProgramFiles\opslet\opslet.exe" --check-config -c "$env:ProgramData\opslet\opslet.conf"
+     ```
+  3. To inspect live `stderr` logs, stop the service and run `opslet.exe -c "$env:ProgramData\opslet\opslet.conf"` in the foreground (without `--win-service`).

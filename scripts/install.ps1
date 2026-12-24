@@ -94,17 +94,17 @@ Installer parameters (with OPSLET_INSTALL_* environment variables):
   -Config <path>               Agent config file path (env: OPSLET_INSTALL_CONFIG,
                                default: %ProgramData%\opslet\opslet.conf)
   -UpdateConfig                Incrementally update existing opslet.conf (skip download, back up
-                               old config as <config>.bak.<YYYYMMDDHHMMSS>, and restart task;
+                               old config as <config>.bak.<YYYYMMDDHHMMSS>, and restart service;
                                env: OPSLET_INSTALL_UPDATE_CONFIG, default: 0)
   -Unset <keys>                With -UpdateConfig, remove comma-separated config keys or array
                                (e.g. -Unset listen,cors_origin; env: OPSLET_INSTALL_UNSET)
   -ForceConfig                 Overwrite existing config file after backing it up; preserves existing
                                token when -Token/OPSLET_TOKEN is not passed
                                (env: OPSLET_INSTALL_FORCE_CONFIG, default: 0)
-  -Service / -NoService        Register and start Windows Scheduled Task (or restart on -UpdateConfig;
+  -Service / -NoService        Register and start Windows Service (or restart on -UpdateConfig;
                                env: OPSLET_INSTALL_SERVICE, default: 1 when installing agent or
                                updating config, 0 otherwise)
-  -ServiceName <name>          Scheduled Task name (env: OPSLET_INSTALL_SERVICE_NAME, default: opslet)
+  -ServiceName <name>          Windows Service name (env: OPSLET_INSTALL_SERVICE_NAME, default: opslet)
   -BaseUrl <url>               Release base URL (env: OPSLET_INSTALL_BASE_URL,
                                default: https://github.com/opslet/opslet/releases)
   -Archive <path>              Install offline from a local .zip release archive (env: OPSLET_INSTALL_ARCHIVE)
@@ -112,7 +112,8 @@ Installer parameters (with OPSLET_INSTALL_* environment variables):
   -Insecure                    Skip HTTPS certificate verification when downloading release files;
                                does not set agent tls_insecure (env: OPSLET_INSTALL_INSECURE, default: 0)
   -AddPath / -NoPath           Add BinDir to system PATH (env: OPSLET_INSTALL_ADD_PATH, default: 1)
-  -Uninstall                   Uninstall Scheduled Task and binaries (env: OPSLET_INSTALL_UNINSTALL, default: 0)
+  -Uninstall                   Uninstall Windows Service (and any legacy Scheduled Task) and binaries
+                               (env: OPSLET_INSTALL_UNINSTALL, default: 0)
   -Purge                       With -Uninstall, also remove config file, <config>.bak.* backups,
                                and empty config dir (env: OPSLET_INSTALL_PURGE, default: 0)
   -DryRun                      Print planned actions without modifying the system
@@ -191,7 +192,8 @@ function Test-NoCrLf {
 function Test-SafePathValue {
     param(
         [string]$Name,
-        [string]$Value
+        [string]$Value,
+        [switch]$DisallowTrailingBackslash
     )
     if ([string]::IsNullOrWhiteSpace($Value)) {
         Exit-WithError "$Name must not be empty"
@@ -199,6 +201,9 @@ function Test-SafePathValue {
     Test-NoCrLf -Name $Name -Value $Value
     if ($Value.Contains('"')) {
         Exit-WithError "value for $Name must not contain double quotes"
+    }
+    if ($DisallowTrailingBackslash -and $Value.EndsWith('\')) {
+        Exit-WithError "value for $Name must not end with a backslash"
     }
 }
 
@@ -212,8 +217,10 @@ function Resolve-NormalizedPath {
 
 function Test-ServiceName {
     param([string]$Name)
-    if ([string]::IsNullOrWhiteSpace($Name) -or $Name -notmatch '^[A-Za-z0-9][A-Za-z0-9._-]*$') {
-        Exit-WithError "invalid service name: '$Name' (must match ^[A-Za-z0-9][A-Za-z0-9._-]*$)"
+    if ([string]::IsNullOrWhiteSpace($Name) -or
+        $Name.Length -gt 256 -or
+        $Name -notmatch '^[A-Za-z0-9][A-Za-z0-9._-]*$') {
+        Exit-WithError "invalid service name: '$Name' (must be 1..256 chars matching ^[A-Za-z0-9][A-Za-z0-9._-]*$)"
     }
 }
 
@@ -637,39 +644,248 @@ function Find-ArchiveMember {
     return $null
 }
 
-function Invoke-StopAgentProcess {
-    param(
-        [string]$TaskName,
-        [string]$AgentExePath
-    )
-    $existingTask = Get-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue
-    if ($null -ne $existingTask) {
-        try {
-            Stop-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue
-        } catch {
-            Write-InstallWarnLog "could not stop scheduled task '${TaskName}': $($_.Exception.Message)"
+function ConvertTo-Win32ArgString {
+    param([string]$Value)
+    $sb = New-Object System.Text.StringBuilder
+    [void]$sb.Append('"')
+    $backslashes = 0
+    for ($i = 0; $i -lt $Value.Length; $i++) {
+        $ch = $Value[$i]
+        if ($ch -eq '\') {
+            $backslashes++
+        } elseif ($ch -eq '"') {
+            if ($backslashes -gt 0) {
+                [void]$sb.Append([char]'\', $backslashes * 2)
+                $backslashes = 0
+            }
+            [void]$sb.Append('\"')
+        } else {
+            if ($backslashes -gt 0) {
+                [void]$sb.Append([char]'\', $backslashes)
+                $backslashes = 0
+            }
+            [void]$sb.Append($ch)
         }
     }
+    if ($backslashes -gt 0) {
+        [void]$sb.Append([char]'\', $backslashes * 2)
+    }
+    [void]$sb.Append('"')
+    return $sb.ToString()
+}
 
-    $normTarget = $null
-    if (-not [string]::IsNullOrEmpty($AgentExePath)) {
-        try {
-            $normTarget = [System.IO.Path]::GetFullPath($AgentExePath).ToLowerInvariant()
-        } catch {
-            $normTarget = $AgentExePath.ToLowerInvariant()
+function Invoke-ScCommand {
+    param(
+        [string]$Arguments,
+        [int]$TimeoutMs = 30000
+    )
+    $scExe = Join-Path -Path (Join-Path -Path $env:SystemRoot -ChildPath 'System32') -ChildPath 'sc.exe'
+    $proc = $null
+    try {
+        $psi = New-Object System.Diagnostics.ProcessStartInfo
+        $psi.FileName = $scExe
+        $psi.Arguments = $Arguments
+        $psi.UseShellExecute = $false
+        $psi.RedirectStandardOutput = $true
+        $psi.RedirectStandardError = $true
+        $psi.CreateNoWindow = $true
+        $proc = [System.Diagnostics.Process]::Start($psi)
+        $stdoutTask = $proc.StandardOutput.ReadToEndAsync()
+        $stderrTask = $proc.StandardError.ReadToEndAsync()
+        if (-not $proc.WaitForExit($TimeoutMs)) {
+            try {
+                $proc.Kill()
+            } catch {
+                Write-InstallWarnLog "failed killing timed-out sc.exe process: $($_.Exception.Message)"
+            }
+            Exit-WithError "sc.exe timed out after ${TimeoutMs}ms: $Arguments"
         }
+        $null = $stdoutTask.Wait(2000)
+        $null = $stderrTask.Wait(2000)
+        $stdout = if ($stdoutTask.Status -eq [System.Threading.Tasks.TaskStatus]::RanToCompletion) { $stdoutTask.Result } else { '' }
+        $stderr = if ($stderrTask.Status -eq [System.Threading.Tasks.TaskStatus]::RanToCompletion) { $stderrTask.Result } else { '' }
+        return @{
+            ExitCode = $proc.ExitCode
+            StdOut   = if ($null -ne $stdout) { $stdout.Trim() } else { '' }
+            StdErr   = if ($null -ne $stderr) { $stderr.Trim() } else { '' }
+        }
+    } finally {
+        if ($null -ne $proc) {
+            $proc.Dispose()
+        }
+    }
+}
+
+function Get-OpsletService {
+    param([string]$Name)
+    return Get-Service -Name $Name -ErrorAction SilentlyContinue
+}
+
+function Get-ServiceExecutablePath {
+    param(
+        [string]$Name,
+        [string]$FallbackPath = ''
+    )
+    $subKey = "SYSTEM\CurrentControlSet\Services\$Name"
+    $regKey = $null
+    try {
+        $regKey = [Microsoft.Win32.Registry]::LocalMachine.OpenSubKey($subKey, $false)
+        if ($null -eq $regKey) {
+            return $FallbackPath
+        }
+        $imagePath = [string]$regKey.GetValue('ImagePath', '')
+        if ([string]::IsNullOrWhiteSpace($imagePath)) {
+            return $FallbackPath
+        }
+        $trimmed = $imagePath.Trim()
+        if ($trimmed.StartsWith('"')) {
+            $endQuote = $trimmed.IndexOf('"', 1)
+            if ($endQuote -gt 1) {
+                return $trimmed.Substring(1, $endQuote - 1)
+            }
+        }
+        $firstSpace = $trimmed.IndexOf(' ')
+        if ($firstSpace -gt 0) {
+            return $trimmed.Substring(0, $firstSpace)
+        }
+        return $trimmed
+    } catch {
+        return $FallbackPath
+    } finally {
+        if ($null -ne $regKey) {
+            $regKey.Dispose()
+        }
+    }
+}
+
+function Test-AgentWinServiceSupport {
+    param([string]$ExePath)
+    $proc = $null
+    try {
+        $psi = New-Object System.Diagnostics.ProcessStartInfo
+        $psi.FileName = $ExePath
+        $psi.Arguments = '--help'
+        $psi.UseShellExecute = $false
+        $psi.RedirectStandardOutput = $true
+        $psi.RedirectStandardError = $true
+        $psi.CreateNoWindow = $true
+        $keysToRemove = New-Object System.Collections.Generic.List[string]
+        foreach ($k in $psi.EnvironmentVariables.Keys) {
+            if ($k -like 'OPSLET_*') {
+                $keysToRemove.Add([string]$k)
+            }
+        }
+        foreach ($k in $keysToRemove) {
+            $psi.EnvironmentVariables.Remove($k)
+        }
+        $proc = [System.Diagnostics.Process]::Start($psi)
+        $stdoutTask = $proc.StandardOutput.ReadToEndAsync()
+        $stderrTask = $proc.StandardError.ReadToEndAsync()
+        if ($proc.WaitForExit(5000)) {
+            $null = $stdoutTask.Wait(1000)
+            $null = $stderrTask.Wait(1000)
+            $stdout = if ($stdoutTask.Status -eq [System.Threading.Tasks.TaskStatus]::RanToCompletion) { $stdoutTask.Result } else { '' }
+            if ($proc.ExitCode -eq 0 -and -not [string]::IsNullOrEmpty($stdout)) {
+                return ($stdout -match '(?m)(?:^|\s)--win-service(?:\s|$)')
+            }
+        } else {
+            try {
+                $proc.Kill()
+            } catch {
+                Write-InstallWarnLog "failed killing timed-out probe process for ${ExePath}: $($_.Exception.Message)"
+            }
+            Write-InstallWarnLog "timed out probing --win-service support on $ExePath"
+        }
+    } catch {
+        Write-InstallWarnLog "failed probing --win-service support on ${ExePath}: $($_.Exception.Message)"
+    } finally {
+        if ($null -ne $proc) {
+            $proc.Dispose()
+        }
+    }
+    return $false
+}
+
+# Backward-compatibility helper for migrating from legacy Scheduled Task hosting;
+# planned for removal in a future release.
+function Get-LegacyScheduledTask {
+    param([string]$TaskName)
+    if ($null -eq (Get-Command -Name 'Get-ScheduledTask' -ErrorAction SilentlyContinue)) {
+        return $null
+    }
+    try {
+        return (Get-ScheduledTask -TaskName $TaskName -TaskPath '\' -ErrorAction SilentlyContinue | Select-Object -First 1)
+    } catch {
+        return $null
+    }
+}
+
+# Backward-compatibility cleanup for legacy Scheduled Task hosting;
+# planned for removal in a future release.
+function Invoke-RemoveLegacyScheduledTask {
+    param(
+        [string]$TaskName,
+        [string]$Reason
+    )
+    $legacyTask = Get-LegacyScheduledTask -TaskName $TaskName
+    if ($null -eq $legacyTask) {
+        return $false
+    }
+    try {
+        Stop-ScheduledTask -TaskName $TaskName -TaskPath '\' -ErrorAction SilentlyContinue
+    } catch {
+        Write-InstallWarnLog "could not stop legacy Scheduled Task '${TaskName}': $($_.Exception.Message)"
+    }
+    Unregister-ScheduledTask -TaskName $TaskName -TaskPath '\' -Confirm:$false -ErrorAction Stop
+    Write-InstallLog "removed legacy Windows Scheduled Task '$TaskName' ($Reason; backward-compatibility cleanup, planned for removal in a future release)"
+    return $true
+}
+
+function Invoke-StopAgentProcessByPath {
+    param([string[]]$CandidatePaths)
+    $normTargets = New-Object System.Collections.Generic.HashSet[string]
+    foreach ($p in $CandidatePaths) {
+        if ([string]::IsNullOrWhiteSpace($p)) {
+            continue
+        }
+        try {
+            $null = $normTargets.Add([System.IO.Path]::GetFullPath($p).ToLowerInvariant())
+        } catch {
+            $null = $normTargets.Add($p.ToLowerInvariant())
+        }
+    }
+    if ($normTargets.Count -eq 0) {
+        return
     }
 
     $procs = Get-Process -Name 'opslet' -ErrorAction SilentlyContinue
     foreach ($proc in $procs) {
-        $procPath = $null
         try {
-            $procPath = $proc.Path
-        } catch {
             $procPath = $null
-        }
-        if ($null -ne $procPath -and $null -ne $normTarget -and
-            ([System.IO.Path]::GetFullPath($procPath).ToLowerInvariant() -eq $normTarget)) {
+            try {
+                $procPath = $proc.Path
+            } catch {
+                $procPath = $null
+            }
+            if ([string]::IsNullOrWhiteSpace($procPath)) {
+                continue
+            }
+            $normProcPath = $null
+            try {
+                $normProcPath = [System.IO.Path]::GetFullPath($procPath).ToLowerInvariant()
+            } catch {
+                $normProcPath = $procPath.ToLowerInvariant()
+            }
+            if (-not $normTargets.Contains($normProcPath)) {
+                continue
+            }
+            try {
+                if ($proc.WaitForExit(1500)) {
+                    continue
+                }
+            } catch {
+                Write-InstallWarnLog "failed waiting for PID $($proc.Id): $($_.Exception.Message)"
+            }
             Write-InstallLog "stopping running opslet process (PID $($proc.Id))"
             try {
                 Stop-Process -Id $proc.Id -Force -ErrorAction SilentlyContinue
@@ -677,76 +893,201 @@ function Invoke-StopAgentProcess {
             } catch {
                 Write-InstallWarnLog "failed waiting for PID $($proc.Id): $($_.Exception.Message)"
             }
+        } finally {
+            $proc.Dispose()
         }
     }
 }
 
-function Invoke-RestartAgentTask {
+function Invoke-StopOpsletServiceAndProcess {
     param(
-        [string]$TaskName,
+        [string]$ServiceName,
+        [string]$AgentExePath,
+        [bool]$TouchService = $true
+    )
+    $candidatePaths = New-Object System.Collections.Generic.List[string]
+    if (-not [string]::IsNullOrWhiteSpace($AgentExePath)) {
+        $candidatePaths.Add($AgentExePath)
+    }
+
+    if ($TouchService) {
+        $svc = Get-OpsletService -Name $ServiceName
+        if ($null -ne $svc) {
+            try {
+                $svcExe = Get-ServiceExecutablePath -Name $ServiceName -FallbackPath ''
+                if (-not [string]::IsNullOrWhiteSpace($svcExe)) {
+                    $candidatePaths.Add($svcExe)
+                }
+                if ($svc.Status -ne [System.ServiceProcess.ServiceControllerStatus]::Stopped) {
+                    Write-InstallLog "stopping Windows Service '$ServiceName'"
+                    try {
+                        if ($svc.Status -ne [System.ServiceProcess.ServiceControllerStatus]::StopPending) {
+                            $svc.Stop()
+                        }
+                        $svc.WaitForStatus(
+                            [System.ServiceProcess.ServiceControllerStatus]::Stopped,
+                            [TimeSpan]::FromSeconds(15)
+                        )
+                    } catch {
+                        Write-InstallWarnLog "could not stop Windows Service '${ServiceName}' cleanly: $($_.Exception.Message)"
+                    }
+                }
+            } finally {
+                $svc.Dispose()
+            }
+        }
+    }
+
+    Invoke-StopAgentProcessByPath -CandidatePaths $candidatePaths.ToArray()
+}
+
+function Invoke-CopyFileWithRetry {
+    param(
+        [string]$SourcePath,
+        [string]$DestinationPath,
+        [int]$MaxAttempts = 4,
+        [int]$DelayMs = 500
+    )
+    for ($attempt = 1; $attempt -le $MaxAttempts; $attempt++) {
+        try {
+            Copy-Item -Path $SourcePath -Destination $DestinationPath -Force
+            return
+        } catch {
+            if ($attempt -ge $MaxAttempts) {
+                throw
+            }
+            Start-Sleep -Milliseconds $DelayMs
+        }
+    }
+}
+
+function Invoke-StartOpsletService {
+    param(
+        [string]$ServiceName,
         [string]$AgentExePath,
         [string]$ConfigPath
     )
-    $existingTask = Get-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue
-    if ($null -eq $existingTask) {
-        Write-InstallWarnLog "Scheduled Task '$TaskName' not found; restart opslet manually"
+    $svc = Get-OpsletService -Name $ServiceName
+    if ($null -eq $svc) {
+        Write-InstallWarnLog "Windows Service '$ServiceName' not found; inspect Application Event Log or test foreground with: `"$AgentExePath`" -c `"$ConfigPath`""
+        return $false
+    }
+    try {
+        if ($svc.Status -eq [System.ServiceProcess.ServiceControllerStatus]::StopPending) {
+            try {
+                $svc.WaitForStatus(
+                    [System.ServiceProcess.ServiceControllerStatus]::Stopped,
+                    [TimeSpan]::FromSeconds(5)
+                )
+            } catch {
+                Write-InstallWarnLog "Windows Service '${ServiceName}' remained in StopPending before restart: $($_.Exception.Message)"
+            }
+            $svc.Refresh()
+        }
+        if ($svc.Status -ne [System.ServiceProcess.ServiceControllerStatus]::Running) {
+            if ($svc.Status -ne [System.ServiceProcess.ServiceControllerStatus]::StartPending) {
+                $svc.Start()
+            }
+            $svc.WaitForStatus(
+                [System.ServiceProcess.ServiceControllerStatus]::Running,
+                [TimeSpan]::FromSeconds(15)
+            )
+        }
+        Start-Sleep -Seconds 1
+        $svc.Refresh()
+        if ($svc.Status -eq [System.ServiceProcess.ServiceControllerStatus]::Running) {
+            Write-InstallLog "Windows Service '$ServiceName' is running"
+            return $true
+        }
+        Write-InstallWarnLog "Windows Service '$ServiceName' is in state '$($svc.Status)' after startup; check Application Event Log (Get-WinEvent -FilterHashtable @{ LogName = 'Application'; ProviderName = 'opslet' } -MaxEvents 20) or test foreground with: `"$AgentExePath`" -c `"$ConfigPath`""
+        return $false
+    } catch {
+        Write-InstallWarnLog "failed to start Windows Service '${ServiceName}': $($_.Exception.Message); check Application Event Log (Get-WinEvent -FilterHashtable @{ LogName = 'Application'; ProviderName = 'opslet' } -MaxEvents 20) or test foreground with: `"$AgentExePath`" -c `"$ConfigPath`""
+        return $false
+    } finally {
+        $svc.Dispose()
+    }
+}
+
+function Invoke-RestartAgentService {
+    param(
+        [string]$ServiceName,
+        [string]$AgentExePath,
+        [string]$ConfigPath
+    )
+    $existingSvc = Get-OpsletService -Name $ServiceName
+    if ($null -eq $existingSvc) {
+        $legacyTask = Get-LegacyScheduledTask -TaskName $ServiceName
+        if ($null -ne $legacyTask) {
+            Write-InstallWarnLog "Windows Service '$ServiceName' not found, but legacy Scheduled Task '$ServiceName' is still registered; rerun install.ps1 to upgrade opslet.exe and migrate to Windows Service, or restart the legacy task manually"
+        } else {
+            Write-InstallWarnLog "Windows Service '$ServiceName' not found; restart opslet manually"
+        }
         return
     }
+    $existingSvc.Dispose()
 
-    $resolvedExe = $AgentExePath
-    if ($null -ne $existingTask.Actions -and $existingTask.Actions.Count -gt 0) {
-        $taskExec = [string]$existingTask.Actions[0].Execute
-        if (-not [string]::IsNullOrWhiteSpace($taskExec)) {
-            $resolvedExe = $taskExec.Trim().Trim('"')
-        }
-    }
-
-    Invoke-StopAgentProcess -TaskName $TaskName -AgentExePath $resolvedExe
-    Start-ScheduledTask -TaskName $TaskName
-    Start-Sleep -Seconds 1
-    $taskInfo = Get-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue
-    if ($null -ne $taskInfo -and $taskInfo.State -eq 'Running') {
-        Write-InstallLog "restarted Windows Scheduled Task '$TaskName'"
-    } else {
-        Write-InstallWarnLog "Scheduled Task '$TaskName' is not in Running state after restart; test foreground with: `"$resolvedExe`" -c `"$ConfigPath`""
-    }
+    $resolvedExe = Get-ServiceExecutablePath -Name $ServiceName -FallbackPath $AgentExePath
+    Invoke-StopOpsletServiceAndProcess -ServiceName $ServiceName -AgentExePath $resolvedExe -TouchService $true
+    $null = Invoke-StartOpsletService -ServiceName $ServiceName -AgentExePath $resolvedExe -ConfigPath $ConfigPath
 }
 
-function Invoke-RegisterAgentTask {
+function Invoke-RegisterAgentService {
     param(
-        [string]$TaskName,
+        [string]$ServiceName,
         [string]$AgentExePath,
         [string]$ConfigPath
     )
-    $action = New-ScheduledTaskAction -Execute "`"$AgentExePath`"" -Argument "-c `"$ConfigPath`""
-    $trigger = New-ScheduledTaskTrigger -AtStartup
-    $principal = New-ScheduledTaskPrincipal -UserId 'NT AUTHORITY\SYSTEM' -LogonType ServiceAccount -RunLevel Highest
-    $settings = New-ScheduledTaskSettingsSet `
-        -AllowStartIfOnBatteries `
-        -DontStopIfGoingOnBatteries `
-        -StartWhenAvailable `
-        -MultipleInstances IgnoreNew `
-        -ExecutionTimeLimit ([TimeSpan]::Zero) `
-        -RestartCount 999 `
-        -RestartInterval (New-TimeSpan -Minutes 1)
+    $binCmd = "`"$AgentExePath`" --win-service -c `"$ConfigPath`""
+    $escapedBinPath = ConvertTo-Win32ArgString -Value $binCmd
+    $escapedDisplay = ConvertTo-Win32ArgString -Value $ServiceName
 
-    Register-ScheduledTask `
-        -TaskName $TaskName `
-        -Action $action `
-        -Trigger $trigger `
-        -Principal $principal `
-        -Settings $settings `
-        -Description 'opslet remote agent' `
-        -Force | Out-Null
-
-    Start-ScheduledTask -TaskName $TaskName
-    Start-Sleep -Seconds 1
-    $taskInfo = Get-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue
-    if ($null -ne $taskInfo -and $taskInfo.State -eq 'Running') {
-        Write-InstallLog "Windows Scheduled Task '$TaskName' is running"
-    } else {
-        Write-InstallWarnLog "Scheduled Task '$TaskName' is not in Running state; test foreground with: `"$AgentExePath`" -c `"$ConfigPath`""
+    $existingSvc = Get-OpsletService -Name $ServiceName
+    $svcExists = ($null -ne $existingSvc)
+    if ($svcExists) {
+        $existingSvc.Dispose()
     }
+
+    if (-not $svcExists) {
+        $res = Invoke-ScCommand -Arguments "create $ServiceName type= own start= auto depend= Tcpip obj= LocalSystem DisplayName= $escapedDisplay binPath= $escapedBinPath"
+        if ($res.ExitCode -eq 1072) {
+            Exit-WithError "Windows Service '$ServiceName' is marked for deletion (error 1072); close Services (services.msc) or other management tools and retry"
+        }
+        if ($res.ExitCode -ne 0) {
+            $detail = if (-not [string]::IsNullOrEmpty($res.StdErr)) { $res.StdErr } else { $res.StdOut }
+            Exit-WithError "failed to create Windows Service '$ServiceName' (exit $($res.ExitCode)): $detail"
+        }
+        Write-InstallLog "created Windows Service '$ServiceName'"
+    } else {
+        # Update existing service in-place without deleting to avoid DELETE_PENDING (error 1072)
+        # and preserve any custom service logon account configured by the administrator.
+        $res = Invoke-ScCommand -Arguments "config $ServiceName type= own start= auto depend= Tcpip DisplayName= $escapedDisplay binPath= $escapedBinPath"
+        if ($res.ExitCode -eq 1072) {
+            Exit-WithError "Windows Service '$ServiceName' is marked for deletion (error 1072); close Services (services.msc) or other management tools and retry"
+        }
+        if ($res.ExitCode -ne 0) {
+            $detail = if (-not [string]::IsNullOrEmpty($res.StdErr)) { $res.StdErr } else { $res.StdOut }
+            Exit-WithError "failed to update Windows Service '$ServiceName' (exit $($res.ExitCode)): $detail"
+        }
+        Write-InstallLog "updated Windows Service '$ServiceName'"
+    }
+
+    $descRes = Invoke-ScCommand -Arguments "description $ServiceName `"opslet remote agent`""
+    if ($descRes.ExitCode -ne 0) {
+        Write-InstallWarnLog "failed to set description for Windows Service '$ServiceName' (exit $($descRes.ExitCode))"
+    }
+
+    $failRes = Invoke-ScCommand -Arguments "failure $ServiceName reset= 86400 actions= restart/5000/restart/15000/restart/60000"
+    if ($failRes.ExitCode -ne 0) {
+        Write-InstallWarnLog "failed to configure failure recovery for Windows Service '$ServiceName' (exit $($failRes.ExitCode))"
+    }
+
+    $flagRes = Invoke-ScCommand -Arguments "failureflag $ServiceName 1"
+    if ($flagRes.ExitCode -ne 0) {
+        Write-InstallWarnLog "failed to enable non-zero exit recovery (failureflag) for Windows Service '$ServiceName' (exit $($flagRes.ExitCode))"
+    }
+
+    $null = Invoke-StartOpsletService -ServiceName $ServiceName -AgentExePath $AgentExePath -ConfigPath $ConfigPath
 }
 
 function Invoke-UpdateSystemPath {
@@ -818,13 +1159,26 @@ function Invoke-VersionProbe {
             $psi.EnvironmentVariables.Remove($k)
         }
         $proc = [System.Diagnostics.Process]::Start($psi)
+        $stdoutTask = $proc.StandardOutput.ReadToEndAsync()
         $stderrTask = $proc.StandardError.ReadToEndAsync()
-        $stdout = $proc.StandardOutput.ReadToEnd().Trim()
         if ($proc.WaitForExit(5000)) {
+            $null = $stdoutTask.Wait(1000)
             $null = $stderrTask.Wait(1000)
+            $stdout = if ($stdoutTask.Status -eq [System.Threading.Tasks.TaskStatus]::RanToCompletion -and $null -ne $stdoutTask.Result) {
+                $stdoutTask.Result.Trim()
+            } else {
+                ''
+            }
             if ($proc.ExitCode -eq 0 -and -not [string]::IsNullOrEmpty($stdout)) {
                 return $stdout
             }
+        } else {
+            try {
+                $proc.Kill()
+            } catch {
+                Write-InstallWarnLog "failed killing timed-out version probe for ${ExePath}: $($_.Exception.Message)"
+            }
+            Write-InstallWarnLog "version check timed out for $ExePath"
         }
     } catch {
         Write-InstallWarnLog "version check failed for ${ExePath}: $($_.Exception.Message)"
@@ -1066,9 +1420,10 @@ if ($cfgEncryptSrc -gt 0) {
 
 Test-ServiceName -Name $effServiceName
 Test-SafePathValue -Name '-BinDir' -Value $effBinDir
-Test-SafePathValue -Name '-Config' -Value $effConfig
+Test-SafePathValue -Name '-Config' -Value $effConfig -DisallowTrailingBackslash
 $effBinDir = Resolve-NormalizedPath -PathValue $effBinDir
 $effConfig = Resolve-NormalizedPath -PathValue $effConfig
+Test-SafePathValue -Name '-Config' -Value $effConfig -DisallowTrailingBackslash
 
 if ($effUninstall -and $effUpdateConfig) {
     Exit-WithError 'cannot combine -Uninstall with -UpdateConfig'
@@ -1085,7 +1440,8 @@ $cliPath = Join-Path -Path $effBinDir -ChildPath 'opsctl.exe'
 if ($effUninstall) {
     if ($effDryRun) {
         Write-InstallLog '[dry-run] uninstall plan:'
-        Write-InstallLog "  task name:    $effServiceName"
+        Write-InstallLog "  service name: $effServiceName (Windows Service)"
+        Write-InstallLog "  legacy task:  remove root Scheduled Task '$effServiceName' if present (backward-compatibility cleanup)"
         Write-InstallLog "  bin dir:      $effBinDir"
         Write-InstallLog "  remove bins:  $agentPath, $cliPath (if present)"
         Write-InstallLog "  system PATH:  remove $effBinDir (if present)"
@@ -1097,14 +1453,40 @@ if ($effUninstall) {
         return
     }
 
-    $existingTask = Get-ScheduledTask -TaskName $effServiceName -ErrorAction SilentlyContinue
-    if ($null -ne $existingTask) {
-        Confirm-Administrator -Reason "remove Scheduled Task '$effServiceName'"
-        Invoke-StopAgentProcess -TaskName $effServiceName -AgentExePath $agentPath
-        Unregister-ScheduledTask -TaskName $effServiceName -Confirm:$false
-        Write-InstallLog "removed Windows Scheduled Task '$effServiceName'"
+    $existingSvc = Get-OpsletService -Name $effServiceName
+    $hasExistingSvc = ($null -ne $existingSvc)
+    if ($hasExistingSvc) {
+        $existingSvc.Dispose()
+    }
+    $legacyTask = Get-LegacyScheduledTask -TaskName $effServiceName
+    $hasLegacyTask = ($null -ne $legacyTask)
+
+    if ($hasExistingSvc -and $hasLegacyTask) {
+        Confirm-Administrator -Reason "remove Windows Service and legacy Scheduled Task '$effServiceName'"
+    } elseif ($hasExistingSvc) {
+        Confirm-Administrator -Reason "remove Windows Service '$effServiceName'"
+    } elseif ($hasLegacyTask) {
+        Confirm-Administrator -Reason "remove legacy Scheduled Task '$effServiceName'"
+    }
+
+    if ($hasExistingSvc) {
+        Invoke-StopOpsletServiceAndProcess -ServiceName $effServiceName -AgentExePath $agentPath -TouchService $true
+        $delRes = Invoke-ScCommand -Arguments "delete $effServiceName"
+        if ($delRes.ExitCode -eq 1072) {
+            Write-InstallWarnLog "Windows Service '$effServiceName' is marked for deletion (error 1072); close Services (services.msc) or other management tools to finish removal"
+        } elseif ($delRes.ExitCode -ne 0) {
+            $detail = if (-not [string]::IsNullOrEmpty($delRes.StdErr)) { $delRes.StdErr } else { $delRes.StdOut }
+            Exit-WithError "failed to delete Windows Service '$effServiceName' (exit $($delRes.ExitCode)): $detail"
+        } else {
+            Write-InstallLog "removed Windows Service '$effServiceName'"
+        }
     } else {
-        Invoke-StopAgentProcess -TaskName $effServiceName -AgentExePath $agentPath
+        Invoke-StopOpsletServiceAndProcess -ServiceName $effServiceName -AgentExePath $agentPath -TouchService $false
+    }
+
+    if ($hasLegacyTask) {
+        $null = Invoke-RemoveLegacyScheduledTask -TaskName $effServiceName -Reason 'uninstall'
+        Invoke-StopAgentProcessByPath -CandidatePaths @($agentPath)
     }
 
     foreach ($bin in @($agentPath, $cliPath)) {
@@ -1206,7 +1588,7 @@ if ($effUpdateConfig) {
             }
         }
         if ($effService) {
-            Write-InstallLog "  service:      restart Scheduled Task '$effServiceName'"
+            Write-InstallLog "  service:      restart Windows Service '$effServiceName'"
         } else {
             Write-InstallLog '  service:      skip restart (-NoService)'
         }
@@ -1221,7 +1603,7 @@ if ($effUpdateConfig) {
         Confirm-Administrator -Reason "update configuration file '$effConfig'"
     }
     if ($effService) {
-        Confirm-Administrator -Reason "restart Windows Scheduled Task '$effServiceName'"
+        Confirm-Administrator -Reason "restart Windows Service '$effServiceName'"
     }
 
     if (-not (Test-Path -Path $effConfig -PathType Leaf)) {
@@ -1278,7 +1660,7 @@ if ($effUpdateConfig) {
     Write-InstallLog "updated config file $effConfig"
 
     if ($effService) {
-        Invoke-RestartAgentTask -TaskName $effServiceName -AgentExePath $agentPath -ConfigPath $effConfig
+        Invoke-RestartAgentService -ServiceName $effServiceName -AgentExePath $agentPath -ConfigPath $effConfig
     }
     return
 }
@@ -1368,7 +1750,8 @@ if ($effDryRun) {
             }
         }
         if ($effService) {
-            Write-InstallLog "  service:       Windows Scheduled Task '$effServiceName' (NT AUTHORITY\SYSTEM, AtStartup)"
+            Write-InstallLog "  service:       Windows Service '$effServiceName' (LocalSystem on create, Automatic, Tcpip dependency, auto-restart on failure)"
+            Write-InstallLog "  legacy task:   remove root Scheduled Task '$effServiceName' if present (backward-compatibility migration)"
         } else {
             Write-InstallLog '  service:       disabled (-NoService)'
         }
@@ -1379,7 +1762,7 @@ if ($effDryRun) {
 # --- Privilege checks ---
 
 if ($effService) {
-    Confirm-Administrator -Reason "register and start Windows Scheduled Task '$effServiceName'"
+    Confirm-Administrator -Reason "register and start Windows Service '$effServiceName'"
 }
 if ($effAddPath) {
     Confirm-Administrator -Reason 'modify the system PATH environment variable'
@@ -1472,8 +1855,16 @@ try {
             Exit-WithError "expected agent binary '$agentMember' not found in archive"
         }
 
-        Invoke-StopAgentProcess -TaskName $effServiceName -AgentExePath $agentPath
-        Copy-Item -Path $agentSrc -Destination $agentPath -Force
+        if ($effService -and -not (Test-AgentWinServiceSupport -ExePath $agentSrc)) {
+            Exit-WithError "agent binary '$agentMember' does not support --win-service; upgrade to a newer opslet release or pass -NoService"
+        }
+
+        if ($effService) {
+            $null = Invoke-RemoveLegacyScheduledTask -TaskName $effServiceName -Reason 'migrated to Windows Service'
+        }
+
+        Invoke-StopOpsletServiceAndProcess -ServiceName $effServiceName -AgentExePath $agentPath -TouchService $effService
+        Invoke-CopyFileWithRetry -SourcePath $agentSrc -DestinationPath $agentPath
         Write-InstallLog "installed opslet ($effTls) to $agentPath"
     }
 
@@ -1524,7 +1915,7 @@ try {
         }
 
         if ($effService) {
-            Invoke-RegisterAgentTask -TaskName $effServiceName -AgentExePath $agentPath -ConfigPath $effConfig
+            Invoke-RegisterAgentService -ServiceName $effServiceName -AgentExePath $agentPath -ConfigPath $effConfig
         }
     }
 } finally {
@@ -1553,7 +1944,8 @@ Write-InstallLog 'installation complete'
 if ($effInstallAgent) {
     Write-InstallLog "config path:   $effConfig ($configAction)"
     if ($effService) {
-        Write-InstallLog "task cmds:     Get-ScheduledTask -TaskName '$effServiceName'; Start-ScheduledTask -TaskName '$effServiceName'; Stop-ScheduledTask -TaskName '$effServiceName'"
+        Write-InstallLog "service cmds:  Get-Service -Name '$effServiceName'; Start-Service -Name '$effServiceName'; Stop-Service -Name '$effServiceName'; Restart-Service -Name '$effServiceName'"
+        Write-InstallLog "event logs:    Get-WinEvent -FilterHashtable @{ LogName = 'Application'; ProviderName = 'opslet' } -MaxEvents 20"
     }
     if (-not [string]::IsNullOrEmpty($generatedToken)) {
         [Console]::Out.WriteLine('')

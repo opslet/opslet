@@ -643,7 +643,11 @@ int opslet_config_parse_args_ex(opslet_config_t *cfg, int argc, char **argv,
                    strchr(arg + 2, '=') == NULL &&
                    strcmp(arg, "--tls-insecure") != 0 &&
                    strcmp(arg, "--encrypt") != 0 &&
-                   strcmp(arg, "--check-config") != 0) {
+                   strcmp(arg, "--check-config") != 0
+#ifdef _WIN32
+                   && strcmp(arg, "--win-service") != 0
+#endif
+                   ) {
             if (i + 1 < argc) {
                 i++;
             }
@@ -690,6 +694,12 @@ int opslet_config_parse_args_ex(opslet_config_t *cfg, int argc, char **argv,
             cfg->check_config = true;
             continue;
         }
+#ifdef _WIN32
+        if (strcmp(arg, "--win-service") == 0) {
+            cfg->win_service = true;
+            continue;
+        }
+#endif
         if (strncmp(arg, "--", 2) == 0) {
             const char *opt = arg + 2;
             const char *eq = strchr(opt, '=');
@@ -923,7 +933,9 @@ int opslet_config_validate_ex(opslet_config_t *cfg, char *err_buf, size_t err_ca
         bool is_http = url_is_http_or_https(cfg->listen_addr);
         bool is_ws = url_is_ws_or_wss(cfg->listen_addr);
         if (!is_http && !is_ws) {
-            cfg_errf(err_buf, err_cap, "invalid %s URL scheme '%s'", "--listen", cfg->listen_addr);
+            char safe_url[256];
+            opslet_log_redact_url(cfg->listen_addr, safe_url, sizeof(safe_url));
+            cfg_errf(err_buf, err_cap, "invalid %s URL scheme '%s'", "--listen", safe_url);
             return -1;
         }
         if (is_http) {
@@ -968,14 +980,18 @@ int opslet_config_validate_ex(opslet_config_t *cfg, char *err_buf, size_t err_ca
             return -1;
 #endif
         } else {
-            cfg_errf(err_buf, err_cap, "invalid %s URL scheme '%s'", "--console", cfg->console_url);
+            char safe_url[256];
+            opslet_log_redact_url(cfg->console_url, safe_url, sizeof(safe_url));
+            cfg_errf(err_buf, err_cap, "invalid %s URL scheme '%s'", "--console", safe_url);
             return -1;
         }
     }
 
     if (cfg->mqtt_url[0] != '\0') {
         if (!mqtt_url_scheme_valid(cfg->mqtt_url)) {
-            cfg_errf(err_buf, err_cap, "invalid %s URL scheme '%s'", "--mqtt", cfg->mqtt_url);
+            char safe_url[256];
+            opslet_log_redact_url(cfg->mqtt_url, safe_url, sizeof(safe_url));
+            cfg_errf(err_buf, err_cap, "invalid %s URL scheme '%s'", "--mqtt", safe_url);
             return -1;
         }
 #if OPSLET_ENABLE_MQTT
@@ -1018,21 +1034,27 @@ int opslet_config_validate_ex(opslet_config_t *cfg, char *err_buf, size_t err_ca
 
 #if OPSLET_TLS_NONE
     if (server_needs_tls) {
+        char safe_url[256];
+        opslet_log_redact_url(cfg->listen_addr, safe_url, sizeof(safe_url));
         cfg_errf(err_buf, err_cap, "TLS listen address '%s' requires OPSLET_TLS_BACKEND != NONE",
-                 cfg->listen_addr);
+                 safe_url);
         return -1;
     }
     if (client_needs_tls) {
         if ((cfg->transports & (OPSLET_TRANS_HTTP_CLI | OPSLET_TRANS_WS_CLI)) != 0u &&
             url_requires_tls(cfg->console_url)) {
+            char safe_url[256];
+            opslet_log_redact_url(cfg->console_url, safe_url, sizeof(safe_url));
             cfg_errf(err_buf, err_cap, "TLS console URL '%s' requires OPSLET_TLS_BACKEND != NONE",
-                     cfg->console_url);
+                     safe_url);
             return -1;
         }
         if ((cfg->transports & OPSLET_TRANS_MQTT) != 0u &&
             url_requires_tls(cfg->mqtt_url)) {
+            char safe_url[256];
+            opslet_log_redact_url(cfg->mqtt_url, safe_url, sizeof(safe_url));
             cfg_errf(err_buf, err_cap, "TLS MQTT URL '%s' requires OPSLET_TLS_BACKEND != NONE",
-                     cfg->mqtt_url);
+                     safe_url);
             return -1;
         }
     }
@@ -1047,9 +1069,11 @@ int opslet_config_validate_ex(opslet_config_t *cfg, char *err_buf, size_t err_ca
     }
     if (server_needs_tls &&
         (cfg->tls_server_cert[0] == '\0' || cfg->tls_server_key[0] == '\0')) {
+        char safe_url[256];
+        opslet_log_redact_url(cfg->listen_addr, safe_url, sizeof(safe_url));
         cfg_errf(err_buf, err_cap,
                  "TLS listen address '%s' requires --tls-server-cert and --tls-server-key",
-                 cfg->listen_addr);
+                 safe_url);
         return -1;
     }
     if (client_needs_tls) {
@@ -1058,9 +1082,11 @@ int opslet_config_validate_ex(opslet_config_t *cfg, char *err_buf, size_t err_ca
 #else
     if (server_needs_tls &&
         (cfg->tls_server_cert[0] == '\0' || cfg->tls_server_key[0] == '\0')) {
+        char safe_url[256];
+        opslet_log_redact_url(cfg->listen_addr, safe_url, sizeof(safe_url));
         cfg_errf(err_buf, err_cap,
                  "TLS listen address '%s' requires --tls-server-cert and --tls-server-key",
-                 cfg->listen_addr);
+                 safe_url);
         return -1;
     }
 #if !OPSLET_ENABLE_MTLS
@@ -1073,19 +1099,23 @@ int opslet_config_validate_ex(opslet_config_t *cfg, char *err_buf, size_t err_ca
         if ((cfg->transports & (OPSLET_TRANS_HTTP_CLI | OPSLET_TRANS_WS_CLI)) != 0u &&
             url_requires_tls(cfg->console_url) &&
             !cfg->tls_insecure && cfg->tls_client_ca[0] == '\0') {
+            char safe_url[256];
+            opslet_log_redact_url(cfg->console_url, safe_url, sizeof(safe_url));
             cfg_errf(err_buf, err_cap,
                      "TLS console URL '%s' requires --tls-client-ca "
                      "(or pass --tls-insecure to skip verification)",
-                     cfg->console_url);
+                     safe_url);
             return -1;
         }
         if ((cfg->transports & OPSLET_TRANS_MQTT) != 0u &&
             url_requires_tls(cfg->mqtt_url) &&
             !cfg->tls_insecure && cfg->tls_client_ca[0] == '\0') {
+            char safe_url[256];
+            opslet_log_redact_url(cfg->mqtt_url, safe_url, sizeof(safe_url));
             cfg_errf(err_buf, err_cap,
                      "TLS MQTT URL '%s' requires --tls-client-ca "
                      "(or pass --tls-insecure to skip verification)",
-                     cfg->mqtt_url);
+                     safe_url);
             return -1;
         }
     }
@@ -1784,6 +1814,9 @@ void opslet_config_print_help(const char *prog) {
            "  --dns <addr>                  Override DNS server (env: OPSLET_DNS; default: host OS)\n"
            "  --log-level <level>           Log level: off | error | warn | info | debug (env: OPSLET_LOG_LEVEL; default: info)\n"
            "  --check-config                Validate config, DNS, and TLS PEM files then exit (0=ok, 2=invalid)\n"
+#ifdef _WIN32
+           "  --win-service                 Run as a Windows Service via SCM (Windows only)\n"
+#endif
            "  -V, --version                 Show version and compiled capabilities\n"
            "  -h, --help                    Show this help\n",
            prog != NULL ? prog : "opslet");

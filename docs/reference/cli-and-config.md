@@ -48,6 +48,7 @@ English | [简体中文](cli-and-config.zh-CN.md)
 | `--dns <addr>` | `dns` | `OPSLET_DNS` | Empty (uses host OS resolution) | Optional upstream UDP DNS override; accepts `IPv4[:port]` or `udp://IPv4[:port]` (port `1..65535`, default `53`); rejects hostnames and whitespace/control chars |
 | `--log-level <level>` | `log_level` | `OPSLET_LOG_LEVEL` | `info` | Runtime log level: `off`/`none`, `error`, `warn`/`warning`, `info`, `debug` (case-insensitive); invalid value exits `2`; clamped with a `warning:` on `stderr` if above compile-time `OPSLET_LOG_MAX_LEVEL` |
 | `--check-config` | — | — | `false` | Offline pre-flight validation of `-c` config, env, CLI args, DNS, and TLS PEM files (all backends) without binding ports or connecting; exits `0` on success or `2` on error |
+| `--win-service` | — | — | `false` | **Windows only** (CLI-only, not compiled on non-Windows platforms); runs `opslet.exe` as a native Windows Service under SCM with graceful `STOP`/`SHUTDOWN` handling |
 | `-V, --version` | — | — | — | Prints version and compiled features, then exits `0` |
 | `-h, --help` | — | — | — | Prints help, then exits `0` |
 
@@ -58,12 +59,13 @@ English | [简体中文](cli-and-config.zh-CN.md)
 | Exit Code | Meaning |
 | :---: | :--- |
 | `0` | Normal exit (or `--help` / `--version` / `--check-config` pass) |
-| `1` | Runtime subsystem initialization failure (wakeup, dispatcher, exec, file, transport) or fatal rollback init failure |
-| `2` | CLI argument parsing, configuration validation, or TLS PEM pre-flight failure |
+| `1` | Runtime subsystem initialization failure (wakeup, dispatcher, exec, file, transport), fatal rollback init failure, or SCM dispatch error (`--win-service` invoked outside SCM) |
+| `2` | CLI argument parsing, configuration validation, or TLS PEM pre-flight failure (reported to SCM via `ERROR_SERVICE_SPECIFIC_ERROR` under `--win-service`) |
 
 ### 1.4 Logging
 
 - Always written to `stderr` in single-line plain text: `YYYY-MM-DDTHH:MM:SS.mmmZ <LEVEL> [<module>] <message>` (UTC millisecond timestamp; levels `ERROR`/`WARN`/`INFO`/`DEBUG`).
+- Under Windows Service mode (`--win-service`), startup failures and fatal rollback exits are additionally written as `Error` events to the Windows `Application` Event Log (provider `opslet`) so they remain visible when `stderr` is discarded in Session 0.
 - Default level is `info`, clamped by compile-time `OPSLET_LOG_MAX_LEVEL` (see `build-options.md`). Requesting a level above the compile-time cap clamps and emits a warning without blocking startup. Builds with `OPSLET_LOG_MAX_LEVEL=OFF` never emit runtime logs.
 - ASCII control characters (including CR/LF and `ESC`) in log messages are replaced with spaces, and overly long lines are truncated with `...`. Sensitive data (`token`, `mqtt_pass`, signature headers, TLS private key contents, `exec` commands/scripts/env/stdin/stdout/stderr, and file contents) are never logged.
 - `-V` / `-h` write to `stdout`; pre-startup argument and environment validation errors remain plain `error: ...` / `warning: ...` lines.

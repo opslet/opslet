@@ -48,6 +48,7 @@
 | `--dns <addr>` | `dns` | `OPSLET_DNS` | 空（走主机 OS 解析） | 可选覆盖上游 UDP DNS 服务器；接受 `IPv4[:port]` 或 `udp://IPv4[:port]`（端口 `1..65535`，默认 `53`），拒绝域名与空白/控制字符 |
 | `--log-level <level>` | `log_level` | `OPSLET_LOG_LEVEL` | `info` | 运行期日志级别；取值 `off`/`none`、`error`、`warn`/`warning`、`info`、`debug`（大小写不敏感）；非法值退出码 `2`；高于编译期 `OPSLET_LOG_MAX_LEVEL` 时自动钳制并在 `stderr` 打印一条 `warning:` |
 | `--check-config` | — | — | `false` | 离线预检 `-c` 配置文件、环境变量、命令行参数、DNS 及全后端 TLS PEM 证书/私钥（不监听端口也不建连），通过退出 `0`，失败输出原因并退出 `2` |
+| `--win-service` | — | — | `false` | **仅限 Windows**（仅 CLI 参数，非 Windows 平台不编译）；以原生 Windows 服务模式接入 SCM 运行并支持 `STOP`/`SHUTDOWN` 有序停机 |
 | `-V, --version` | — | — | — | 打印版本与编译特性后退出 `0` |
 | `-h, --help` | — | — | — | 打印帮助后退出 `0` |
 
@@ -58,12 +59,13 @@
 | 退出码 | 含义 |
 | :---: | :--- |
 | `0` | 正常退出（或 `--help` / `--version` / `--check-config` 校验通过） |
-| `1` | 运行时子系统初始化失败（wakeup、dispatcher、exec、file、transport）或回滚初始化致命失败 |
-| `2` | 命令行参数解析、配置校验或 TLS PEM 预检失败 |
+| `1` | 运行时子系统初始化失败（wakeup、dispatcher、exec、file、transport）、回滚初始化致命失败，或 `--win-service` 在非 SCM 环境下启动失败 |
+| `2` | 命令行参数解析、配置校验或 TLS PEM 预检失败（`--win-service` 模式下通过 `ERROR_SERVICE_SPECIFIC_ERROR` 上报给 SCM） |
 
 ### 1.4 日志
 
 - 统一输出至 `stderr`，纯文本单行格式：`YYYY-MM-DDTHH:MM:SS.mmmZ <LEVEL> [<module>] <message>`（UTC 毫秒时间戳，级别为 `ERROR`/`WARN`/`INFO`/`DEBUG`）。
+- Windows 服务模式（`--win-service`）下，启动失败与运行期回滚致命错误会额外作为 `Error` 事件写入 Windows `Application` 事件日志（来源 `opslet`），便于在无控制台的 Session 0 中定位问题。
 - 默认级别 `info`；受编译期上限 `OPSLET_LOG_MAX_LEVEL`（见 `build-options.zh-CN.md`）钳制，运行期请求高于上限时钳制并提示，不阻断启动；`OPSLET_LOG_MAX_LEVEL=OFF` 构建始终无运行期日志。
 - 消息正文中的 ASCII 控制字符（含 CR/LF、`ESC`）会被替换为空格，超长单行截断并以 `...` 结尾；`token`、`mqtt_pass`、签名头、TLS 私钥正文、`exec` 的命令/脚本/环境变量/输入输出内容与文件内容一律不记录。
 - `-V` / `-h` 写 `stdout`；启动前的参数与环境变量校验错误保持 `error: ...` / `warning: ...` 纯文本格式。

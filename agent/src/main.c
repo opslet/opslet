@@ -37,6 +37,11 @@
 
 #include "mongoose.h"
 
+#ifdef _WIN32
+#include "win_service.h"
+#include <windows.h>
+#endif
+
 #include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -46,10 +51,31 @@
 #define RELOAD_DRAIN_REV_HTTP_MS 5000ULL
 #define RELOAD_DRAIN_GRACE_MS    50ULL
 
+#ifdef _WIN32
+static volatile LONG g_running = 1;
+#else
 static volatile sig_atomic_t g_running = 1;
-#ifndef _WIN32
 static volatile sig_atomic_t g_sighup_pending = 0;
 #endif
+
+typedef void (*agent_ready_fn)(void *ctx);
+typedef void (*agent_error_fn)(const char *msg, void *ctx);
+
+static bool agent_is_running(void) {
+#ifdef _WIN32
+    return InterlockedCompareExchange(&g_running, 0, 0) != 0;
+#else
+    return g_running != 0;
+#endif
+}
+
+static void agent_request_stop(void) {
+#ifdef _WIN32
+    InterlockedExchange(&g_running, 0);
+#else
+    g_running = 0;
+#endif
+}
 
 typedef struct {
     int                     saved_argc;
@@ -88,7 +114,7 @@ static agent_reload_ctx_t g_rl;
 /* Handle SIGINT/SIGTERM by clearing g_running for orderly event-loop shutdown. */
 static void signal_handler(int signo) {
     (void) signo;
-    g_running = 0;
+    agent_request_stop();
 }
 
 #ifndef _WIN32
@@ -375,13 +401,21 @@ static int runtime_start(agent_runtime_t *rt,
                          const opslet_config_t *cfg,
                          const transport_tls_bundle_t *tls,
                          bool preserve_process_state,
-                         bool preserve_nonce_cache) {
+                         bool preserve_nonce_cache,
+                         char *err_buf,
+                         size_t err_cap) {
     memset(rt, 0, sizeof(*rt));
+    if (err_buf != NULL && err_cap > 0u) {
+        err_buf[0] = '\0';
+    }
 
     mg_mgr_init(&rt->mgr);
     rt->mgr_started = true;
     if (opslet_mgr_apply_dns(&rt->mgr, cfg->dns_server, rt->dns_url, sizeof(rt->dns_url)) != 0) {
         OPSLET_LOGE("agent", "failed to configure DNS server");
+        if (err_buf != NULL && err_cap > 0u) {
+            snprintf(err_buf, err_cap, "failed to configure DNS server");
+        }
         runtime_teardown(rt);
         return -1;
     }
@@ -389,6 +423,9 @@ static int runtime_start(agent_runtime_t *rt,
 #if OPSLET_ENABLE_EXEC
     if (wakeup_init(&rt->mgr, on_wakeup_event, on_wakeup_can_consume, NULL) != 0) {
         OPSLET_LOGE("agent", "failed to initialize wakeup bridge");
+        if (err_buf != NULL && err_cap > 0u) {
+            snprintf(err_buf, err_cap, "failed to initialize wakeup bridge");
+        }
         runtime_teardown(rt);
         return -1;
     }
@@ -397,6 +434,9 @@ static int runtime_start(agent_runtime_t *rt,
 
     if (dispatcher_init_ex(cfg, preserve_process_state, preserve_nonce_cache) != 0) {
         OPSLET_LOGE("agent", "failed to initialize dispatcher");
+        if (err_buf != NULL && err_cap > 0u) {
+            snprintf(err_buf, err_cap, "failed to initialize dispatcher");
+        }
         runtime_teardown(rt);
         return -1;
     }
@@ -406,6 +446,9 @@ static int runtime_start(agent_runtime_t *rt,
 #if OPSLET_ENABLE_EXEC
     if (exec_mgr_init(cfg) != 0) {
         OPSLET_LOGE("agent", "failed to initialize exec manager");
+        if (err_buf != NULL && err_cap > 0u) {
+            snprintf(err_buf, err_cap, "failed to initialize exec manager");
+        }
         runtime_teardown(rt);
         return -1;
     }
@@ -415,6 +458,9 @@ static int runtime_start(agent_runtime_t *rt,
 #if OPSLET_ENABLE_FILE_XFER
     if (file_xfer_init(cfg) != 0) {
         OPSLET_LOGE("agent", "failed to initialize file transfer engine");
+        if (err_buf != NULL && err_cap > 0u) {
+            snprintf(err_buf, err_cap, "failed to initialize file transfer engine");
+        }
         runtime_teardown(rt);
         return -1;
     }
@@ -423,6 +469,21 @@ static int runtime_start(agent_runtime_t *rt,
 
     if (transport_mgr_init(&rt->mgr, cfg, tls) != 0) {
         OPSLET_LOGE("agent", "failed to initialize transport");
+        if (err_buf != NULL && err_cap > 0u) {
+            char trans_buf[64];
+            if (cfg->listen_addr[0] != '\0') {
+                char listen_safe[128];
+                opslet_log_redact_url(cfg->listen_addr, listen_safe, sizeof(listen_safe));
+                snprintf(err_buf, err_cap,
+                         "failed to initialize transport (transports=%s, listen=%s)",
+                         opslet_transports_format(cfg->transports, trans_buf, sizeof(trans_buf)),
+                         listen_safe);
+            } else {
+                snprintf(err_buf, err_cap,
+                         "failed to initialize transport (transports=%s)",
+                         opslet_transports_format(cfg->transports, trans_buf, sizeof(trans_buf)));
+            }
+        }
         runtime_teardown(rt);
         return -1;
     }
@@ -482,38 +543,80 @@ static void handle_sighup_reload(void) {
 }
 #endif
 
-int main(int argc, char **argv) {
+#ifdef _WIN32
+/* Lightweight pre-scan before entering SCM or config preflight.
+ * Returns true only when --win-service is present and no immediate-exit
+ * foreground option (-h/--help/-V/--version/--check-config) is requested. */
+static bool agent_prescan_win_service(int argc, char **argv) {
+    bool saw_win_service = false;
+    int i;
+
+    for (i = 1; i < argc; i++) {
+        const char *arg = argv[i];
+        if (strcmp(arg, "-h") == 0 || strcmp(arg, "--help") == 0 ||
+            strcmp(arg, "-V") == 0 || strcmp(arg, "--version") == 0 ||
+            strcmp(arg, "--check-config") == 0) {
+            return false;
+        }
+        if (strcmp(arg, "-c") == 0 || strcmp(arg, "--config") == 0) {
+            if (i + 1 < argc) {
+                i++;
+            }
+            continue;
+        }
+        if (strncmp(arg, "--config=", 9) == 0 ||
+            strcmp(arg, "--tls-insecure") == 0 ||
+            strcmp(arg, "--encrypt") == 0) {
+            continue;
+        }
+        if (strcmp(arg, "--win-service") == 0) {
+            saw_win_service = true;
+            continue;
+        }
+        if (strncmp(arg, "--", 2) == 0 && strchr(arg + 2, '=') == NULL) {
+            if (i + 1 < argc) {
+                i++;
+            }
+        }
+    }
+    return saw_win_service;
+}
+#endif
+
+static int agent_run_core(int argc, char **argv,
+                          agent_ready_fn on_ready,
+                          agent_error_fn on_error,
+                          void *cb_ctx) {
     agent_runtime_t rt;
+    char err_buf[384];
     int exit_code = 0;
 
     memset(&g_rl, 0, sizeof(g_rl));
     memset(&rt, 0, sizeof(rt));
+    err_buf[0] = '\0';
+    g_rl.saved_argc = argc;
+    g_rl.saved_argv = argv;
     snprintf(g_rl.last_reload_status, sizeof(g_rl.last_reload_status), "%s", "none");
 
-    install_signal_handlers();
-
-    if (pal_args_utf8_init(argc, argv, &g_rl.saved_argc, &g_rl.saved_argv) != 0) {
-        fprintf(stderr, "error: out of memory while decoding command-line arguments\n");
-        return 1;
-    }
-
     if (agent_preflight_config(g_rl.saved_argc, g_rl.saved_argv,
-                               &g_rl.active_cfg, &g_rl.active_tls, NULL, 0u) != 0) {
-        pal_args_utf8_free(g_rl.saved_argc, g_rl.saved_argv);
+                               &g_rl.active_cfg, &g_rl.active_tls,
+                               on_error != NULL ? err_buf : NULL,
+                               on_error != NULL ? sizeof(err_buf) : 0u) != 0) {
+        if (on_error != NULL) {
+            on_error(err_buf[0] != '\0' ? err_buf : "configuration validation failed", cb_ctx);
+        }
         return 2;
     }
     if (g_rl.active_cfg.show_help) {
         opslet_config_print_help(g_rl.saved_argc > 0 ? g_rl.saved_argv[0] : "opslet");
         transport_tls_bundle_free(&g_rl.active_tls);
         wipe_config_all(&g_rl.active_cfg);
-        pal_args_utf8_free(g_rl.saved_argc, g_rl.saved_argv);
         return 0;
     }
     if (g_rl.active_cfg.show_version) {
         opslet_config_print_version();
         transport_tls_bundle_free(&g_rl.active_tls);
         wipe_config_all(&g_rl.active_cfg);
-        pal_args_utf8_free(g_rl.saved_argc, g_rl.saved_argv);
         return 0;
     }
     if (g_rl.active_cfg.check_config) {
@@ -524,7 +627,6 @@ int main(int argc, char **argv) {
                OPSLET_TLS_BACKEND_NAME);
         transport_tls_bundle_free(&g_rl.active_tls);
         wipe_config_all(&g_rl.active_cfg);
-        pal_args_utf8_free(g_rl.saved_argc, g_rl.saved_argv);
         return 0;
     }
 
@@ -532,11 +634,15 @@ int main(int argc, char **argv) {
      * (wakeup/exec/DNS) exists, so the internal mutex is ready for all users. */
     opslet_log_init(g_rl.active_cfg.log_level);
 
-    if (runtime_start(&rt, &g_rl.active_cfg, &g_rl.active_tls, false, false) != 0) {
+    err_buf[0] = '\0';
+    if (runtime_start(&rt, &g_rl.active_cfg, &g_rl.active_tls, false, false,
+                      err_buf, sizeof(err_buf)) != 0) {
+        if (on_error != NULL) {
+            on_error(err_buf[0] != '\0' ? err_buf : "failed to initialize agent runtime", cb_ctx);
+        }
         dispatcher_shutdown();
         transport_tls_bundle_free(&g_rl.active_tls);
         wipe_config_all(&g_rl.active_cfg);
-        pal_args_utf8_free(g_rl.saved_argc, g_rl.saved_argv);
         opslet_log_shutdown();
         return 1;
     }
@@ -550,10 +656,14 @@ int main(int argc, char **argv) {
                     (unsigned) g_rl.active_cfg.max_tasks, (unsigned) g_rl.active_cfg.max_xfers);
     }
 
+    if (on_ready != NULL) {
+        on_ready(cb_ctx);
+    }
+
     /* Outer lifecycle loop supports in-process config reload and rollback
      * while keeping the same process PID intact. */
-    while (g_running) {
-        while (g_running) {
+    while (agent_is_running()) {
+        while (agent_is_running()) {
             uint64_t now_ms;
 #if OPSLET_ENABLE_EXEC
             bool drained = false;
@@ -633,7 +743,7 @@ int main(int argc, char **argv) {
             }
         }
 
-        if (!g_running) {
+        if (!agent_is_running()) {
             break;
         }
 
@@ -663,7 +773,8 @@ int main(int argc, char **argv) {
 
             /* Preserve existing HTTP anti-replay cache during init so immediate
              * rollback on runtime_start() failure keeps the old token's cache intact. */
-            if (runtime_start(&rt, &g_rl.active_cfg, &g_rl.active_tls, true, true) == 0) {
+            if (runtime_start(&rt, &g_rl.active_cfg, &g_rl.active_tls, true, true,
+                              NULL, 0u) == 0) {
                 char trans_buf[64];
                 if (!token_same) {
                     dispatcher_reset_nonce_cache();
@@ -715,8 +826,17 @@ int main(int argc, char **argv) {
             snprintf(g_rl.last_reload_status, sizeof(g_rl.last_reload_status), "%s", "rolled_back");
             opslet_log_set_level(g_rl.active_cfg.log_level);
 
-            if (runtime_start(&rt, &g_rl.active_cfg, &g_rl.active_tls, true, true) != 0) {
+            err_buf[0] = '\0';
+            if (runtime_start(&rt, &g_rl.active_cfg, &g_rl.active_tls, true, true,
+                              err_buf, sizeof(err_buf)) != 0) {
                 OPSLET_LOGE("agent", "fatal: immediate rollback initialization also failed; exiting");
+                if (on_error != NULL) {
+                    char fatal_msg[448];
+                    snprintf(fatal_msg, sizeof(fatal_msg),
+                             "fatal: immediate rollback initialization failed: %s",
+                             err_buf[0] != '\0' ? err_buf : "runtime initialization failed");
+                    on_error(fatal_msg, cb_ctx);
+                }
                 exit_code = 1;
                 break;
             }
@@ -748,8 +868,17 @@ int main(int argc, char **argv) {
             snprintf(g_rl.last_reload_status, sizeof(g_rl.last_reload_status), "%s", "rolled_back");
             opslet_log_set_level(g_rl.active_cfg.log_level);
 
-            if (runtime_start(&rt, &g_rl.active_cfg, &g_rl.active_tls, true, true) != 0) {
+            err_buf[0] = '\0';
+            if (runtime_start(&rt, &g_rl.active_cfg, &g_rl.active_tls, true, true,
+                              err_buf, sizeof(err_buf)) != 0) {
                 OPSLET_LOGE("agent", "fatal: timeout rollback initialization failed; exiting");
+                if (on_error != NULL) {
+                    char fatal_msg[448];
+                    snprintf(fatal_msg, sizeof(fatal_msg),
+                             "fatal: timeout rollback initialization failed: %s",
+                             err_buf[0] != '\0' ? err_buf : "runtime initialization failed");
+                    on_error(fatal_msg, cb_ctx);
+                }
                 exit_code = 1;
                 break;
             }
@@ -772,7 +901,6 @@ int main(int argc, char **argv) {
     clear_rollback_slot();
     transport_tls_bundle_free(&g_rl.active_tls);
     wipe_config_all(&g_rl.active_cfg);
-    pal_args_utf8_free(g_rl.saved_argc, g_rl.saved_argv);
 
     if (exit_code == 0) {
         OPSLET_LOGI("agent", "stopped");
@@ -780,5 +908,30 @@ int main(int argc, char **argv) {
     /* Safe now: every worker thread has been joined inside the calls above. */
     opslet_log_shutdown();
 
+    return exit_code;
+}
+
+int main(int argc, char **argv) {
+    int saved_argc = 0;
+    char **saved_argv = NULL;
+    int exit_code = 0;
+
+    if (pal_args_utf8_init(argc, argv, &saved_argc, &saved_argv) != 0) {
+        fprintf(stderr, "error: out of memory while decoding command-line arguments\n");
+        return 1;
+    }
+
+#ifdef _WIN32
+    if (agent_prescan_win_service(saved_argc, saved_argv)) {
+        exit_code = win_service_run(saved_argc, saved_argv,
+                                    agent_run_core, agent_request_stop);
+        pal_args_utf8_free(saved_argc, saved_argv);
+        return exit_code;
+    }
+#endif
+
+    install_signal_handlers();
+    exit_code = agent_run_core(saved_argc, saved_argv, NULL, NULL, NULL);
+    pal_args_utf8_free(saved_argc, saved_argv);
     return exit_code;
 }

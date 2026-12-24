@@ -2,7 +2,7 @@
 
 English | [简体中文](windows.zh-CN.md)
 
-This guide covers the capabilities of `opsctl.exe` and `opslet.exe` on Windows, and the key behavioral differences between Windows and Linux/POSIX agents in command execution, file permissions, and process management. For automated Windows installation and Scheduled Task supervision via `install.ps1`, see [installation.md](./installation.md).
+This guide covers the capabilities of `opsctl.exe` and `opslet.exe` on Windows, and the key behavioral differences between Windows and Linux/POSIX agents in command execution, file permissions, and process management. For automated Windows installation and native Windows Service supervision via `install.ps1`, see [installation.md](./installation.md).
 
 ---
 
@@ -50,3 +50,6 @@ opsctl exec --shell powershell.exe -f ./setup.ps1
   - Uploads are still published atomically via `MoveFileExW`, and `--root-dir` isolation and path traversal checks remain fully enforced.
 - **Process-tree termination & exit codes**:
   - Child processes are bound to a Windows Job Object. On timeout or `exec.kill`, the entire process tree is terminated and the exit code is fixed at `137` (on POSIX, signal-terminated processes return `128 + WTERMSIG`).
+- **Native Windows Service mode (`--win-service`)**:
+  - Windows builds of `opslet.exe` support `--win-service` to run under the Windows Service Control Manager (SCM) with graceful `STOP`/`SHUTDOWN` teardown. The option is Windows-only (not compiled on Linux/macOS) and cannot be run interactively in a console.
+  - Because `stderr` is discarded in Session 0, startup failures (invalid config, TLS PEM errors, port bind failure) and fatal rollback failures are also written to the Windows `Application` Event Log under provider `opslet`. For live debug output, stop the service and run `opslet.exe -c <config>` in the foreground.

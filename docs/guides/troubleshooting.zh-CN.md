@@ -35,3 +35,17 @@
 - **现象**：连接节点时报错 `shell mode is not supported on Windows agents; use 'opsctl exec' instead`。
 - **原因**：`opsctl shell` 仅支持 Linux/POSIX 受控端。
 - **处理**：针对 Windows 受控端统一改用 `opsctl exec` 执行命令或脚本。
+
+## 7. Windows 服务启动失败或启动后立即退出
+
+- **现象**：`Start-Service -Name opslet` 报服务特定错误码（如 `1` 或 `2`），或服务启动后短时间内退出。
+- **处理**：
+  1. 查看 Windows `Application` 事件日志中来源为 `opslet` 的错误记录：
+     ```powershell
+     Get-WinEvent -FilterHashtable @{ LogName = 'Application'; ProviderName = 'opslet' } -MaxEvents 20
+     ```
+  2. 离线校验配置文件与 TLS 凭据：
+     ```powershell
+     & "$env:ProgramFiles\opslet\opslet.exe" --check-config -c "$env:ProgramData\opslet\opslet.conf"
+     ```
+  3. 如需查看完整实时日志，先停止服务，再去掉 `--win-service` 在前台直接运行 `opslet.exe -c "$env:ProgramData\opslet\opslet.conf"`。

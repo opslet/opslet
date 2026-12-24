@@ -2,7 +2,7 @@
 
 [English](windows.md) | 简体中文
 
-本文说明 `opsctl.exe` 与 `opslet.exe` 在 Windows 平台下的能力边界，以及 Windows 受控端与 Linux/POSIX 受控端在命令执行、文件权限和进程管理上的主要差异。Windows 下通过 `install.ps1` 一键安装及计划任务后台托管，见 [installation.zh-CN.md](./installation.zh-CN.md)。
+本文说明 `opsctl.exe` 与 `opslet.exe` 在 Windows 平台下的能力边界，以及 Windows 受控端与 Linux/POSIX 受控端在命令执行、文件权限和进程管理上的主要差异。Windows 下通过 `install.ps1` 一键安装及原生 Windows 服务后台托管，见 [installation.zh-CN.md](./installation.zh-CN.md)。
 
 ---
 
@@ -50,3 +50,6 @@ opsctl exec --shell powershell.exe -f ./setup.ps1
   - 上传通过 `MoveFileExW` 原子替换发布，`--root-dir` 目录隔离与路径逃逸校验仍正常生效。
 - **进程树强杀与退出码**：
   - 子进程绑定 Windows Job Object；执行超时或收到 `exec.kill` 时终止整个进程树，退出码固定为 `137`（POSIX 下信号终止退出码为 `128 + WTERMSIG`）。
+- **原生 Windows 服务模式（`--win-service`）**：
+  - Windows 版 `opslet.exe` 支持通过 `--win-service` 接入 Windows 服务控制管理器（SCM），收到 `STOP`/`SHUTDOWN` 时执行有序停机清理；该参数仅在 Windows 平台编译，在终端手动带 `--win-service` 运行会报错提示改用前台模式。
+  - 服务运行在无控制台的 Session 0 中，`stderr` 常规日志会被丢弃；启动失败（配置/TLS 预检失败、端口监听或传输初始化失败）以及运行期致命回滚失败会自动写入 Windows `Application` 事件日志（来源 `opslet`）。如需查看实时日志，可先停止服务并在前台手动运行 `opslet.exe -c <配置文件>`。

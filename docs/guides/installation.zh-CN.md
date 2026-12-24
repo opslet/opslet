@@ -2,7 +2,7 @@
 
 [English](installation.md) | 简体中文
 
-`opslet` 提供零额外依赖的一键安装脚本，支持标准 Linux（`systemd`，7 种架构）、OpenWrt（`procd`）、无 init 容器环境、macOS（`darwin-arm64` / `darwin-amd64`，仅安装二进制与配置）以及 Windows（`amd64` / `386` / `arm64`，计划任务托管）。两个脚本随每次 GitHub Release 作为顶层附件同步发布，并纳入 `SHA256SUMS.txt` 校验清单。
+`opslet` 提供零额外依赖的一键安装脚本，支持标准 Linux（`systemd`，7 种架构）、OpenWrt（`procd`）、无 init 容器环境、macOS（`darwin-arm64` / `darwin-amd64`，仅安装二进制与配置）以及 Windows（`amd64` / `386` / `arm64`，原生 Windows 服务托管）。两个脚本随每次 GitHub Release 作为顶层附件同步发布，并纳入 `SHA256SUMS.txt` 校验清单。
 
 ---
 
@@ -46,7 +46,7 @@ irm https://github.com/opslet/opslet/releases/latest/download/install.ps1 | iex
 - **服务托管**：
   - **Linux（`systemd`）**：注册并启动 `opslet.service`，默认以 `root` 运行（可通过 `--user` / `OPSLET_INSTALL_USER` 指定其他账号，不存在时自动创建系统账号）。
   - **OpenWrt（`procd`）**：写入、启用并重启 `/etc/init.d/opslet`。
-  - **Windows**：注册并启动名为 `opslet` 的计划任务（开机以 `NT AUTHORITY\SYSTEM` 启动、无执行时长限制、异常自动重启）。
+  - **Windows**：注册并启动名为 `opslet` 的原生 Windows 服务（通过 `--win-service` 接入 SCM，开机自动启动，首次创建以 `LocalSystem` 运行，依赖 `Tcpip`，异常崩溃或非零退出时自动重启）。若宿主机存在旧版脚本创建的同名根路径计划任务，安装/升级时会自动停止并清理以平滑迁移。
   - **macOS（`darwin-arm64` / `darwin-amd64`）**：仅完成二进制与配置文件落盘，不注册 `launchd` 系统服务（`INIT_SYSTEM=none`），并打印手动启动命令。
   - **容器 / 无 init 环境**：完成二进制与配置文件落盘，并打印手动启动命令。
 
@@ -142,7 +142,7 @@ curl -fsSL https://github.com/opslet/opslet/releases/latest/download/install.sh 
 | `OPSLET_INSTALL_UNSET` | `--unset <keys>` | `-Unset <keys>` | 空；配合 `--update-config` 删除逗号分隔的 `snake_case` 配置键（`install.sh` 支持重复传 `--unset`，`install.ps1` 使用 `-Unset a,b`） |
 | `OPSLET_INSTALL_FORCE_CONFIG` | `--force-config` | `-ForceConfig` | `0`；备份旧配置并强制重写（未传 `--token`/`OPSLET_TOKEN` 时自动沿用旧配置中的 `token`） |
 | `OPSLET_INSTALL_SERVICE` | `--service` / `--no-service` | `-Service` / `-NoService` | 安装受控端或 `--update-config` 时默认 `1`（Linux/OpenWrt/Windows 控制服务托管与重启，macOS 自动跳过），否则为 `0` |
-| `OPSLET_INSTALL_SERVICE_NAME` | `--service-name <name>` | `-ServiceName <name>` | `opslet`；`systemd` 单元、`procd` 脚本或计划任务名称 |
+| `OPSLET_INSTALL_SERVICE_NAME` | `--service-name <name>` | `-ServiceName <name>` | `opslet`；`systemd` 单元、`procd` 脚本或 Windows 服务名称 |
 | `OPSLET_INSTALL_USER` | `--user <name>` | — | `root`；`systemd` 服务运行用户（不存在时自动创建） |
 | `OPSLET_INSTALL_BASE_URL` | `--base-url <url>` | `-BaseUrl <url>` | `https://github.com/opslet/opslet/releases`；自定义镜像或内网源基址 |
 | `OPSLET_INSTALL_ARCHIVE` | `--archive <path>` | `-Archive <path>` | 空；指定本地 `.tar.gz` / `.zip` 发布包执行离线安装 |
@@ -207,13 +207,16 @@ curl -fsSL https://github.com/opslet/opslet/releases/latest/download/install.sh 
   # 用新配置（如 --encrypt 或新 token）验证连通性后显式确认，取消回滚：
   opsctl -H <host> -t <new_token> --encrypt reload --confirm
   ```
-- **Windows（计划任务）**：
+- **Windows（Windows 服务）**：
   ```powershell
-  Get-ScheduledTask -TaskName opslet
-  Start-ScheduledTask -TaskName opslet
-  Stop-ScheduledTask -TaskName opslet
+  Get-Service -Name opslet
+  Start-Service -Name opslet
+  Stop-Service -Name opslet
+  Restart-Service -Name opslet
+  # 查看服务启动失败或运行期致命错误（写入 Windows Application 事件日志）：
+  Get-WinEvent -FilterHashtable @{ LogName = 'Application'; ProviderName = 'opslet' } -MaxEvents 20
   ```
-  如需在 Windows 前台查看实时日志排障，可先停止计划任务后手动启动：
+  如需在 Windows 前台查看实时日志排障，可先停止服务后手动启动：
   ```powershell
   & "$env:ProgramFiles\opslet\opslet.exe" -c "$env:ProgramData\opslet\opslet.conf"
   ```
@@ -228,7 +231,7 @@ curl -fsSL https://github.com/opslet/opslet/releases/latest/download/install.sh 
   curl -fsSL https://github.com/opslet/opslet/releases/latest/download/install.sh \
     | sudo sh -s -- --update-config --unset listen --console wss://console.example.com:8443/v1/agent/ws
 
-  # Windows（管理员 PowerShell）：仅调整日志级别并重启任务
+  # Windows（管理员 PowerShell）：仅调整日志级别并重启服务
   $env:OPSLET_INSTALL_UPDATE_CONFIG = '1'
   $env:OPSLET_LOG_LEVEL = 'debug'
   irm https://github.com/opslet/opslet/releases/latest/download/install.ps1 | iex
@@ -236,7 +239,7 @@ curl -fsSL https://github.com/opslet/opslet/releases/latest/download/install.sh 
   ```
   命令行下也可通过传空值清除单键（如 `--listen ""`），或用 `--unset listen,cors_origin`（`OPSLET_INSTALL_UNSET=listen,cors_origin`）一次清除多个键。
 - **整文件重写配置**：安装时传入 `--force-config`（`-ForceConfig`）会先备份旧配置再重写整个 `opslet.conf`；若未显式传入 `--token` / `OPSLET_TOKEN`，脚本自动继承旧 `key=value` 配置中的 `token`，避免误重置密钥。
-- **原地升级**：重新执行安装脚本（可配合 `--version <tag>` 指定版本或 `--tls mbedtls` 切换 TLS 变体）。脚本会自动替换二进制文件（Windows 会先停止已有计划任务和占用进程）、保留现有 `opslet.conf` 并重启服务。
+- **原地升级**：重新执行安装脚本（可配合 `--version <tag>` 指定版本或 `--tls mbedtls` 切换 TLS 变体）。脚本会自动替换二进制文件（Windows 会先停止已有服务及占用进程、自动清理同名旧版计划任务，并就地更新服务配置且保留自定义服务账号）、保留现有 `opslet.conf` 并重启服务。
 - **自定义镜像 / 内网源**：传入 `--base-url <url>`（或 `OPSLET_INSTALL_BASE_URL`），目标地址按 `<base-url>/download/<version>/opslet-<version>-<os>-<arch>.<ext>` 与 `SHA256SUMS.txt` 提供文件即可。若静态镜像不支持 `/latest` 重定向，需同时指定 `--version <tag>`。
 - **自签证书内网源 / 缺少 CA 根证书的精简设备**：仅建议在可信内网且不便安装 CA 证书时使用，传入 `--insecure`（`-Insecure` / `OPSLET_INSTALL_INSECURE=1`）跳过安装脚本下载阶段的 HTTPS 校验（外层拉取脚本本身需配合 `-k` / `--no-check-certificate` / `-SkipCertificateCheck`）。该选项不会影响 `opslet.conf` 中的 `tls_insecure`：
   ```sh
