@@ -47,18 +47,19 @@
 | `--cors-origin <str>` | `cors_origin` | `OPSLET_CORS_ORIGIN` | `"*"` | 正向 HTTP `Access-Control-Allow-Origin` 值，禁止 CR/LF；置空时不输出 CORS 头 |
 | `--dns <addr>` | `dns` | `OPSLET_DNS` | 空（走主机 OS 解析） | 可选覆盖上游 UDP DNS 服务器；接受 `IPv4[:port]` 或 `udp://IPv4[:port]`（端口 `1..65535`，默认 `53`），拒绝域名与空白/控制字符 |
 | `--log-level <level>` | `log_level` | `OPSLET_LOG_LEVEL` | `info` | 运行期日志级别；取值 `off`/`none`、`error`、`warn`/`warning`、`info`、`debug`（大小写不敏感）；非法值退出码 `2`；高于编译期 `OPSLET_LOG_MAX_LEVEL` 时自动钳制并在 `stderr` 打印一条 `warning:` |
+| `--check-config` | — | — | `false` | 离线预检 `-c` 配置文件、环境变量、命令行参数、DNS 及全后端 TLS PEM 证书/私钥（不监听端口也不建连），通过退出 `0`，失败输出原因并退出 `2` |
 | `-V, --version` | — | — | — | 打印版本与编译特性后退出 `0` |
 | `-h, --help` | — | — | — | 打印帮助后退出 `0` |
 
-> 内置不可配置默认值：`default_timeout_ms = 60000`（60 秒），`max_timeout_ms = 3600000`（1 小时）。当 `OPSLET_TLS_BACKEND=NONE` 时，任何 `https://`/`wss://`/`mqtts://`/`ssl://`/`tls://`/`tcps://` 地址会在启动校验阶段被拒绝。
+> 内置不可配置默认值：`default_timeout_ms = 60000`（60 秒），`max_timeout_ms = 3600000`（1 小时）。当 `OPSLET_TLS_BACKEND=NONE` 时，任何 `https://`/`wss://`/`mqtts://`/`ssl://`/`tls://`/`tcps://` 地址会在启动校验阶段被拒绝。进程内重载（`sys.reload` 或 POSIX `SIGHUP`）期间，仅 `-c` 配置文件与磁盘 TLS PEM 文件可热变更，启动时的环境变量与 CLI 参数不可变且优先级始终高于 `-c` 文件。
 
 ### 1.3 退出码
 
 | 退出码 | 含义 |
 | :---: | :--- |
-| `0` | 正常退出（或 `--help` / `--version`） |
-| `1` | 运行时子系统初始化失败（wakeup、dispatcher、exec、file、transport） |
-| `2` | 命令行参数解析或配置校验失败 |
+| `0` | 正常退出（或 `--help` / `--version` / `--check-config` 校验通过） |
+| `1` | 运行时子系统初始化失败（wakeup、dispatcher、exec、file、transport）或回滚初始化致命失败 |
+| `2` | 命令行参数解析、配置校验或 TLS PEM 预检失败 |
 
 ### 1.4 日志
 
@@ -113,6 +114,7 @@
 | `status` | `opsctl status <task_id>` | Task ID、Status、Exit Code、Reason、Log Size | `exec.status` 原始 `data` 对象 |
 | `log` | `opsctl log <task_id> [-f\|--follow]` | 原始日志文本；`-f` 每 `100ms` 轮询至 `eof` 或 `SIGINT` | 非 follow 为原始 `data`；`--follow` 聚合为 `{"task_id","offset","next_offset","eof","status","exit_code","data"}` |
 | `kill` | `opsctl kill <task_id>` | `killed task <task_id>` | `exec.kill` 原始 `data`（或 `{"ok":true}`） |
+| `reload` | `opsctl reload [--force] [--confirm-timeout <sec>]`<br>`opsctl reload --confirm`<br>`--confirm-timeout` 取值 `0..3600`（默认 `60`，`0` 关闭自动回滚）；`--confirm` 不可与 `--force` 或 `--confirm-timeout` 混用 | `reload accepted (config=<path>, confirm_timeout=<N>s)`（附带确认指引）或 `reload confirmed (reload_count=<N>)` | `sys.reload` 或 `sys.reload.confirm` 原始 `data` 对象 |
 | `shell` | `opsctl shell [-C\|--cwd <dir>]` | 交互提示符 `opslet(<node_id>):<cwd>$ `（仅 TTY） | 仅初始化致命错误遵循 `--json` |
 
 ### 2.3 退出码

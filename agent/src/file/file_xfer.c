@@ -939,6 +939,22 @@ uint32_t file_xfer_active_count(void) {
     return count;
 }
 
+/* Include uncommitted direct-HTTP segmented upload sessions in the resume table
+ * (even between PUT segments when http_seg_busy is false) so non-forced reload
+ * will not delete in-progress upload temp files. */
+uint32_t file_xfer_reload_busy_count(void) {
+    uint32_t count = file_xfer_active_count();
+    uint32_t rcap = get_resume_cap();
+    size_t i;
+    for (i = 0u; i < (size_t) rcap; i++) {
+        if (g_fx.resumes[i].in_use && g_fx.resumes[i].http_upload &&
+            !g_fx.resumes[i].http_seg_busy) {
+            count++;
+        }
+    }
+    return count;
+}
+
 bool file_xfer_channel_has_active(uint64_t ch_id) {
     size_t i;
     if (ch_id == 0u) {

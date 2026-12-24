@@ -161,6 +161,8 @@ typedef struct {
     size_t                 pull_count;
     uint64_t               next_pull_ms;
     uint64_t               pull_last_ms;
+    bool                   draining;
+    bool                   shutting_down;
 } http_client_state_t;
 
 static http_client_state_t g_hc;
@@ -380,6 +382,10 @@ static const char *http_cli_url_redacted(void) {
 /* Poll sub-client event handler: processes batched downstream control messages
  * and adjusts next poll cadence (fast during active tasks/xfers, backoff on err). */
 static void poll_ev_handler(struct mg_connection *c, int ev, void *ev_data) {
+    if ((g_hc.draining || g_hc.shutting_down) && ev != MG_EV_CLOSE) {
+        c->is_closing = 1;
+        return;
+    }
     if (ev == MG_EV_CONNECT) {
         char url[640];
         g_hc.poll_last_ms = pal_time_ms();
@@ -497,6 +503,9 @@ static void poll_ev_handler(struct mg_connection *c, int ev, void *ev_data) {
             free(g_hc.poll_req_body);
             g_hc.poll_req_body = NULL;
             g_hc.poll_req_len = 0u;
+            if (g_hc.draining || g_hc.shutting_down) {
+                return;
+            }
             if (g_hc.next_poll_ms == 0u) {
                 http_cli_invalidate_dns();
                 poll_schedule_backoff(pal_time_ms());
@@ -580,6 +589,10 @@ static void reply_schedule_backoff(uint64_t now_ms) {
  * POST /v1/agent/reply, dropping permanent 4xx batches to avoid head-of-line
  * retry loops while retrying transient network/5xx errors with backoff. */
 static void reply_ev_handler(struct mg_connection *c, int ev, void *ev_data) {
+    if (g_hc.shutting_down && ev != MG_EV_CLOSE) {
+        c->is_closing = 1;
+        return;
+    }
     if (ev == MG_EV_CONNECT) {
         char url[640];
         g_hc.reply_last_ms = pal_time_ms();
@@ -636,7 +649,7 @@ static void reply_ev_handler(struct mg_connection *c, int ev, void *ev_data) {
     } else if (ev == MG_EV_CLOSE) {
         if (c == g_hc.reply_conn) {
             g_hc.reply_conn = NULL;
-            if (g_hc.reply_inflight > 0u) {
+            if (!g_hc.shutting_down && g_hc.reply_inflight > 0u) {
                 /* Request closed before HTTP 2xx: retry with exponential backoff */
                 http_cli_invalidate_dns();
                 g_hc.reply_inflight = 0u;
@@ -724,6 +737,10 @@ static bool frames_send_current(struct mg_connection *c) {
 }
 
 static void frames_ev_handler(struct mg_connection *c, int ev, void *ev_data) {
+    if ((g_hc.draining || g_hc.shutting_down) && ev != MG_EV_CLOSE) {
+        c->is_closing = 1;
+        return;
+    }
     if (ev == MG_EV_CONNECT) {
         char url[640];
         g_hc.frames_last_ms = pal_time_ms();
@@ -820,6 +837,9 @@ static void frames_ev_handler(struct mg_connection *c, int ev, void *ev_data) {
             g_hc.frames_conn = NULL;
             g_hc.frames_idle = false;
             g_hc.frames_reused = false;
+            if (g_hc.draining || g_hc.shutting_down) {
+                return;
+            }
             if (!was_idle && !g_hc.frames_handled && g_hc.frames_inflight != NULL) {
                 uint64_t now_ms = pal_time_ms();
                 if (was_reused) {
@@ -1208,6 +1228,10 @@ static bool pull_send_range_req(struct mg_connection *c, file_pull_job_t *job) {
  * ranged GET /v1/agent/file/{xfer_id} over a Keep-Alive connection, verifies
  * per-slice SHA-256 and X-File-Mtime consistency, and feeds bytes into file_xfer. */
 static void pull_ev_handler(struct mg_connection *c, int ev, void *ev_data) {
+    if ((g_hc.draining || g_hc.shutting_down) && ev != MG_EV_CLOSE) {
+        c->is_closing = 1;
+        return;
+    }
     if (ev == MG_EV_CONNECT) {
         char suffix[96];
         char url[640];
@@ -1462,6 +1486,13 @@ static void pull_ev_handler(struct mg_connection *c, int ev, void *ev_data) {
             g_hc.pull_idle = false;
             g_hc.pull_reused = false;
             g_hc.pull_conn_xfer_id[0] = '\0';
+            if (g_hc.draining || g_hc.shutting_down) {
+                if (matched) {
+                    opslet_chacha20_wipe(&g_hc.pull_q[0].chacha);
+                    g_hc.pull_q[0].crypto_active = false;
+                }
+                return;
+            }
             if (was_idle) {
                 return;
             }
@@ -1792,6 +1823,9 @@ static bool http_cli_ensure_dns(uint64_t now_ms) {
  * refreshes cached OS DNS resolution, and drives poll, reply, frames, and
  * reverse-HTTP file pull queues in order. */
 static void http_client_tick(uint64_t now_ms) {
+    if (g_hc.shutting_down) {
+        return;
+    }
     /* 0. Guard against hung HTTP sub-connections */
     if (g_hc.poll_conn != NULL && now_ms >= g_hc.poll_last_ms &&
         (now_ms - g_hc.poll_last_ms) >= HTTP_CLI_POLL_TIMEOUT_MS) {
@@ -1829,6 +1863,14 @@ static void http_client_tick(uint64_t now_ms) {
 
     /* 0.5 Resolve console hostname via OS resolver when no explicit --dns override */
     if (!http_cli_ensure_dns(now_ms)) {
+        return;
+    }
+
+    /* While draining for reload, freeze poll/frames/pull and only flush pending replies */
+    if (g_hc.draining) {
+        if (g_hc.reply_conn == NULL && g_hc.reply_count > 0u && now_ms >= g_hc.next_reply_ms) {
+            start_reply_req();
+        }
         return;
     }
 
@@ -1896,9 +1938,62 @@ static void http_client_tick(uint64_t now_ms) {
 #endif
 }
 
+static void http_client_begin_drain(uint64_t reload_ch_id) {
+    (void) reload_ch_id;
+    g_hc.draining = true;
+    g_hc.next_reply_ms = 0u;
+    if (g_hc.poll_conn != NULL) {
+        g_hc.poll_conn->is_closing = 1;
+        g_hc.poll_conn->pfn = NULL;
+    }
+    if (g_hc.frames_conn != NULL) {
+        g_hc.frames_conn->is_closing = 1;
+        g_hc.frames_conn->pfn = NULL;
+    }
+    if (g_hc.pull_conn != NULL) {
+        g_hc.pull_conn->is_closing = 1;
+        g_hc.pull_conn->pfn = NULL;
+    }
+}
+
+static bool http_client_is_drained(bool *out_is_rev_http) {
+    if (g_hc.reply_count > 0u || g_hc.reply_conn != NULL) {
+        if (out_is_rev_http != NULL) {
+            *out_is_rev_http = true;
+        }
+        return false;
+    }
+    if (out_is_rev_http != NULL) {
+        *out_is_rev_http = false;
+    }
+    return true;
+}
+
+static void http_client_stop_ingress(void) {
+    g_hc.shutting_down = true;
+    g_hc.draining = true;
+    if (g_hc.poll_conn != NULL) {
+        g_hc.poll_conn->is_closing = 1;
+        g_hc.poll_conn->pfn = NULL;
+    }
+    if (g_hc.reply_conn != NULL) {
+        g_hc.reply_conn->is_closing = 1;
+        g_hc.reply_conn->pfn = NULL;
+    }
+    if (g_hc.frames_conn != NULL) {
+        g_hc.frames_conn->is_closing = 1;
+        g_hc.frames_conn->pfn = NULL;
+    }
+    if (g_hc.pull_conn != NULL) {
+        g_hc.pull_conn->is_closing = 1;
+        g_hc.pull_conn->pfn = NULL;
+    }
+}
+
 static void http_client_shutdown(void) {
     size_t i;
 
+    http_client_stop_ingress();
     if (g_hc.dns_req != NULL) {
         opslet_dns_cancel(g_hc.dns_req);
         g_hc.dns_req = NULL;
@@ -1930,4 +2025,7 @@ const transport_ops_t g_http_client_ops = {
     http_client_init,
     http_client_tick,
     http_client_shutdown,
+    http_client_begin_drain,
+    http_client_is_drained,
+    http_client_stop_ingress,
 };

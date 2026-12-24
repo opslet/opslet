@@ -189,14 +189,23 @@ curl -fsSL https://github.com/opslet/opslet/releases/latest/download/install.sh 
 - **Linux（`systemd`）**：
   ```sh
   sudo systemctl status opslet
-  sudo systemctl restart opslet
+  sudo systemctl reload opslet    # 进程内 SIGHUP 热重载（保持 PID，预检防失联）
+  sudo systemctl restart opslet   # 完整重启进程（升级二进制后使用）
   sudo journalctl -u opslet -f
   ```
 - **OpenWrt（`procd`）**：
   ```sh
   /etc/init.d/opslet status
-  /etc/init.d/opslet restart
+  /etc/init.d/opslet reload       # 通过 procd_send_signal 发送 SIGHUP 进程内热重载
+  /etc/init.d/opslet restart      # 完整重启进程
   logread -e opslet
+  ```
+- **跨平台统一远程热重载（Linux / OpenWrt / Windows / 容器）**：
+  ```sh
+  # 修改配置后发起带 60 秒自动回滚保护的远程热重载：
+  opsctl -H <host> -t <old_token> reload --confirm-timeout 60
+  # 用新配置（如 --encrypt 或新 token）验证连通性后显式确认，取消回滚：
+  opsctl -H <host> -t <new_token> --encrypt reload --confirm
   ```
 - **Windows（计划任务）**：
   ```powershell

@@ -31,6 +31,7 @@ typedef enum {
     CLI_CMD_LOG,
     CLI_CMD_KILL,
     CLI_CMD_SHELL,
+    CLI_CMD_RELOAD,
 } cli_cmd_t;
 
 typedef struct {
@@ -99,6 +100,12 @@ typedef struct {
     /* Task control options */
     char task_id[64];
     bool follow;
+
+    /* Reload options */
+    bool     reload_force;
+    bool     reload_confirm;
+    bool     reload_has_confirm_timeout;
+    uint32_t reload_confirm_timeout_sec;
 } cli_args_t;
 
 void cli_args_init(cli_args_t *args);

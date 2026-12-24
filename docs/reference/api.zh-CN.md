@@ -13,11 +13,14 @@
 | `op` | `type` | 请求/事件 `data` | 响应 `data` |
 | :--- | :---: | :--- | :--- |
 | `sys.ping` | `req` -> `resp` | `{}` | `{"uptime_sec": u64, "active_tasks": u32, "active_xfers": u32}` |
-| `sys.info` | `req` -> `resp` | `{}` | `node_id`, `hostname`, `os`, `arch`, `version`, `caps[]`, `limits: {max_tasks, max_xfers, chunk_size, window}`, `uptime_sec`, `active_tasks`, `active_xfers`, `cwd` |
-| `sys.hello` | `event`（受控端上行） | `node_id`, `hostname`, `os`, `arch`, `version`, `caps[]`, `limits` | —（反向 WS 建连时主动推送；MQTT 模式下由控制端建连首包 `sys.info` 获取） |
+| `sys.info` | `req` -> `resp` | `{}` | `node_id`, `hostname`, `os`, `arch`, `version`, `caps[]`, `limits: {max_tasks, max_xfers, chunk_size, window}`, `uptime_sec`, `active_tasks`, `active_xfers`, `cwd`, `reload_count`, `last_reload_status`, `reload_pending_confirm`, `reload_rollback_in_sec` |
+| `sys.hello` | `event`（受控端上行） | `node_id`, `hostname`, `os`, `arch`, `version`, `caps[]`, `limits`, `reload_pending_confirm`, `reload_rollback_in_sec` | —（反向 WS 建连推送并复用于反向 HTTP `poll`；MQTT 模式下由控制端建连首包 `sys.info` 获取） |
+| `sys.reload` | `req` -> `resp` | `{"force"?: bool, "confirm_timeout_sec"?: u32}`（默认 `force=false`、`confirm_timeout_sec=60`，范围 `0..3600`，`0` 关闭回滚） | `{"ok": true, "reloading": true, "config_path": string, "confirm_timeout_sec": u32, "forced": bool, "active_tasks": u32, "active_xfers": u32}`（配置/TLS 预检失败返回 `4000`；待确认期重入返回 `4009`；存在活跃任务或未提交上传且未传 `force=true` 返回 `4029`） |
+| `sys.reload.confirm` | `req` -> `resp` | `{}` | `{"ok": true, "confirmed": bool, "reload_count": u64}`（显式确认待确认重载并取消自动回滚；无待确认重载时幂等返回 `confirmed=false`） |
 
 - `caps` 可能包含的值（按启用的传输位掩码与编译开关决定）：`"exec"`、`"file"`、`"http_srv"`、`"ws_srv"`、`"http_cli"`、`"ws_cli"`、`"mqtt"`。
 - `limits` 中 `chunk_size` 固定汇报 `65536`，`window` 汇报受控端配置的 `xfer_max_window`（默认 `16`）。
+- `sys.info` 中 `last_reload_status` 可能的值：`"none"`、`"pending_confirm"`、`"ok"`、`"rolled_back"`。
 
 ### 1.2 命令与脚本执行（`exec.*`）
 

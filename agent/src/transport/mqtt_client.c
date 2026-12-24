@@ -73,7 +73,11 @@ typedef struct {
     uint16_t               sub_stream_pid;
     bool                   sub_ctrl_acked;
     bool                   sub_stream_acked;
+    bool                   draining;
     bool                   shutting_down;
+    uint16_t               last_ctrl_pub_pid;
+    uint16_t               reload_pub_pid;
+    bool                   reload_pub_acked;
     uint64_t               connect_start_ms;
     uint64_t               sub_start_ms;
 
@@ -503,6 +507,7 @@ static int mqtt_send_ctrl(transport_channel_t *ch, const char *json_str, size_t 
     size_t out_len = 0u;
     bool need_rekey = false;
 
+    g_mq.last_ctrl_pub_pid = 0u;
     if (slot == NULL || !slot->in_use || !g_mq.connected || g_mq.conn == NULL ||
         g_mq.conn->is_closing || json_str == NULL) {
         return -1;
@@ -537,7 +542,7 @@ static int mqtt_send_ctrl(transport_channel_t *ch, const char *json_str, size_t 
         return -1;
     }
     pub.message = mg_str_n((const char *) g_mq.sec_buf, out_len);
-    (void) mg_mqtt_pub(g_mq.conn, &pub);
+    g_mq.last_ctrl_pub_pid = mg_mqtt_pub(g_mq.conn, &pub);
     slot->last_active_ms = pal_time_ms();
     g_mq.last_tx_ms = slot->last_active_ms;
     if (need_rekey) {
@@ -985,7 +990,7 @@ static void mqtt_ev_handler(struct mg_connection *c, int ev, void *ev_data) {
         char ctrl_id[OPSLET_SEC_MAX_CTRL_ID_LEN + 1u];
         bool is_stream = false;
 
-        if (c->is_closing || mm == NULL || !g_mq.sub_ready) {
+        if (c->is_closing || mm == NULL || !g_mq.sub_ready || g_mq.draining) {
             return;
         }
         g_mq.last_rx_ms = now_ms;
@@ -1005,6 +1010,14 @@ static void mqtt_ev_handler(struct mg_connection *c, int ev, void *ev_data) {
             g_mq.ping_pending = false;
         } else if (mm->cmd == MQTT_CMD_SUBACK) {
             mqtt_handle_suback(c, mm);
+        } else if (mm->cmd == MQTT_CMD_PUBACK) {
+            g_mq.last_rx_ms = pal_time_ms();
+            if (g_mq.last_ctrl_pub_pid != 0u && mm->id == g_mq.last_ctrl_pub_pid) {
+                g_mq.last_ctrl_pub_pid = 0u;
+            }
+            if (g_mq.reload_pub_pid != 0u && mm->id == g_mq.reload_pub_pid) {
+                g_mq.reload_pub_acked = true;
+            }
         }
     } else if (ev == MG_EV_CLOSE) {
         uint64_t now_ms = pal_time_ms();
@@ -1145,6 +1158,9 @@ static int mqtt_client_init(struct mg_mgr *mgr, const opslet_config_t *cfg) {
 }
 
 static void mqtt_client_tick(uint64_t now_ms) {
+    if (g_mq.draining || g_mq.shutting_down) {
+        return;
+    }
     if (g_mq.connected && g_mq.conn != NULL) {
         size_t i;
 
@@ -1301,8 +1317,47 @@ static void mqtt_client_shutdown(void) {
     g_mq.seen_init_next = 0u;
 }
 
+static void mqtt_client_begin_drain(uint64_t reload_ch_id) {
+    size_t i;
+    g_mq.draining = true;
+    g_mq.reload_pub_pid = 0u;
+    g_mq.reload_pub_acked = true;
+    if (reload_ch_id != 0u) {
+        for (i = 0; i < MQTT_MAX_SESSIONS; i++) {
+            if (g_mq.slots[i].in_use && g_mq.slots[i].ch.id == reload_ch_id) {
+                g_mq.reload_pub_pid = g_mq.last_ctrl_pub_pid;
+                g_mq.reload_pub_acked = (g_mq.reload_pub_pid == 0u);
+                break;
+            }
+        }
+    }
+}
+
+static bool mqtt_client_is_drained(bool *out_is_rev_http) {
+    if (out_is_rev_http != NULL) {
+        *out_is_rev_http = false;
+    }
+    if (g_mq.conn == NULL || g_mq.conn->is_closing || !g_mq.connected) {
+        return true;
+    }
+    if (g_mq.reload_pub_pid != 0u && !g_mq.reload_pub_acked) {
+        return false;
+    }
+    if (g_mq.conn->send.len > 0u) {
+        return false;
+    }
+    return true;
+}
+
+static void mqtt_client_stop_ingress(void) {
+    g_mq.draining = true;
+}
+
 const transport_ops_t g_mqtt_client_ops = {
     mqtt_client_init,
     mqtt_client_tick,
     mqtt_client_shutdown,
+    mqtt_client_begin_drain,
+    mqtt_client_is_drained,
+    mqtt_client_stop_ingress,
 };

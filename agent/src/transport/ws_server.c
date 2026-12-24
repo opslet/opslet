@@ -45,9 +45,12 @@ typedef struct {
 } ws_srv_slot_t;
 
 typedef struct {
+    struct mg_mgr         *mgr;
     struct mg_connection  *listener;
     const opslet_config_t *cfg;
     uint32_t               raw_conns;
+    bool                   draining;
+    bool                   shutting_down;
     ws_srv_slot_t          slots[WS_SRV_MAX_CONNS];
 } ws_server_state_t;
 
@@ -197,9 +200,13 @@ void ws_server_handle_event(struct mg_connection *c, int ev, void *ev_data) {
         return;
     }
 
+    if (g_wss.shutting_down && ev != MG_EV_CLOSE) {
+        return;
+    }
+
     if (ev == MG_EV_WS_MSG) {
         const struct mg_ws_message *wm = (const struct mg_ws_message *) ev_data;
-        if (slot->closing_sent) {
+        if (slot->closing_sent || g_wss.draining) {
             return;
         }
         if (wm == NULL || (wm->flags & 0x0Fu) != WEBSOCKET_OP_BINARY) {
@@ -345,8 +352,12 @@ static void ws_only_ev_handler(struct mg_connection *c, int ev, void *ev_data) {
     if (c->is_listening) {
         return;
     }
+    if (g_wss.shutting_down && ev != MG_EV_CLOSE) {
+        c->is_closing = 1;
+        return;
+    }
     if (ev == MG_EV_ACCEPT) {
-        if (g_wss.raw_conns >= WS_ONLY_MAX_RAW_CONNS) {
+        if (g_wss.draining || g_wss.raw_conns >= WS_ONLY_MAX_RAW_CONNS) {
             c->is_closing = 1;
             return;
         }
@@ -407,6 +418,12 @@ static void ws_only_ev_handler(struct mg_connection *c, int ev, void *ev_data) {
         }
     } else if (ev == MG_EV_HTTP_MSG) {
         struct mg_http_message *hm = (struct mg_http_message *) ev_data;
+        if (g_wss.draining) {
+            mg_http_reply(c, 503, "Connection: close\r\n", "reload in progress\n");
+            c->is_draining = 1;
+            c->pfn = NULL;
+            return;
+        }
         if (mg_strcmp(hm->uri, mg_str("/v1/ws")) == 0) {
             ws_server_handle_upgrade(c, hm);
         } else {
@@ -448,6 +465,7 @@ static void ws_only_ev_handler(struct mg_connection *c, int ev, void *ev_data) {
 static int ws_server_init(struct mg_mgr *mgr, const opslet_config_t *cfg) {
     char listen_redacted[320];
     memset(&g_wss, 0, sizeof(g_wss));
+    g_wss.mgr = mgr;
     g_wss.cfg = cfg;
     opslet_log_redact_url(cfg->listen_addr, listen_redacted, sizeof(listen_redacted));
     g_wss.listener = mg_http_listen(mgr, cfg->listen_addr, ws_only_ev_handler, NULL);
@@ -487,6 +505,38 @@ static void ws_server_tick(uint64_t now_ms) {
     ws_server_tick_slots(now_ms);
 }
 
+void ws_server_begin_drain_slots(void) {
+    g_wss.draining = true;
+}
+
+bool ws_server_is_drained_slots(void) {
+    size_t i;
+    for (i = 0; i < WS_SRV_MAX_CONNS; i++) {
+        ws_srv_slot_t *slot = &g_wss.slots[i];
+        if (slot->in_use && slot->conn != NULL && !slot->conn->is_closing &&
+            slot->conn->send.len > 0u) {
+            return false;
+        }
+    }
+    return true;
+}
+
+void ws_server_stop_ingress_slots(void) {
+    size_t i;
+    g_wss.shutting_down = true;
+    g_wss.draining = true;
+    if (g_wss.listener != NULL) {
+        g_wss.listener->is_closing = 1;
+        g_wss.listener = NULL;
+    }
+    for (i = 0; i < WS_SRV_MAX_CONNS; i++) {
+        if (g_wss.slots[i].in_use && g_wss.slots[i].conn != NULL) {
+            g_wss.slots[i].conn->is_closing = 1;
+            g_wss.slots[i].conn->pfn = NULL;
+        }
+    }
+}
+
 void ws_server_cleanup_slots(void) {
     size_t i;
     for (i = 0; i < WS_SRV_MAX_CONNS; i++) {
@@ -499,15 +549,53 @@ void ws_server_cleanup_slots(void) {
             }
         }
     }
+    g_wss.cfg = NULL;
+    g_wss.mgr = NULL;
+    g_wss.listener = NULL;
+    g_wss.raw_conns = 0u;
+    g_wss.draining = false;
+    g_wss.shutting_down = false;
+}
+
+static void ws_server_begin_drain(uint64_t reload_ch_id) {
+    (void) reload_ch_id;
+    ws_server_begin_drain_slots();
+    if (g_wss.listener != NULL) {
+        g_wss.listener->is_closing = 1;
+        g_wss.listener = NULL;
+    }
+}
+
+static bool ws_server_is_drained(bool *out_is_rev_http) {
+    if (out_is_rev_http != NULL) {
+        *out_is_rev_http = false;
+    }
+    return ws_server_is_drained_slots();
+}
+
+static void ws_server_stop_ingress(void) {
+    struct mg_connection *c;
+    ws_server_stop_ingress_slots();
+    if (g_wss.mgr != NULL) {
+        for (c = g_wss.mgr->conns; c != NULL; c = c->next) {
+            if (c->fn == ws_only_ev_handler) {
+                c->is_closing = 1;
+                c->pfn = NULL;
+            }
+        }
+    }
 }
 
 static void ws_server_shutdown(void) {
+    ws_server_stop_ingress();
     ws_server_cleanup_slots();
-    g_wss.listener = NULL;
 }
 
 const transport_ops_t g_ws_server_ops = {
     ws_server_init,
     ws_server_tick,
     ws_server_shutdown,
+    ws_server_begin_drain,
+    ws_server_is_drained,
+    ws_server_stop_ingress,
 };

@@ -43,6 +43,17 @@ int opslet_tls_init_conn(struct mg_connection *c, const char *url,
                          const opslet_tls_conn_cfg_t *cfg,
                          char *sni_out, size_t sni_cap);
 
+/* Dry-run validate pre-loaded TLS PEM buffers for the compiled TLS backend
+ * (BUILTIN, MBEDTLS, or OPENSSL), including cert/key parsing and pair matching.
+ * Non-empty PEM buffers must be NUL-terminated at buf[len] (as returned by
+ * opslet_tls_load_pem_file()).
+ * Returns 0 on success, -1 on error (populating err_buf when provided). */
+int opslet_tls_validate_pem_bundle(const char *ca_buf, size_t ca_len,
+                                   const char *cert_buf, size_t cert_len,
+                                   const char *key_buf, size_t key_len,
+                                   bool is_server,
+                                   char *err_buf, size_t err_cap);
+
 #if OPSLET_TLS_BUILTIN
 /* Validate PEM blocks for Mongoose BUILTIN TLS 1.3 (SEC1 secp256r1 EC keys).
  * Returns NULL when valid (or empty/NULL), or a static human-readable error message. */

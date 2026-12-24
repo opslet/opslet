@@ -47,18 +47,19 @@ English | [简体中文](cli-and-config.zh-CN.md)
 | `--cors-origin <str>` | `cors_origin` | `OPSLET_CORS_ORIGIN` | `"*"` | Direct HTTP `Access-Control-Allow-Origin` value; CR/LF forbidden; empty disables CORS headers |
 | `--dns <addr>` | `dns` | `OPSLET_DNS` | Empty (uses host OS resolution) | Optional upstream UDP DNS override; accepts `IPv4[:port]` or `udp://IPv4[:port]` (port `1..65535`, default `53`); rejects hostnames and whitespace/control chars |
 | `--log-level <level>` | `log_level` | `OPSLET_LOG_LEVEL` | `info` | Runtime log level: `off`/`none`, `error`, `warn`/`warning`, `info`, `debug` (case-insensitive); invalid value exits `2`; clamped with a `warning:` on `stderr` if above compile-time `OPSLET_LOG_MAX_LEVEL` |
+| `--check-config` | — | — | `false` | Offline pre-flight validation of `-c` config, env, CLI args, DNS, and TLS PEM files (all backends) without binding ports or connecting; exits `0` on success or `2` on error |
 | `-V, --version` | — | — | — | Prints version and compiled features, then exits `0` |
 | `-h, --help` | — | — | — | Prints help, then exits `0` |
 
-> Non-configurable built-in defaults: `default_timeout_ms = 60000` (60s), `max_timeout_ms = 3600000` (1 hour). When `OPSLET_TLS_BACKEND=NONE`, any `https://`/`wss://`/`mqtts://`/`ssl://`/`tls://`/`tcps://` URL is rejected during startup validation.
+> Non-configurable built-in defaults: `default_timeout_ms = 60000` (60s), `max_timeout_ms = 3600000` (1 hour). When `OPSLET_TLS_BACKEND=NONE`, any `https://`/`wss://`/`mqtts://`/`ssl://`/`tls://`/`tcps://` URL is rejected during startup validation. During in-process reload (`sys.reload` or POSIX `SIGHUP`), only the `-c` config file and disk TLS PEM files can be updated dynamically; initial environment variables and CLI flags remain immutable and keep their higher precedence over `-c`.
 
 ### 1.3 Exit Codes
 
 | Exit Code | Meaning |
 | :---: | :--- |
-| `0` | Normal exit (or `--help` / `--version`) |
-| `1` | Runtime subsystem initialization failure (wakeup, dispatcher, exec, file, transport) |
-| `2` | CLI argument parsing or configuration validation failure |
+| `0` | Normal exit (or `--help` / `--version` / `--check-config` pass) |
+| `1` | Runtime subsystem initialization failure (wakeup, dispatcher, exec, file, transport) or fatal rollback init failure |
+| `2` | CLI argument parsing, configuration validation, or TLS PEM pre-flight failure |
 
 ### 1.4 Logging
 
@@ -113,6 +114,7 @@ English | [简体中文](cli-and-config.zh-CN.md)
 | `status` | `opsctl status <task_id>` | Task ID, Status, Exit Code, Reason, Log Size | Raw `exec.status` `data` object |
 | `log` | `opsctl log <task_id> [-f\|--follow]` | Raw log text; `-f` polls every `100ms` until `eof` or `SIGINT` | Raw `data` without follow; `--follow` aggregates into `{"task_id","offset","next_offset","eof","status","exit_code","data"}` |
 | `kill` | `opsctl kill <task_id>` | `killed task <task_id>` | Raw `exec.kill` `data` (or `{"ok":true}`) |
+| `reload` | `opsctl reload [--force] [--confirm-timeout <sec>]`<br>`opsctl reload --confirm`<br>`--confirm-timeout` is `0..3600` (default `60`, `0` disables auto-rollback); `--confirm` cannot be combined with `--force` or `--confirm-timeout` | `reload accepted (config=<path>, confirm_timeout=<N>s)` (with confirm hint) or `reload confirmed (reload_count=<N>)` | Raw `sys.reload` or `sys.reload.confirm` `data` object |
 | `shell` | `opsctl shell [-C\|--cwd <dir>]` | Interactive prompt `opslet(<node_id>):<cwd>$ ` (TTY only) | Only fatal initialization errors honor `--json` |
 
 ### 2.3 Exit Codes

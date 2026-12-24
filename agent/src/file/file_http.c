@@ -1133,3 +1133,9 @@ void file_http_handle_event(struct mg_connection *c, int ev, file_http_conn_t **
 void file_http_cleanup_conn(file_http_conn_t **slot) {
     free_http_conn(slot);
 }
+
+void file_http_reset(void) {
+    g_prehash_active = 0u;
+    opslet_sec_wipe(s_io_buf, sizeof(s_io_buf));
+    opslet_sec_wipe(&s_put_req_ctx, sizeof(s_put_req_ctx));
+}

@@ -24,6 +24,7 @@
 #include <ctype.h>
 #include <errno.h>
 #include <limits.h>
+#include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -100,9 +101,24 @@ void opslet_config_init_defaults(opslet_config_t *cfg) {
     cfg->log_level = OPSLET_LOG_INFO;
 }
 
-static int apply_kv_str(const char *label, char *dst, size_t cap, const char *val) {
+static void cfg_errf(char *err_buf, size_t err_cap, const char *fmt, ...) OPSLET_LOG_PRINTF_ATTR(3, 4);
+static void cfg_errf(char *err_buf, size_t err_cap, const char *fmt, ...) {
+    va_list ap;
+    va_start(ap, fmt);
+    if (err_buf != NULL && err_cap > 0u) {
+        (void) vsnprintf(err_buf, err_cap, fmt, ap);
+    } else {
+        fprintf(stderr, "error: ");
+        vfprintf(stderr, fmt, ap);
+        fputc('\n', stderr);
+    }
+    va_end(ap);
+}
+
+static int apply_kv_str(const char *label, char *dst, size_t cap, const char *val,
+                        char *err_buf, size_t err_cap) {
     if (opslet_str_copy(dst, cap, val) != 0) {
-        fprintf(stderr, "error: value for '%s' is too long\n", label);
+        cfg_errf(err_buf, err_cap, "value for '%s' is too long", label);
         return -1;
     }
     return 0;
@@ -112,112 +128,113 @@ static int apply_kv_str(const char *label, char *dst, size_t cap, const char *va
  * label_override is non-NULL when invoked from an OPSLET_* env var so error
  * messages identify the exact environment variable name. */
 static int apply_config_kv(opslet_config_t *cfg, const char *key, const char *val,
-                           const char *label_override) {
+                           const char *label_override,
+                           char *err_buf, size_t err_cap) {
     const char *label = (label_override != NULL) ? label_override : key;
     uint32_t u = 0;
     uint64_t u64 = 0;
     bool b = false;
 
     if (strcmp(key, "node_id") == 0) {
-        return apply_kv_str(label, cfg->node_id, sizeof(cfg->node_id), val);
+        return apply_kv_str(label, cfg->node_id, sizeof(cfg->node_id), val, err_buf, err_cap);
     } else if (strcmp(key, "token") == 0) {
-        if (apply_kv_str(label, cfg->token, sizeof(cfg->token), val) != 0) return -1;
+        if (apply_kv_str(label, cfg->token, sizeof(cfg->token), val, err_buf, err_cap) != 0) return -1;
         cfg->token_overflow = false;
     } else if (strcmp(key, "listen") == 0) {
-        return apply_kv_str(label, cfg->listen_addr, sizeof(cfg->listen_addr), val);
+        return apply_kv_str(label, cfg->listen_addr, sizeof(cfg->listen_addr), val, err_buf, err_cap);
     } else if (strcmp(key, "console") == 0) {
-        return apply_kv_str(label, cfg->console_url, sizeof(cfg->console_url), val);
+        return apply_kv_str(label, cfg->console_url, sizeof(cfg->console_url), val, err_buf, err_cap);
     } else if (strcmp(key, "mqtt") == 0) {
-        return apply_kv_str(label, cfg->mqtt_url, sizeof(cfg->mqtt_url), val);
+        return apply_kv_str(label, cfg->mqtt_url, sizeof(cfg->mqtt_url), val, err_buf, err_cap);
     } else if (strcmp(key, "mqtt_user") == 0) {
-        return apply_kv_str(label, cfg->mqtt_user, sizeof(cfg->mqtt_user), val);
+        return apply_kv_str(label, cfg->mqtt_user, sizeof(cfg->mqtt_user), val, err_buf, err_cap);
     } else if (strcmp(key, "mqtt_pass") == 0) {
-        if (apply_kv_str(label, cfg->mqtt_pass, sizeof(cfg->mqtt_pass), val) != 0) return -1;
+        if (apply_kv_str(label, cfg->mqtt_pass, sizeof(cfg->mqtt_pass), val, err_buf, err_cap) != 0) return -1;
         cfg->mqtt_pass_overflow = false;
     } else if (strcmp(key, "mqtt_prefix") == 0) {
-        return apply_kv_str(label, cfg->mqtt_prefix, sizeof(cfg->mqtt_prefix), val);
+        return apply_kv_str(label, cfg->mqtt_prefix, sizeof(cfg->mqtt_prefix), val, err_buf, err_cap);
     } else if (strcmp(key, "poll_sec") == 0) {
         if (!opslet_parse_u32_cstr(val, &u) || u == 0 || u > 86400u) {
-            fprintf(stderr, "error: invalid %s '%s'\n", label, val);
+            cfg_errf(err_buf, err_cap, "invalid %s '%s'", label, val);
             return -1;
         }
         cfg->poll_interval_ms = u * 1000u;
     } else if (strcmp(key, "root_dir") == 0) {
-        return apply_kv_str(label, cfg->root_dir, sizeof(cfg->root_dir), val);
+        return apply_kv_str(label, cfg->root_dir, sizeof(cfg->root_dir), val, err_buf, err_cap);
     } else if (strcmp(key, "max_tasks") == 0) {
         if (!opslet_parse_u32_cstr(val, &u) || u < 1u || u > 16u) {
-            fprintf(stderr, "error: %s must be in 1..16\n", label);
+            cfg_errf(err_buf, err_cap, "%s must be in 1..16", label);
             return -1;
         }
         cfg->max_tasks = u;
     } else if (strcmp(key, "max_xfers") == 0) {
         if (!opslet_parse_u32_cstr(val, &u) || u < 1u || u > 8u) {
-            fprintf(stderr, "error: %s must be in 1..8\n", label);
+            cfg_errf(err_buf, err_cap, "%s must be in 1..8", label);
             return -1;
         }
         cfg->max_xfers = u;
     } else if (strcmp(key, "max_file_size") == 0) {
         if (!opslet_parse_u64_cstr(val, &u64)) {
-            fprintf(stderr, "error: invalid %s '%s'\n", label, val);
+            cfg_errf(err_buf, err_cap, "invalid %s '%s'", label, val);
             return -1;
         }
         cfg->max_file_size = u64;
     } else if (strcmp(key, "xfer_resume_ttl_sec") == 0) {
         if (!opslet_parse_u32_cstr(val, &u) || u < 60u || u > 86400u) {
-            fprintf(stderr, "error: %s must be in 60..86400\n", label);
+            cfg_errf(err_buf, err_cap, "%s must be in 60..86400", label);
             return -1;
         }
         cfg->xfer_resume_ttl_sec = u;
     } else if (strcmp(key, "xfer_resume_cap") == 0) {
         if (!opslet_parse_u32_cstr(val, &u) || u < 1u || u > 32u) {
-            fprintf(stderr, "error: %s must be in 1..32\n", label);
+            cfg_errf(err_buf, err_cap, "%s must be in 1..32", label);
             return -1;
         }
         cfg->xfer_resume_cap = u;
     } else if (strcmp(key, "xfer_max_window") == 0) {
         if (!opslet_parse_u32_cstr(val, &u) || u < 1u || u > 32u) {
-            fprintf(stderr, "error: %s must be in 1..32\n", label);
+            cfg_errf(err_buf, err_cap, "%s must be in 1..32", label);
             return -1;
         }
         cfg->xfer_max_window = u;
     } else if (strcmp(key, "http_pull_chunk_size") == 0) {
         if (!opslet_parse_u32_cstr(val, &u) || u < 65536u || u > 1048576u) {
-            fprintf(stderr, "error: %s must be in 65536..1048576\n", label);
+            cfg_errf(err_buf, err_cap, "%s must be in 65536..1048576", label);
             return -1;
         }
         cfg->http_pull_chunk_size = u;
     } else if (strcmp(key, "tls_server_cert") == 0) {
-        return apply_kv_str(label, cfg->tls_server_cert, sizeof(cfg->tls_server_cert), val);
+        return apply_kv_str(label, cfg->tls_server_cert, sizeof(cfg->tls_server_cert), val, err_buf, err_cap);
     } else if (strcmp(key, "tls_server_key") == 0) {
-        return apply_kv_str(label, cfg->tls_server_key, sizeof(cfg->tls_server_key), val);
+        return apply_kv_str(label, cfg->tls_server_key, sizeof(cfg->tls_server_key), val, err_buf, err_cap);
     } else if (strcmp(key, "tls_server_ca") == 0) {
-        return apply_kv_str(label, cfg->tls_server_ca, sizeof(cfg->tls_server_ca), val);
+        return apply_kv_str(label, cfg->tls_server_ca, sizeof(cfg->tls_server_ca), val, err_buf, err_cap);
     } else if (strcmp(key, "tls_client_ca") == 0) {
-        return apply_kv_str(label, cfg->tls_client_ca, sizeof(cfg->tls_client_ca), val);
+        return apply_kv_str(label, cfg->tls_client_ca, sizeof(cfg->tls_client_ca), val, err_buf, err_cap);
     } else if (strcmp(key, "tls_client_cert") == 0) {
-        return apply_kv_str(label, cfg->tls_client_cert, sizeof(cfg->tls_client_cert), val);
+        return apply_kv_str(label, cfg->tls_client_cert, sizeof(cfg->tls_client_cert), val, err_buf, err_cap);
     } else if (strcmp(key, "tls_client_key") == 0) {
-        return apply_kv_str(label, cfg->tls_client_key, sizeof(cfg->tls_client_key), val);
+        return apply_kv_str(label, cfg->tls_client_key, sizeof(cfg->tls_client_key), val, err_buf, err_cap);
     } else if (strcmp(key, "tls_insecure") == 0) {
         if (!opslet_parse_bool_strict(val, &b)) {
-            fprintf(stderr, "error: invalid %s '%s'\n", label, val != NULL ? val : "");
+            cfg_errf(err_buf, err_cap, "invalid %s '%s'", label, val != NULL ? val : "");
             return -1;
         }
         cfg->tls_insecure = b;
     } else if (strcmp(key, "encrypt") == 0) {
         if (!opslet_parse_bool_strict(val, &b)) {
-            fprintf(stderr, "error: invalid %s '%s'\n", label, val != NULL ? val : "");
+            cfg_errf(err_buf, err_cap, "invalid %s '%s'", label, val != NULL ? val : "");
             return -1;
         }
         cfg->encrypt = b;
     } else if (strcmp(key, "cors_origin") == 0) {
-        return apply_kv_str(label, cfg->cors_origin, sizeof(cfg->cors_origin), val);
+        return apply_kv_str(label, cfg->cors_origin, sizeof(cfg->cors_origin), val, err_buf, err_cap);
     } else if (strcmp(key, "dns") == 0) {
-        return apply_kv_str(label, cfg->dns_server, sizeof(cfg->dns_server), val);
+        return apply_kv_str(label, cfg->dns_server, sizeof(cfg->dns_server), val, err_buf, err_cap);
     } else if (strcmp(key, "log_level") == 0) {
         opslet_log_level_t lv = OPSLET_LOG_INFO;
         if (!opslet_log_parse_level(val, &lv)) {
-            fprintf(stderr, "error: invalid %s '%s'\n", label, val != NULL ? val : "");
+            cfg_errf(err_buf, err_cap, "invalid %s '%s'", label, val != NULL ? val : "");
             return -1;
         }
         cfg->log_level = lv;
@@ -225,7 +242,7 @@ static int apply_config_kv(opslet_config_t *cfg, const char *key, const char *va
         cfg->log_level_env_invalid = false;
         cfg->log_level_env_raw[0] = '\0';
     } else {
-        fprintf(stderr, "error: unknown config key '%s'\n", key);
+        cfg_errf(err_buf, err_cap, "unknown config key '%s'", key);
         return -1;
     }
     return 0;
@@ -320,7 +337,8 @@ static int env_table_index_for_key(const char *cfg_key) {
 }
 
 static int apply_env_vars(opslet_config_t *cfg, uint32_t *deferred_mask,
-                          char deferred_msgs[][128], size_t msg_cap) {
+                          char deferred_msgs[][128], size_t msg_cap,
+                          char *err_buf, size_t err_cap) {
     char buf[512];
     char env_log[64];
     char sec_buf[256];
@@ -334,11 +352,12 @@ static int apply_env_vars(opslet_config_t *cfg, uint32_t *deferred_mask,
         if (strcmp(g_agent_env_table[i].cfg_key, "tls_insecure") == 0 ||
             strcmp(g_agent_env_table[i].cfg_key, "encrypt") == 0) {
             if (env_rc == -2) {
-                fprintf(stderr, "error: %s value is too long\n", g_agent_env_table[i].env_name);
+                cfg_errf(err_buf, err_cap, "%s value is too long", g_agent_env_table[i].env_name);
                 return -1;
             }
             if (env_rc == 1 && apply_config_kv(cfg, g_agent_env_table[i].cfg_key, buf,
-                                               g_agent_env_table[i].env_name) != 0) {
+                                               g_agent_env_table[i].env_name,
+                                               err_buf, err_cap) != 0) {
                 return -1;
             }
             continue;
@@ -349,12 +368,15 @@ static int apply_env_vars(opslet_config_t *cfg, uint32_t *deferred_mask,
                             "%s value is too long", g_agent_env_table[i].env_name);
         } else if (env_rc == 1) {
             opslet_config_t tmp_cfg = *cfg;
+            char tmp_err[128];
+            tmp_err[0] = '\0';
             if (apply_config_kv(&tmp_cfg, g_agent_env_table[i].cfg_key, buf,
-                                g_agent_env_table[i].env_name) != 0) {
+                                g_agent_env_table[i].env_name,
+                                tmp_err, sizeof(tmp_err)) != 0) {
                 /* Defer until after CLI parsing so an explicit CLI flag can override. */
                 *deferred_mask |= (1u << i);
-                (void) snprintf(deferred_msgs[i], msg_cap,
-                                "invalid %s '%s'", g_agent_env_table[i].env_name, buf);
+                (void) snprintf(deferred_msgs[i], msg_cap, "%s",
+                                tmp_err[0] != '\0' ? tmp_err : "invalid environment variable");
             } else {
                 *cfg = tmp_cfg;
             }
@@ -567,18 +589,20 @@ out:
 static int load_kv_config_cb(const char *key, const char *val, void *user_data,
                              char *err_buf, size_t err_cap) {
     opslet_config_t *cfg = (opslet_config_t *) user_data;
-    (void) err_buf;
-    (void) err_cap;
-    return apply_config_kv(cfg, key, val, NULL);
+    return apply_config_kv(cfg, key, val, NULL, err_buf, err_cap);
 }
 
 /* Four-stage config loading: defaults < config file (-c) < env (OPSLET_*) < CLI flags.
  * Pass 1 handles -h/-V and locates -c/--config before loading config and env. */
-int opslet_config_parse_args(opslet_config_t *cfg, int argc, char **argv) {
+int opslet_config_parse_args_ex(opslet_config_t *cfg, int argc, char **argv,
+                                char *err_buf, size_t err_cap) {
     uint32_t deferred_env_mask = 0u;
     char deferred_env_msgs[32][128];
     int i;
 
+    if (err_buf != NULL && err_cap > 0u) {
+        err_buf[0] = '\0';
+    }
     memset(deferred_env_msgs, 0, sizeof(deferred_env_msgs));
 
     /* First pass: check -h/-V and -c/--config */
@@ -595,30 +619,31 @@ int opslet_config_parse_args(opslet_config_t *cfg, int argc, char **argv) {
         if (strcmp(arg, "-c") == 0 || strcmp(arg, "--config") == 0) {
             const char *val;
             if (i + 1 >= argc || argv[i + 1][0] == '\0') {
-                fprintf(stderr, "error: %s requires a file path\n", arg);
+                cfg_errf(err_buf, err_cap, "%s requires a file path", arg);
                 return -1;
             }
             val = argv[++i];
             if (strlen(val) >= sizeof(cfg->config_path)) {
-                fprintf(stderr, "error: %s path too long\n", arg);
+                cfg_errf(err_buf, err_cap, "%s path too long", arg);
                 return -1;
             }
             opslet_str_copy(cfg->config_path, sizeof(cfg->config_path), val);
         } else if (strncmp(arg, "--config=", 9) == 0) {
             const char *val = arg + 9;
             if (val[0] == '\0') {
-                fprintf(stderr, "error: --config requires a file path\n");
+                cfg_errf(err_buf, err_cap, "--config requires a file path");
                 return -1;
             }
             if (strlen(val) >= sizeof(cfg->config_path)) {
-                fprintf(stderr, "error: --config path too long\n");
+                cfg_errf(err_buf, err_cap, "--config path too long");
                 return -1;
             }
             opslet_str_copy(cfg->config_path, sizeof(cfg->config_path), val);
         } else if (strncmp(arg, "--", 2) == 0 &&
                    strchr(arg + 2, '=') == NULL &&
                    strcmp(arg, "--tls-insecure") != 0 &&
-                   strcmp(arg, "--encrypt") != 0) {
+                   strcmp(arg, "--encrypt") != 0 &&
+                   strcmp(arg, "--check-config") != 0) {
             if (i + 1 < argc) {
                 i++;
             }
@@ -627,20 +652,19 @@ int opslet_config_parse_args(opslet_config_t *cfg, int argc, char **argv) {
 
     /* Stage 2: Load config file if -c/--config was specified */
     if (cfg->config_path[0] != '\0') {
-        char err_buf[256];
-        err_buf[0] = '\0';
+        char file_err[256];
+        file_err[0] = '\0';
         if (opslet_conf_load_file(cfg->config_path, load_json_config_cb,
-                                  load_kv_config_cb, cfg, err_buf, sizeof(err_buf)) != 0) {
-            if (err_buf[0] != '\0') {
-                fprintf(stderr, "error: %s\n", err_buf);
-            }
+                                  load_kv_config_cb, cfg, file_err, sizeof(file_err)) != 0) {
+            cfg_errf(err_buf, err_cap, "%s",
+                     file_err[0] != '\0' ? file_err : "failed to load config file");
             return -1;
         }
     }
 
     /* Stage 3: Environment variables override defaults and config file */
     if (apply_env_vars(cfg, &deferred_env_mask, deferred_env_msgs,
-                       sizeof(deferred_env_msgs[0])) != 0) {
+                       sizeof(deferred_env_msgs[0]), err_buf, err_cap) != 0) {
         return -1;
     }
 
@@ -662,6 +686,10 @@ int opslet_config_parse_args(opslet_config_t *cfg, int argc, char **argv) {
             cfg->encrypt = true;
             continue;
         }
+        if (strcmp(arg, "--check-config") == 0) {
+            cfg->check_config = true;
+            continue;
+        }
         if (strncmp(arg, "--", 2) == 0) {
             const char *opt = arg + 2;
             const char *eq = strchr(opt, '=');
@@ -672,30 +700,30 @@ int opslet_config_parse_args(opslet_config_t *cfg, int argc, char **argv) {
                 char kbuf[64];
                 size_t klen = (size_t) (eq - opt);
                 if (klen >= sizeof(kbuf)) {
-                    fprintf(stderr, "error: unknown option '%s'\n", arg);
+                    cfg_errf(err_buf, err_cap, "unknown option '%s'", arg);
                     return -1;
                 }
                 memcpy(kbuf, opt, klen);
                 kbuf[klen] = '\0';
                 cfg_key = cli_opt_to_cfg_key(kbuf);
                 if (cfg_key == NULL) {
-                    fprintf(stderr, "error: unknown option '--%s'\n", kbuf);
+                    cfg_errf(err_buf, err_cap, "unknown option '--%s'", kbuf);
                     return -1;
                 }
                 val = eq + 1;
             } else {
                 cfg_key = cli_opt_to_cfg_key(opt);
                 if (cfg_key == NULL) {
-                    fprintf(stderr, "error: unknown option '%s'\n", arg);
+                    cfg_errf(err_buf, err_cap, "unknown option '%s'", arg);
                     return -1;
                 }
                 if (i + 1 >= argc) {
-                    fprintf(stderr, "error: option '%s' requires a value\n", arg);
+                    cfg_errf(err_buf, err_cap, "option '%s' requires a value", arg);
                     return -1;
                 }
                 val = argv[++i];
             }
-            if (apply_config_kv(cfg, cfg_key, val, NULL) != 0) {
+            if (apply_config_kv(cfg, cfg_key, val, NULL, err_buf, err_cap) != 0) {
                 return -1;
             }
             env_idx = env_table_index_for_key(cfg_key);
@@ -703,7 +731,7 @@ int opslet_config_parse_args(opslet_config_t *cfg, int argc, char **argv) {
                 deferred_env_mask &= ~(1u << (unsigned) env_idx);
             }
         } else {
-            fprintf(stderr, "error: unexpected argument '%s'\n", arg);
+            cfg_errf(err_buf, err_cap, "unexpected argument '%s'", arg);
             return -1;
         }
     }
@@ -712,13 +740,17 @@ int opslet_config_parse_args(opslet_config_t *cfg, int argc, char **argv) {
         size_t j;
         for (j = 0u; j < sizeof(g_agent_env_table) / sizeof(g_agent_env_table[0]); j++) {
             if ((deferred_env_mask & (1u << j)) != 0u) {
-                fprintf(stderr, "error: %s\n", deferred_env_msgs[j]);
+                cfg_errf(err_buf, err_cap, "%s", deferred_env_msgs[j]);
                 return -1;
             }
         }
     }
 
     return 0;
+}
+
+int opslet_config_parse_args(opslet_config_t *cfg, int argc, char **argv) {
+    return opslet_config_parse_args_ex(cfg, argc, argv, NULL, 0u);
 }
 
 static bool url_requires_tls(const char *url) {
@@ -762,19 +794,36 @@ bool opslet_config_client_needs_tls(const opslet_config_t *cfg) {
 
 /* Cross-check runtime config against compiled transport/TLS capabilities,
  * normalize DNS override, and canonicalize root_dir if configured. */
-int opslet_config_validate(opslet_config_t *cfg) {
+int opslet_config_validate_ex(opslet_config_t *cfg, char *err_buf, size_t err_cap) {
     bool server_needs_tls;
     bool client_needs_tls;
 
+    if (err_buf != NULL && err_cap > 0u) {
+        err_buf[0] = '\0';
+    }
     cfg->transports = 0u;
 
     if (cfg->log_level_env_invalid) {
-        fprintf(stderr, "error: invalid OPSLET_LOG_LEVEL '%s'\n", cfg->log_level_env_raw);
+        cfg_errf(err_buf, err_cap, "invalid OPSLET_LOG_LEVEL '%s'", cfg->log_level_env_raw);
         return -1;
     }
     if ((int) cfg->log_level > (int) OPSLET_LOG_MAX_LEVEL) {
         if (cfg->log_level_explicit) {
-            if (OPSLET_LOG_MAX_LEVEL == 0) {
+            if (err_buf != NULL) {
+                if (OPSLET_LOG_MAX_LEVEL == 0) {
+                    OPSLET_LOGW("config",
+                                "logging disabled at compile time (OPSLET_LOG_MAX_LEVEL=OFF); "
+                                "requested log level '%s' ignored",
+                                opslet_log_level_name(cfg->log_level));
+                } else {
+                    OPSLET_LOGW("config",
+                                "requested log level '%s' exceeds compiled max level '%s'; "
+                                "clamping to '%s'",
+                                opslet_log_level_name(cfg->log_level),
+                                OPSLET_LOG_MAX_LEVEL_NAME,
+                                opslet_log_level_name((opslet_log_level_t) OPSLET_LOG_MAX_LEVEL));
+                }
+            } else if (OPSLET_LOG_MAX_LEVEL == 0) {
                 fprintf(stderr,
                         "warning: logging disabled at compile time (OPSLET_LOG_MAX_LEVEL=OFF); "
                         "requested log level '%s' ignored\n",
@@ -792,55 +841,55 @@ int opslet_config_validate(opslet_config_t *cfg) {
     }
 
     if (cfg->token_overflow) {
-        fprintf(stderr, "error: OPSLET_TOKEN value is too long\n");
+        cfg_errf(err_buf, err_cap, "OPSLET_TOKEN value is too long");
         return -1;
     }
     if (cfg->mqtt_pass_overflow) {
-        fprintf(stderr, "error: OPSLET_MQTT_PASS value is too long\n");
+        cfg_errf(err_buf, err_cap, "OPSLET_MQTT_PASS value is too long");
         return -1;
     }
     if (cfg->token[0] == '\0') {
-        fprintf(stderr, "error: --token is required (or set OPSLET_TOKEN)\n");
+        cfg_errf(err_buf, err_cap, "--token is required (or set OPSLET_TOKEN)");
         return -1;
     }
     if (opslet_str_has_crlf(cfg->token)) {
-        fprintf(stderr, "error: --token must not contain CR/LF characters\n");
+        cfg_errf(err_buf, err_cap, "--token must not contain CR/LF characters");
         return -1;
     }
     if (opslet_str_has_crlf(cfg->cors_origin)) {
-        fprintf(stderr, "error: --cors-origin must not contain CR/LF characters\n");
+        cfg_errf(err_buf, err_cap, "--cors-origin must not contain CR/LF characters");
         return -1;
     }
     if (opslet_str_has_crlf(cfg->listen_addr)) {
-        fprintf(stderr, "error: --listen must not contain CR/LF characters\n");
+        cfg_errf(err_buf, err_cap, "--listen must not contain CR/LF characters");
         return -1;
     }
     if (opslet_str_has_crlf(cfg->console_url)) {
-        fprintf(stderr, "error: --console must not contain CR/LF characters\n");
+        cfg_errf(err_buf, err_cap, "--console must not contain CR/LF characters");
         return -1;
     }
     if (opslet_str_has_crlf(cfg->mqtt_url)) {
-        fprintf(stderr, "error: --mqtt must not contain CR/LF characters\n");
+        cfg_errf(err_buf, err_cap, "--mqtt must not contain CR/LF characters");
         return -1;
     }
     if (opslet_str_has_crlf(cfg->mqtt_user)) {
-        fprintf(stderr, "error: --mqtt-user must not contain CR/LF characters\n");
+        cfg_errf(err_buf, err_cap, "--mqtt-user must not contain CR/LF characters");
         return -1;
     }
     if (opslet_str_has_crlf(cfg->mqtt_pass)) {
-        fprintf(stderr, "error: --mqtt-pass must not contain CR/LF characters\n");
+        cfg_errf(err_buf, err_cap, "--mqtt-pass must not contain CR/LF characters");
         return -1;
     }
     if (cfg->poll_interval_ms < 100u || cfg->poll_interval_ms > 86400000u) {
-        fprintf(stderr, "error: poll_interval_ms must be in 100..86400000\n");
+        cfg_errf(err_buf, err_cap, "poll_interval_ms must be in 100..86400000");
         return -1;
     }
     if (cfg->dns_server[0] != '\0') {
         char norm_dns[128];
         if (opslet_dns_normalize_server(cfg->dns_server, norm_dns, sizeof(norm_dns)) != 0) {
-            fprintf(stderr,
-                    "error: invalid --dns '%s' (expected IPv4[:port] or udp://IPv4[:port])\n",
-                    cfg->dns_server);
+            cfg_errf(err_buf, err_cap,
+                     "invalid --dns '%s' (expected IPv4[:port] or udp://IPv4[:port])",
+                     cfg->dns_server);
             return -1;
         }
         (void) opslet_str_copy(cfg->dns_server, sizeof(cfg->dns_server), norm_dns);
@@ -850,9 +899,9 @@ int opslet_config_validate(opslet_config_t *cfg) {
         (void) opslet_str_copy(cfg->node_id, sizeof(cfg->node_id), "opslet-node");
     }
     if (!is_valid_node_id(cfg->node_id)) {
-        fprintf(stderr,
-                "error: invalid --id '%s' (allowed: [A-Za-z0-9._:-], 1..127 chars)\n",
-                cfg->node_id);
+        cfg_errf(err_buf, err_cap,
+                 "invalid --id '%s' (allowed: [A-Za-z0-9._:-], 1..127 chars)",
+                 cfg->node_id);
         return -1;
     }
 
@@ -862,10 +911,10 @@ int opslet_config_validate(opslet_config_t *cfg) {
 #elif OPSLET_ENABLE_WS_SERVER
         (void) opslet_str_copy(cfg->listen_addr, sizeof(cfg->listen_addr), "ws://0.0.0.0:8380");
 #else
-        fprintf(stderr, "error: no transport configured; specify %s%s%s\n",
-                (OPSLET_ENABLE_HTTP_CLIENT || OPSLET_ENABLE_WS_CLIENT) ? "--console <url>" : "",
-                ((OPSLET_ENABLE_HTTP_CLIENT || OPSLET_ENABLE_WS_CLIENT) && OPSLET_ENABLE_MQTT) ? " and/or " : "",
-                OPSLET_ENABLE_MQTT ? "--mqtt <url>" : "");
+        cfg_errf(err_buf, err_cap, "no transport configured; specify %s%s%s",
+                 (OPSLET_ENABLE_HTTP_CLIENT || OPSLET_ENABLE_WS_CLIENT) ? "--console <url>" : "",
+                 ((OPSLET_ENABLE_HTTP_CLIENT || OPSLET_ENABLE_WS_CLIENT) && OPSLET_ENABLE_MQTT) ? " and/or " : "",
+                 OPSLET_ENABLE_MQTT ? "--mqtt <url>" : "");
         return -1;
 #endif
     }
@@ -874,7 +923,7 @@ int opslet_config_validate(opslet_config_t *cfg) {
         bool is_http = url_is_http_or_https(cfg->listen_addr);
         bool is_ws = url_is_ws_or_wss(cfg->listen_addr);
         if (!is_http && !is_ws) {
-            fprintf(stderr, "error: invalid %s URL scheme '%s'\n", "--listen", cfg->listen_addr);
+            cfg_errf(err_buf, err_cap, "invalid %s URL scheme '%s'", "--listen", cfg->listen_addr);
             return -1;
         }
         if (is_http) {
@@ -885,11 +934,11 @@ int opslet_config_validate(opslet_config_t *cfg) {
 #endif
 #else
 #if OPSLET_ENABLE_WS_SERVER
-            fprintf(stderr,
-                    "error: HTTP server transport is not compiled into this binary "
-                    "(use ws:// or wss:// for --listen)\n");
+            cfg_errf(err_buf, err_cap,
+                     "HTTP server transport is not compiled into this binary "
+                     "(use ws:// or wss:// for --listen)");
 #else
-            fprintf(stderr, "error: HTTP server transport is not compiled into this binary\n");
+            cfg_errf(err_buf, err_cap, "HTTP server transport is not compiled into this binary");
 #endif
             return -1;
 #endif
@@ -897,7 +946,7 @@ int opslet_config_validate(opslet_config_t *cfg) {
 #if OPSLET_ENABLE_WS_SERVER
             cfg->transports |= OPSLET_TRANS_WS_SRV;
 #else
-            fprintf(stderr, "error: WebSocket server transport is not compiled into this binary\n");
+            cfg_errf(err_buf, err_cap, "WebSocket server transport is not compiled into this binary");
             return -1;
 #endif
         }
@@ -908,25 +957,25 @@ int opslet_config_validate(opslet_config_t *cfg) {
 #if OPSLET_ENABLE_HTTP_CLIENT
             cfg->transports |= OPSLET_TRANS_HTTP_CLI;
 #else
-            fprintf(stderr, "error: reverse HTTP client transport is not compiled into this binary\n");
+            cfg_errf(err_buf, err_cap, "reverse HTTP client transport is not compiled into this binary");
             return -1;
 #endif
         } else if (url_is_ws_or_wss(cfg->console_url)) {
 #if OPSLET_ENABLE_WS_CLIENT
             cfg->transports |= OPSLET_TRANS_WS_CLI;
 #else
-            fprintf(stderr, "error: reverse WebSocket client transport is not compiled into this binary\n");
+            cfg_errf(err_buf, err_cap, "reverse WebSocket client transport is not compiled into this binary");
             return -1;
 #endif
         } else {
-            fprintf(stderr, "error: invalid %s URL scheme '%s'\n", "--console", cfg->console_url);
+            cfg_errf(err_buf, err_cap, "invalid %s URL scheme '%s'", "--console", cfg->console_url);
             return -1;
         }
     }
 
     if (cfg->mqtt_url[0] != '\0') {
         if (!mqtt_url_scheme_valid(cfg->mqtt_url)) {
-            fprintf(stderr, "error: invalid %s URL scheme '%s'\n", "--mqtt", cfg->mqtt_url);
+            cfg_errf(err_buf, err_cap, "invalid %s URL scheme '%s'", "--mqtt", cfg->mqtt_url);
             return -1;
         }
 #if OPSLET_ENABLE_MQTT
@@ -935,30 +984,30 @@ int opslet_config_validate(opslet_config_t *cfg) {
             (void) opslet_str_copy(cfg->mqtt_prefix, sizeof(cfg->mqtt_prefix), "opslet");
         }
         if (!is_valid_mqtt_prefix(cfg->mqtt_prefix)) {
-            fprintf(stderr, "error: invalid --mqtt-prefix '%s'\n", cfg->mqtt_prefix);
+            cfg_errf(err_buf, err_cap, "invalid --mqtt-prefix '%s'", cfg->mqtt_prefix);
             return -1;
         }
 #else
-        fprintf(stderr, "error: MQTT client transport is not compiled into this binary\n");
+        cfg_errf(err_buf, err_cap, "MQTT client transport is not compiled into this binary");
         return -1;
 #endif
     }
 
     if (cfg->transports == 0u) {
-        fprintf(stderr, "error: no active transport configured\n");
+        cfg_errf(err_buf, err_cap, "no active transport configured");
         return -1;
     }
 
     if ((cfg->tls_server_cert[0] != '\0') != (cfg->tls_server_key[0] != '\0')) {
-        fprintf(stderr, "error: --tls-server-cert and --tls-server-key must be specified together\n");
+        cfg_errf(err_buf, err_cap, "--tls-server-cert and --tls-server-key must be specified together");
         return -1;
     }
     if ((cfg->tls_client_cert[0] != '\0') != (cfg->tls_client_key[0] != '\0')) {
-        fprintf(stderr, "error: --tls-client-cert and --tls-client-key must be specified together\n");
+        cfg_errf(err_buf, err_cap, "--tls-client-cert and --tls-client-key must be specified together");
         return -1;
     }
     if (cfg->tls_insecure && cfg->tls_client_ca[0] != '\0') {
-        fprintf(stderr, "error: --tls-client-ca and --tls-insecure cannot be used together\n");
+        cfg_errf(err_buf, err_cap, "--tls-client-ca and --tls-insecure cannot be used together");
         return -1;
     }
 
@@ -969,38 +1018,38 @@ int opslet_config_validate(opslet_config_t *cfg) {
 
 #if OPSLET_TLS_NONE
     if (server_needs_tls) {
-        fprintf(stderr, "error: TLS listen address '%s' requires OPSLET_TLS_BACKEND != NONE\n",
-                cfg->listen_addr);
+        cfg_errf(err_buf, err_cap, "TLS listen address '%s' requires OPSLET_TLS_BACKEND != NONE",
+                 cfg->listen_addr);
         return -1;
     }
     if (client_needs_tls) {
         if ((cfg->transports & (OPSLET_TRANS_HTTP_CLI | OPSLET_TRANS_WS_CLI)) != 0u &&
             url_requires_tls(cfg->console_url)) {
-            fprintf(stderr, "error: TLS console URL '%s' requires OPSLET_TLS_BACKEND != NONE\n",
-                    cfg->console_url);
+            cfg_errf(err_buf, err_cap, "TLS console URL '%s' requires OPSLET_TLS_BACKEND != NONE",
+                     cfg->console_url);
             return -1;
         }
         if ((cfg->transports & OPSLET_TRANS_MQTT) != 0u &&
             url_requires_tls(cfg->mqtt_url)) {
-            fprintf(stderr, "error: TLS MQTT URL '%s' requires OPSLET_TLS_BACKEND != NONE\n",
-                    cfg->mqtt_url);
+            cfg_errf(err_buf, err_cap, "TLS MQTT URL '%s' requires OPSLET_TLS_BACKEND != NONE",
+                     cfg->mqtt_url);
             return -1;
         }
     }
 #elif OPSLET_TLS_BUILTIN
     if (cfg->tls_server_ca[0] != '\0') {
-        fprintf(stderr, "error: --tls-server-ca requires MBEDTLS/OPENSSL + mTLS\n");
+        cfg_errf(err_buf, err_cap, "--tls-server-ca requires MBEDTLS/OPENSSL + mTLS");
         return -1;
     }
     if (cfg->tls_client_ca[0] != '\0') {
-        fprintf(stderr, "error: --tls-client-ca unsupported with BUILTIN TLS\n");
+        cfg_errf(err_buf, err_cap, "--tls-client-ca unsupported with BUILTIN TLS");
         return -1;
     }
     if (server_needs_tls &&
         (cfg->tls_server_cert[0] == '\0' || cfg->tls_server_key[0] == '\0')) {
-        fprintf(stderr,
-                "error: TLS listen address '%s' requires --tls-server-cert and --tls-server-key\n",
-                cfg->listen_addr);
+        cfg_errf(err_buf, err_cap,
+                 "TLS listen address '%s' requires --tls-server-cert and --tls-server-key",
+                 cfg->listen_addr);
         return -1;
     }
     if (client_needs_tls) {
@@ -1009,14 +1058,14 @@ int opslet_config_validate(opslet_config_t *cfg) {
 #else
     if (server_needs_tls &&
         (cfg->tls_server_cert[0] == '\0' || cfg->tls_server_key[0] == '\0')) {
-        fprintf(stderr,
-                "error: TLS listen address '%s' requires --tls-server-cert and --tls-server-key\n",
-                cfg->listen_addr);
+        cfg_errf(err_buf, err_cap,
+                 "TLS listen address '%s' requires --tls-server-cert and --tls-server-key",
+                 cfg->listen_addr);
         return -1;
     }
 #if !OPSLET_ENABLE_MTLS
     if (cfg->tls_server_ca[0] != '\0') {
-        fprintf(stderr, "error: --tls-server-ca requires OPSLET_ENABLE_MTLS=ON\n");
+        cfg_errf(err_buf, err_cap, "--tls-server-ca requires OPSLET_ENABLE_MTLS=ON");
         return -1;
     }
 #endif
@@ -1024,19 +1073,19 @@ int opslet_config_validate(opslet_config_t *cfg) {
         if ((cfg->transports & (OPSLET_TRANS_HTTP_CLI | OPSLET_TRANS_WS_CLI)) != 0u &&
             url_requires_tls(cfg->console_url) &&
             !cfg->tls_insecure && cfg->tls_client_ca[0] == '\0') {
-            fprintf(stderr,
-                    "error: TLS console URL '%s' requires --tls-client-ca "
-                    "(or pass --tls-insecure to skip verification)\n",
-                    cfg->console_url);
+            cfg_errf(err_buf, err_cap,
+                     "TLS console URL '%s' requires --tls-client-ca "
+                     "(or pass --tls-insecure to skip verification)",
+                     cfg->console_url);
             return -1;
         }
         if ((cfg->transports & OPSLET_TRANS_MQTT) != 0u &&
             url_requires_tls(cfg->mqtt_url) &&
             !cfg->tls_insecure && cfg->tls_client_ca[0] == '\0') {
-            fprintf(stderr,
-                    "error: TLS MQTT URL '%s' requires --tls-client-ca "
-                    "(or pass --tls-insecure to skip verification)\n",
-                    cfg->mqtt_url);
+            cfg_errf(err_buf, err_cap,
+                     "TLS MQTT URL '%s' requires --tls-client-ca "
+                     "(or pass --tls-insecure to skip verification)",
+                     cfg->mqtt_url);
             return -1;
         }
     }
@@ -1046,22 +1095,26 @@ int opslet_config_validate(opslet_config_t *cfg) {
         char resolved[PATH_MAX];
         pal_stat_t st;
         if (pal_path_realpath(cfg->root_dir, resolved, sizeof(resolved)) != 0) {
-            fprintf(stderr, "error: invalid --root-dir '%s': %s\n",
-                    cfg->root_dir, strerror(errno));
+            cfg_errf(err_buf, err_cap, "invalid --root-dir '%s': %s",
+                     cfg->root_dir, strerror(errno));
             return -1;
         }
         if (pal_path_stat(resolved, true, &st) != 0 || !st.is_dir) {
-            fprintf(stderr, "error: --root-dir '%s' is not a directory\n", resolved);
+            cfg_errf(err_buf, err_cap, "--root-dir '%s' is not a directory", resolved);
             return -1;
         }
         if (strlen(resolved) >= sizeof(cfg->root_dir_real)) {
-            fprintf(stderr, "error: resolved --root-dir path too long\n");
+            cfg_errf(err_buf, err_cap, "resolved --root-dir path too long");
             return -1;
         }
         opslet_str_copy(cfg->root_dir_real, sizeof(cfg->root_dir_real), resolved);
     }
 
     return 0;
+}
+
+int opslet_config_validate(opslet_config_t *cfg) {
+    return opslet_config_validate_ex(cfg, NULL, 0u);
 }
 
 static bool is_path_sep(char c) {
@@ -1730,6 +1783,7 @@ void opslet_config_print_help(const char *prog) {
            "  --cors-origin <str>           CORS Allow-Origin value (env: OPSLET_CORS_ORIGIN; default: *)\n"
            "  --dns <addr>                  Override DNS server (env: OPSLET_DNS; default: host OS)\n"
            "  --log-level <level>           Log level: off | error | warn | info | debug (env: OPSLET_LOG_LEVEL; default: info)\n"
+           "  --check-config                Validate config, DNS, and TLS PEM files then exit (0=ok, 2=invalid)\n"
            "  -V, --version                 Show version and compiled capabilities\n"
            "  -h, --help                    Show this help\n",
            prog != NULL ? prog : "opslet");

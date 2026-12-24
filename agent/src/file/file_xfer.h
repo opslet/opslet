@@ -16,6 +16,7 @@ int      file_xfer_init(const opslet_config_t *cfg);
 void     file_xfer_tick(uint64_t now_ms);
 void     file_xfer_shutdown(void);
 uint32_t file_xfer_active_count(void);
+uint32_t file_xfer_reload_busy_count(void);
 bool     file_xfer_channel_has_active(uint64_t ch_id);
 
 /* Reserve/release count for direct HTTP GET transfers so max_xfers is shared */

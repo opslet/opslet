@@ -276,6 +276,10 @@ static int cmd_info(cli_client_t *cli, const cli_args_t *args) {
         uint64_t uptime = 0u;
         uint64_t tasks = 0u;
         uint64_t xfers = 0u;
+        uint64_t reload_count = 0u;
+        char last_reload_status[32] = "";
+        bool reload_pending = false;
+        uint32_t rollback_in_sec = 0u;
         caps_join_t caps;
 
         memset(&caps, 0, sizeof(caps));
@@ -290,6 +294,11 @@ static int cmd_info(cli_client_t *cli, const cli_args_t *args) {
         (void) opslet_json_get_u64(dj, dl, "uptime_sec", &uptime);
         (void) opslet_json_get_u64(dj, dl, "active_tasks", &tasks);
         (void) opslet_json_get_u64(dj, dl, "active_xfers", &xfers);
+        (void) opslet_json_get_u64(dj, dl, "reload_count", &reload_count);
+        (void) opslet_json_get_str(dj, dl, "last_reload_status",
+                                   last_reload_status, sizeof(last_reload_status));
+        (void) opslet_json_get_bool(dj, dl, "reload_pending_confirm", &reload_pending);
+        (void) opslet_json_get_u32(dj, dl, "reload_rollback_in_sec", &rollback_in_sec);
         (void) opslet_json_iter_array(dj, dl, "caps", caps_elem_cb, &caps);
 
         cli_printf_stdout("Node ID      : %s\n", node_id);
@@ -302,6 +311,15 @@ static int cmd_info(cli_client_t *cli, const cli_args_t *args) {
         cli_printf_stdout("Active Xfers : %llu\n", (unsigned long long) xfers);
         if (cwd[0] != '\0') {
             cli_printf_stdout("Working Dir  : %s\n", cwd);
+        }
+        if (reload_pending) {
+            cli_printf_stdout("Reload State : pending_confirm (rollback in %u s, count=%llu)\n",
+                              (unsigned) rollback_in_sec, (unsigned long long) reload_count);
+        } else if (reload_count > 0u ||
+                   (last_reload_status[0] != '\0' && strcmp(last_reload_status, "none") != 0)) {
+            cli_printf_stdout("Reload State : %s (count=%llu)\n",
+                              last_reload_status[0] != '\0' ? last_reload_status : "ok",
+                              (unsigned long long) reload_count);
         }
     }
 
@@ -792,6 +810,76 @@ static int cmd_kill(cli_client_t *cli, const cli_args_t *args) {
     return 0;
 }
 
+static int cmd_reload(cli_client_t *cli, const cli_args_t *args) {
+    opslet_envelope_t env;
+    cli_err_t err;
+    int rc;
+
+    memset(&err, 0, sizeof(err));
+    if (args->reload_confirm) {
+        rc = cli_rpc_call(cli, "sys.reload.confirm", "{}", cli->timeout_ms, &env, &err);
+        if (rc != CLI_OK) {
+            print_error(args->json_output, err.code, err.msg);
+            return 255;
+        }
+        if (args->json_output) {
+            cli_printf_stdout("%s\n", env.raw_data_json != NULL ? env.raw_data_json : "{}");
+        } else {
+            bool confirmed = false;
+            uint64_t reload_count = 0u;
+            if (env.raw_data_json != NULL) {
+                (void) opslet_json_get_bool(env.raw_data_json, env.raw_data_len,
+                                            "confirmed", &confirmed);
+                (void) opslet_json_get_u64(env.raw_data_json, env.raw_data_len,
+                                           "reload_count", &reload_count);
+            }
+            if (confirmed) {
+                cli_printf_stdout("reload confirmed (reload_count=%llu)\n",
+                                  (unsigned long long) reload_count);
+            } else {
+                cli_printf_stdout("no pending reload to confirm (reload_count=%llu)\n",
+                                  (unsigned long long) reload_count);
+            }
+        }
+        opslet_envelope_free(&env);
+        return 0;
+    }
+
+    {
+        char req_data[128];
+        snprintf(req_data, sizeof(req_data),
+                 "{\"force\":%s,\"confirm_timeout_sec\":%u}",
+                 args->reload_force ? "true" : "false",
+                 (unsigned) args->reload_confirm_timeout_sec);
+        rc = cli_rpc_call(cli, "sys.reload", req_data, cli->timeout_ms, &env, &err);
+        if (rc != CLI_OK) {
+            print_error(args->json_output, err.code, err.msg);
+            return 255;
+        }
+        if (args->json_output) {
+            cli_printf_stdout("%s\n", env.raw_data_json != NULL ? env.raw_data_json : "{}");
+        } else {
+            char cfg_path[512] = "";
+            uint32_t confirm_sec = args->reload_confirm_timeout_sec;
+            if (env.raw_data_json != NULL) {
+                (void) opslet_json_get_str(env.raw_data_json, env.raw_data_len,
+                                           "config_path", cfg_path, sizeof(cfg_path));
+                (void) opslet_json_get_u32(env.raw_data_json, env.raw_data_len,
+                                           "confirm_timeout_sec", &confirm_sec);
+            }
+            cli_printf_stdout("reload accepted (config=%s, confirm_timeout=%us)\n",
+                              cfg_path[0] != '\0' ? cfg_path : "<none>",
+                              (unsigned) confirm_sec);
+            if (confirm_sec > 0u) {
+                cli_printf_stdout("verify with new config and run 'opsctl reload --confirm' within %us to cancel rollback\n",
+                                  (unsigned) confirm_sec);
+            }
+        }
+        opslet_envelope_free(&env);
+        return 0;
+    }
+}
+
 static int cmd_shell(cli_client_t *cli, const cli_args_t *args) {
     cli_err_t err;
     int exit_code = 0;
@@ -918,6 +1006,9 @@ int main(int argc, char **argv) {
             break;
         case CLI_CMD_KILL:
             exit_code = cmd_kill(&cli, &args);
+            break;
+        case CLI_CMD_RELOAD:
+            exit_code = cmd_reload(&cli, &args);
             break;
         case CLI_CMD_SHELL:
             exit_code = cmd_shell(&cli, &args);

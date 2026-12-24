@@ -466,6 +466,7 @@ static cli_cmd_t parse_cmd_name(const char *s) {
     if (strcmp(s, "log") == 0)    return CLI_CMD_LOG;
     if (strcmp(s, "kill") == 0)   return CLI_CMD_KILL;
     if (strcmp(s, "shell") == 0)  return CLI_CMD_SHELL;
+    if (strcmp(s, "reload") == 0) return CLI_CMD_RELOAD;
     return CLI_CMD_NONE;
 }
 
@@ -477,6 +478,7 @@ void cli_args_init(cli_args_t *args) {
     args->timeout_sec = 60u;
     args->overwrite = true;
     args->log_level = OPSLET_LOG_INFO;
+    args->reload_confirm_timeout_sec = 60u;
 }
 
 static int apply_cli_config_kv(const char *key, const char *val, void *user_data,
@@ -859,7 +861,8 @@ static int prescan_cli_meta_opts(cli_args_t *args, int argc, char **argv,
 
         if (is_known_global_val_opt(arg) ||
             (cmd == CLI_CMD_PUT && strcmp(arg, "--mode") == 0) ||
-            (cmd == CLI_CMD_SHELL && (strcmp(arg, "-C") == 0 || strcmp(arg, "--cwd") == 0))) {
+            (cmd == CLI_CMD_SHELL && (strcmp(arg, "-C") == 0 || strcmp(arg, "--cwd") == 0)) ||
+            (cmd == CLI_CMD_RELOAD && strcmp(arg, "--confirm-timeout") == 0)) {
             if (i + 1 < argc) {
                 i++;
             }
@@ -1209,6 +1212,44 @@ int cli_args_parse(cli_args_t *args, int argc, char **argv, char *err_buf, size_
             }
             i++;
         }
+    } else if (args->cmd == CLI_CMD_RELOAD) {
+        while (i < argc) {
+            const char *arg = argv[i];
+            const char *val = NULL;
+            bool missing = false;
+            int grc = try_parse_global_opt(args, &i, argc, argv, err_buf, err_cap);
+            if (grc < 0) return -1;
+            if (grc == 1) {
+                if (args->show_help || args->show_version) return 0;
+                i++;
+                continue;
+            }
+            if (strcmp(arg, "--force") == 0) {
+                args->reload_force = true;
+            } else if (strcmp(arg, "--confirm") == 0) {
+                args->reload_confirm = true;
+            } else if (match_opt_val(arg, NULL, "--confirm-timeout", &i, argc, argv, &val, &missing)) {
+                uint32_t u = 0u;
+                if (missing) {
+                    set_err(err_buf, err_cap, "option --confirm-timeout requires seconds (0..3600)");
+                    return -1;
+                }
+                if (!opslet_parse_u32_cstr(val, &u) || u > 3600u) {
+                    set_err(err_buf, err_cap, "invalid --confirm-timeout value (expected 0..3600 seconds)");
+                    return -1;
+                }
+                args->reload_confirm_timeout_sec = u;
+                args->reload_has_confirm_timeout = true;
+            } else {
+                set_errf(err_buf, err_cap, "unknown option '%s' for reload", arg);
+                return -1;
+            }
+            i++;
+        }
+        if (args->reload_confirm && (args->reload_force || args->reload_has_confirm_timeout)) {
+            set_err(err_buf, err_cap, "--confirm cannot be combined with --force or --confirm-timeout");
+            return -1;
+        }
     } else if (args->cmd == CLI_CMD_INFO || args->cmd == CLI_CMD_PING) {
         while (i < argc) {
             int grc = try_parse_global_opt(args, &i, argc, argv, err_buf, err_cap);
@@ -1441,6 +1482,10 @@ void cli_print_usage(FILE *out, const char *prog_name) {
             "  status <task_id>                          Query task status (exec.status)\n"
             "  log <task_id> [--follow]                  Fetch or follow task output (exec.log)\n"
             "  kill <task_id>                            Kill a running task (exec.kill)\n"
+            "  reload [opts]                             Reload remote agent config in-process (sys.reload)\n"
+            "        --force                               Interrupt active tasks and uploads\n"
+            "        --confirm-timeout <sec>               Auto-rollback timeout in seconds (0..3600, default: 60; 0=disable)\n"
+            "        --confirm                             Explicitly confirm a pending reload (sys.reload.confirm)\n"
             "  shell [--cwd <dir>]                       Start local simulated interactive session\n",
             prog);
 }

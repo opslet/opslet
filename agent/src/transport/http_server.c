@@ -45,9 +45,12 @@ typedef struct {
 } http_conn_state_t;
 
 typedef struct {
+    struct mg_mgr         *mgr;
     struct mg_connection  *listener;
     const opslet_config_t *cfg;
     uint32_t               active_conns;
+    bool                   draining;
+    bool                   shutting_down;
 } http_server_state_t;
 
 static http_server_state_t g_hs;
@@ -281,23 +284,32 @@ static void reply_json_signed(struct mg_connection *c, int http_status,
     http_server_reply_json_signed(c, http_status, req_ctx, include_server_ts, json, len, false);
 }
 
+void http_server_mark_close_after_reply(transport_channel_t *ch) {
+    if (ch != NULL && ch->kind == TRANSPORT_CH_HTTP_SRV && ch->impl != NULL) {
+        http_conn_state_t *st = (http_conn_state_t *) ch->impl;
+        st->rpc_close_after_reply = true;
+    }
+}
+
 /* Channel send_ctrl callback for POST /v1/rpc. Replies with a signed 200 JSON
  * response and unregisters the ephemeral RPC channel (allowing deferred replies
  * such as sync exec.run to complete outside handle_http_msg). */
 static int http_rpc_send_ctrl(transport_channel_t *ch, const char *json_str, size_t len) {
     http_conn_state_t *st = (http_conn_state_t *) ch->impl;
     uint64_t id = ch->id;
+    bool close_conn;
 
     if (st == NULL || st->conn == NULL || st->conn->is_closing) {
         transport_mgr_unregister_channel(id, false);
         return -1;
     }
 
-    reply_json_signed(st->conn, 200,
-                      st->has_rpc_req_ctx ? &st->rpc_req_ctx : NULL,
-                      false, json_str, len);
+    close_conn = st->rpc_close_after_reply;
+    http_server_reply_json_signed(st->conn, 200,
+                                  st->has_rpc_req_ctx ? &st->rpc_req_ctx : NULL,
+                                  false, json_str, len, close_conn);
     st->has_rpc_req_ctx = false;
-    if (st->rpc_close_after_reply) {
+    if (close_conn) {
         st->conn->is_draining = 1;
         st->rpc_close_after_reply = false;
     }
@@ -659,8 +671,17 @@ static void http_server_ev_handler(struct mg_connection *c, int ev, void *ev_dat
         return;
     }
 
+    if (g_hs.shutting_down && ev != MG_EV_CLOSE) {
+        c->is_closing = 1;
+        return;
+    }
+
     if (ev == MG_EV_ACCEPT) {
         uint64_t now_ms;
+        if (g_hs.draining) {
+            c->is_closing = 1;
+            return;
+        }
         if (g_hs.active_conns >= HTTP_SRV_MAX_CONNS) {
             OPSLET_LOGW("http-srv", "connection limit reached conn=%llu max=%u",
                         (unsigned long long) c->id, (unsigned) HTTP_SRV_MAX_CONNS);
@@ -709,6 +730,14 @@ static void http_server_ev_handler(struct mg_connection *c, int ev, void *ev_dat
         int hdr_rc;
         bool is_file_put;
 
+        if (g_hs.draining) {
+            mg_http_reply(c, 503, "Connection: close\r\n", "reload in progress\n");
+            c->is_draining = 1;
+            c->pfn = NULL;
+            c->recv.len = 0u;
+            return;
+        }
+
         st->last_active_ms = pal_time_ms();
         st->got_hdrs = true;
         st->hdr_done = true;
@@ -745,6 +774,13 @@ static void http_server_ev_handler(struct mg_connection *c, int ev, void *ev_dat
 #endif
     } else if (ev == MG_EV_HTTP_MSG) {
         struct mg_http_message *hm = (struct mg_http_message *) ev_data;
+        if (g_hs.draining) {
+            mg_http_reply(c, 503, "Connection: close\r\n", "reload in progress\n");
+            c->is_draining = 1;
+            c->pfn = NULL;
+            c->recv.len = 0u;
+            return;
+        }
         st->last_active_ms = pal_time_ms();
         st->hdr_done = false;
         st->hdr_start_ms = 0u;
@@ -857,6 +893,7 @@ static void http_server_ev_handler(struct mg_connection *c, int ev, void *ev_dat
 static int http_server_init(struct mg_mgr *mgr, const opslet_config_t *cfg) {
     char listen_redacted[320];
     memset(&g_hs, 0, sizeof(g_hs));
+    g_hs.mgr = mgr;
     g_hs.cfg = cfg;
     opslet_log_redact_url(cfg->listen_addr, listen_redacted, sizeof(listen_redacted));
     g_hs.listener = mg_http_listen(mgr, cfg->listen_addr, http_server_ev_handler, NULL);
@@ -877,15 +914,76 @@ static void http_server_tick(uint64_t now_ms) {
 #endif
 }
 
+static void http_server_begin_drain(uint64_t reload_ch_id) {
+    (void) reload_ch_id;
+    g_hs.draining = true;
+    if (g_hs.listener != NULL) {
+        g_hs.listener->is_closing = 1;
+        g_hs.listener = NULL;
+    }
+#if OPSLET_ENABLE_WS_SERVER
+    ws_server_begin_drain_slots();
+#endif
+}
+
+static bool http_server_is_drained(bool *out_is_rev_http) {
+    struct mg_connection *c;
+    if (out_is_rev_http != NULL) {
+        *out_is_rev_http = false;
+    }
+    if (g_hs.mgr != NULL) {
+        for (c = g_hs.mgr->conns; c != NULL; c = c->next) {
+            if (c->fn == http_server_ev_handler && !c->is_listening && !c->is_closing) {
+                if ((c->is_draining || c->is_websocket) && c->send.len > 0u) {
+                    return false;
+                }
+            }
+        }
+    }
+#if OPSLET_ENABLE_WS_SERVER
+    if (!ws_server_is_drained_slots()) {
+        return false;
+    }
+#endif
+    return true;
+}
+
+static void http_server_stop_ingress(void) {
+    struct mg_connection *c;
+    g_hs.shutting_down = true;
+    g_hs.draining = true;
+    if (g_hs.listener != NULL) {
+        g_hs.listener->is_closing = 1;
+        g_hs.listener = NULL;
+    }
+    if (g_hs.mgr != NULL) {
+        for (c = g_hs.mgr->conns; c != NULL; c = c->next) {
+            if (c->fn == http_server_ev_handler) {
+                c->is_closing = 1;
+                c->pfn = NULL;
+            }
+        }
+    }
+#if OPSLET_ENABLE_WS_SERVER
+    ws_server_stop_ingress_slots();
+#endif
+}
+
 static void http_server_shutdown(void) {
+    http_server_stop_ingress();
 #if OPSLET_ENABLE_WS_SERVER
     ws_server_cleanup_slots();
 #endif
     g_hs.listener = NULL;
+    g_hs.cfg = NULL;
+    g_hs.mgr = NULL;
 }
 
 const transport_ops_t g_http_server_ops = {
     http_server_init,
     http_server_tick,
     http_server_shutdown,
+    http_server_begin_drain,
+    http_server_is_drained,
+    http_server_stop_ingress,
 };

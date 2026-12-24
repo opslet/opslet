@@ -13,11 +13,14 @@ This reference summarizes all `opslet` control-plane operations (`op`), Direct a
 | `op` | `type` | Request / Event `data` | Response `data` |
 | :--- | :---: | :--- | :--- |
 | `sys.ping` | `req` -> `resp` | `{}` | `{"uptime_sec": u64, "active_tasks": u32, "active_xfers": u32}` |
-| `sys.info` | `req` -> `resp` | `{}` | `node_id`, `hostname`, `os`, `arch`, `version`, `caps[]`, `limits: {max_tasks, max_xfers, chunk_size, window}`, `uptime_sec`, `active_tasks`, `active_xfers`, `cwd` |
-| `sys.hello` | `event` (agent uplink) | `node_id`, `hostname`, `os`, `arch`, `version`, `caps[]`, `limits` | — (pushed on Reverse WS connect; under MQTT, fetched by controller's initial `sys.info`) |
+| `sys.info` | `req` -> `resp` | `{}` | `node_id`, `hostname`, `os`, `arch`, `version`, `caps[]`, `limits: {max_tasks, max_xfers, chunk_size, window}`, `uptime_sec`, `active_tasks`, `active_xfers`, `cwd`, `reload_count`, `last_reload_status`, `reload_pending_confirm`, `reload_rollback_in_sec` |
+| `sys.hello` | `event` (agent uplink) | `node_id`, `hostname`, `os`, `arch`, `version`, `caps[]`, `limits`, `reload_pending_confirm`, `reload_rollback_in_sec` | — (pushed on Reverse WS connect and embedded in Reverse HTTP `poll`; under MQTT, fetched by controller's initial `sys.info`) |
+| `sys.reload` | `req` -> `resp` | `{"force"?: bool, "confirm_timeout_sec"?: u32}` (defaults: `force=false`, `confirm_timeout_sec=60`, range `0..3600`, `0` disables auto-rollback) | `{"ok": true, "reloading": true, "config_path": string, "confirm_timeout_sec": u32, "forced": bool, "active_tasks": u32, "active_xfers": u32}` (`4000` on validation/TLS PEM error, `4009` if confirmation pending, `4029` if active tasks/uploads exist and `force=false`) |
+| `sys.reload.confirm` | `req` -> `resp` | `{}` | `{"ok": true, "confirmed": bool, "reload_count": u64}` (explicitly confirms pending reload and cancels auto-rollback; idempotent `confirmed=false` if no reload is pending) |
 
 - Possible `caps` entries (determined by enabled transport bitmask and compile-time switches): `"exec"`, `"file"`, `"http_srv"`, `"ws_srv"`, `"http_cli"`, `"ws_cli"`, `"mqtt"`.
 - In `limits`, `chunk_size` is always reported as `65536`, and `window` reports the agent's configured `xfer_max_window` (default `16`).
+- Possible `last_reload_status` values in `sys.info`: `"none"`, `"pending_confirm"`, `"ok"`, `"rolled_back"`.
 
 ### 1.2 Command and Script Execution (`exec.*`)
 

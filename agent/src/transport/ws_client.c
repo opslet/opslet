@@ -41,6 +41,8 @@ typedef struct {
     uint64_t               backoff_ms;
     uint64_t               next_reconnect_ms;
     uint32_t               rng_state;
+    bool                   draining;
+    bool                   shutting_down;
 } ws_client_state_t;
 
 static ws_client_state_t g_wsc;
@@ -147,6 +149,10 @@ static void ws_cli_activate_channel_and_hello(void) {
  * the 2-step binary AUTH_INIT/AUTH_RESP handshake on open, dispatches
  * unwrapped records, and schedules exponential backoff on close. */
 static void ws_cli_ev_handler(struct mg_connection *c, int ev, void *ev_data) {
+    if (g_wsc.shutting_down && ev != MG_EV_CLOSE) {
+        c->is_closing = 1;
+        return;
+    }
     if (ev == MG_EV_CONNECT) {
         if (g_wsc.cfg != NULL && mg_url_is_ssl(g_wsc.cfg->console_url)) {
             if (transport_tls_init_conn(c, g_wsc.cfg->console_url, false) != 0 || c->is_closing) {
@@ -169,6 +175,9 @@ static void ws_cli_ev_handler(struct mg_connection *c, int ev, void *ev_data) {
         const struct mg_ws_message *wm = (const struct mg_ws_message *) ev_data;
         uint64_t now_ms = pal_time_ms();
 
+        if (g_wsc.draining) {
+            return;
+        }
         if (wm == NULL || (wm->flags & 0x0Fu) != WEBSOCKET_OP_BINARY) {
             c->is_closing = 1;
             return;
@@ -335,6 +344,9 @@ static int ws_client_init(struct mg_mgr *mgr, const opslet_config_t *cfg) {
 /* Periodic state machine: enforces handshake/connect timeouts, drives WS
  * PING/PONG keepalive, polls async OS DNS lookup, and triggers reconnects. */
 static void ws_client_tick(uint64_t now_ms) {
+    if (g_wsc.draining || g_wsc.shutting_down) {
+        return;
+    }
     if (g_wsc.connected && g_wsc.conn != NULL) {
         if (!g_wsc.sec_ready || g_wsc.sec.hs_in_flight) {
             if (now_ms >= g_wsc.hs_start_ms &&
@@ -396,7 +408,32 @@ static void ws_client_tick(uint64_t now_ms) {
     }
 }
 
+static void ws_client_begin_drain(uint64_t reload_ch_id) {
+    (void) reload_ch_id;
+    g_wsc.draining = true;
+}
+
+static bool ws_client_is_drained(bool *out_is_rev_http) {
+    if (out_is_rev_http != NULL) {
+        *out_is_rev_http = false;
+    }
+    if (g_wsc.conn != NULL && !g_wsc.conn->is_closing && g_wsc.conn->send.len > 0u) {
+        return false;
+    }
+    return true;
+}
+
+static void ws_client_stop_ingress(void) {
+    g_wsc.shutting_down = true;
+    g_wsc.draining = true;
+    if (g_wsc.conn != NULL) {
+        g_wsc.conn->is_closing = 1;
+        g_wsc.conn->pfn = NULL;
+    }
+}
+
 static void ws_client_shutdown(void) {
+    ws_client_stop_ingress();
     if (g_wsc.dns_req != NULL) {
         opslet_dns_cancel(g_wsc.dns_req);
         g_wsc.dns_req = NULL;
@@ -417,4 +454,7 @@ const transport_ops_t g_ws_client_ops = {
     ws_client_init,
     ws_client_tick,
     ws_client_shutdown,
+    ws_client_begin_drain,
+    ws_client_is_drained,
+    ws_client_stop_ingress,
 };

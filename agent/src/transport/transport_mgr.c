@@ -22,28 +22,95 @@
 #define TRANSPORT_MAX_CHANNELS 64u
 
 typedef struct {
-    const transport_ops_t *active_ops[TRANSPORT_MAX_ACTIVE];
-    size_t                 active_count;
-    const opslet_config_t *cfg;
-    transport_channel_t   *channels[TRANSPORT_MAX_CHANNELS];
-    uint64_t               next_ch_id;
-#if !OPSLET_TLS_NONE
-    char                  *srv_ca_buf;
-    size_t                 srv_ca_len;
-    char                  *srv_cert_buf;
-    size_t                 srv_cert_len;
-    char                  *srv_key_buf;
-    size_t                 srv_key_len;
-    char                  *cli_ca_buf;
-    size_t                 cli_ca_len;
-    char                  *cli_cert_buf;
-    size_t                 cli_cert_len;
-    char                  *cli_key_buf;
-    size_t                 cli_key_len;
-#endif
+    const transport_ops_t        *active_ops[TRANSPORT_MAX_ACTIVE];
+    size_t                        active_count;
+    const opslet_config_t        *cfg;
+    const transport_tls_bundle_t *tls;
+    transport_channel_t          *channels[TRANSPORT_MAX_CHANNELS];
+    uint64_t                      next_ch_id;
 } transport_mgr_state_t;
 
 static transport_mgr_state_t g_tm;
+
+int transport_tls_bundle_load(const opslet_config_t *cfg, transport_tls_bundle_t *out,
+                              char *err_buf, size_t err_cap) {
+    if (out == NULL) {
+        return -1;
+    }
+    memset(out, 0, sizeof(*out));
+    if (err_buf != NULL && err_cap > 0u) {
+        err_buf[0] = '\0';
+    }
+    if (cfg == NULL) {
+        return -1;
+    }
+#if OPSLET_TLS_NONE
+    (void) cfg;
+    (void) err_buf;
+    (void) err_cap;
+    return 0;
+#else
+    {
+        char pem_err[256] = {0};
+        if (opslet_tls_load_pem_file(cfg->tls_server_ca, &out->srv_ca_buf, &out->srv_ca_len,
+                                     pem_err, sizeof(pem_err)) != 0 ||
+            opslet_tls_load_pem_file(cfg->tls_server_cert, &out->srv_cert_buf, &out->srv_cert_len,
+                                     pem_err, sizeof(pem_err)) != 0 ||
+            opslet_tls_load_pem_file(cfg->tls_server_key, &out->srv_key_buf, &out->srv_key_len,
+                                     pem_err, sizeof(pem_err)) != 0 ||
+            opslet_tls_load_pem_file(cfg->tls_client_ca, &out->cli_ca_buf, &out->cli_ca_len,
+                                     pem_err, sizeof(pem_err)) != 0 ||
+            opslet_tls_load_pem_file(cfg->tls_client_cert, &out->cli_cert_buf, &out->cli_cert_len,
+                                     pem_err, sizeof(pem_err)) != 0 ||
+            opslet_tls_load_pem_file(cfg->tls_client_key, &out->cli_key_buf, &out->cli_key_len,
+                                     pem_err, sizeof(pem_err)) != 0) {
+            if (err_buf != NULL && err_cap > 0u) {
+                snprintf(err_buf, err_cap, "%s",
+                         pem_err[0] != '\0' ? pem_err : "failed to load TLS PEM file");
+            }
+            transport_tls_bundle_free(out);
+            return -1;
+        }
+        if (opslet_tls_validate_pem_bundle(out->srv_ca_buf, out->srv_ca_len,
+                                           out->srv_cert_buf, out->srv_cert_len,
+                                           out->srv_key_buf, out->srv_key_len,
+                                           true, pem_err, sizeof(pem_err)) != 0 ||
+            opslet_tls_validate_pem_bundle(out->cli_ca_buf, out->cli_ca_len,
+                                           out->cli_cert_buf, out->cli_cert_len,
+                                           out->cli_key_buf, out->cli_key_len,
+                                           false, pem_err, sizeof(pem_err)) != 0) {
+            if (err_buf != NULL && err_cap > 0u) {
+                snprintf(err_buf, err_cap, "%s",
+                         pem_err[0] != '\0' ? pem_err : "invalid TLS PEM configuration");
+            }
+            transport_tls_bundle_free(out);
+            return -1;
+        }
+    }
+    return 0;
+#endif
+}
+
+void transport_tls_bundle_free(transport_tls_bundle_t *bundle) {
+    if (bundle == NULL) {
+        return;
+    }
+#if !OPSLET_TLS_NONE
+    if (bundle->srv_key_buf != NULL) {
+        opslet_sec_wipe(bundle->srv_key_buf, bundle->srv_key_len);
+    }
+    if (bundle->cli_key_buf != NULL) {
+        opslet_sec_wipe(bundle->cli_key_buf, bundle->cli_key_len);
+    }
+    free(bundle->srv_ca_buf);
+    free(bundle->srv_cert_buf);
+    free(bundle->srv_key_buf);
+    free(bundle->cli_ca_buf);
+    free(bundle->cli_cert_buf);
+    free(bundle->cli_key_buf);
+#endif
+    memset(bundle, 0, sizeof(*bundle));
+}
 
 static int start_adapter(struct mg_mgr *mgr, const opslet_config_t *cfg,
                          const transport_ops_t *ops, const char *name) {
@@ -59,51 +126,14 @@ static int start_adapter(struct mg_mgr *mgr, const opslet_config_t *cfg,
     return 0;
 }
 
-/* Initialize dual-role TLS PEM buffers (validating SEC1 secp256r1 keys under BUILTIN)
- * and start all transport adapters enabled in cfg->transports. */
-int transport_mgr_init(struct mg_mgr *mgr, const opslet_config_t *cfg) {
+/* Start all transport adapters enabled in cfg->transports using a pre-loaded
+ * and validated caller-owned TLS bundle. */
+int transport_mgr_init(struct mg_mgr *mgr, const opslet_config_t *cfg,
+                       const transport_tls_bundle_t *tls_bundle) {
     memset(&g_tm, 0, sizeof(g_tm));
     g_tm.cfg = cfg;
+    g_tm.tls = tls_bundle;
     g_tm.next_ch_id = 1u;
-
-#if !OPSLET_TLS_NONE
-    {
-        char pem_err[256] = {0};
-        if (opslet_tls_load_pem_file(cfg->tls_server_ca, &g_tm.srv_ca_buf, &g_tm.srv_ca_len,
-                                     pem_err, sizeof(pem_err)) != 0 ||
-            opslet_tls_load_pem_file(cfg->tls_server_cert, &g_tm.srv_cert_buf, &g_tm.srv_cert_len,
-                                     pem_err, sizeof(pem_err)) != 0 ||
-            opslet_tls_load_pem_file(cfg->tls_server_key, &g_tm.srv_key_buf, &g_tm.srv_key_len,
-                                     pem_err, sizeof(pem_err)) != 0 ||
-            opslet_tls_load_pem_file(cfg->tls_client_ca, &g_tm.cli_ca_buf, &g_tm.cli_ca_len,
-                                     pem_err, sizeof(pem_err)) != 0 ||
-            opslet_tls_load_pem_file(cfg->tls_client_cert, &g_tm.cli_cert_buf, &g_tm.cli_cert_len,
-                                     pem_err, sizeof(pem_err)) != 0 ||
-            opslet_tls_load_pem_file(cfg->tls_client_key, &g_tm.cli_key_buf, &g_tm.cli_key_len,
-                                     pem_err, sizeof(pem_err)) != 0) {
-            OPSLET_LOGE("tls", "%s", pem_err[0] != '\0' ? pem_err : "failed to load TLS PEM file");
-            goto fail;
-        }
-    }
-#if OPSLET_TLS_BUILTIN
-    {
-        const char *pem_err = opslet_tls_validate_builtin_cert_pem(g_tm.srv_cert_buf, g_tm.srv_cert_len);
-        if (pem_err == NULL) {
-            pem_err = opslet_tls_validate_builtin_key_pem(g_tm.srv_key_buf, g_tm.srv_key_len);
-        }
-        if (pem_err == NULL) {
-            pem_err = opslet_tls_validate_builtin_cert_pem(g_tm.cli_cert_buf, g_tm.cli_cert_len);
-        }
-        if (pem_err == NULL) {
-            pem_err = opslet_tls_validate_builtin_key_pem(g_tm.cli_key_buf, g_tm.cli_key_len);
-        }
-        if (pem_err != NULL) {
-            OPSLET_LOGE("tls", "%s", pem_err);
-            goto fail;
-        }
-    }
-#endif
-#endif
 
     if (cfg->tls_insecure && opslet_config_client_needs_tls(cfg)) {
 #if OPSLET_TLS_BUILTIN
@@ -163,6 +193,7 @@ int transport_mgr_init(struct mg_mgr *mgr, const opslet_config_t *cfg) {
     return 0;
 
 fail:
+    transport_mgr_stop_ingress();
     transport_mgr_shutdown();
     return -1;
 }
@@ -176,6 +207,15 @@ void transport_mgr_tick(uint64_t now_ms) {
     }
 }
 
+void transport_mgr_stop_ingress(void) {
+    size_t i;
+    for (i = 0u; i < g_tm.active_count; i++) {
+        if (g_tm.active_ops[i] != NULL && g_tm.active_ops[i]->stop_ingress != NULL) {
+            g_tm.active_ops[i]->stop_ingress();
+        }
+    }
+}
+
 void transport_mgr_shutdown(void) {
     size_t i;
     for (i = 0u; i < g_tm.active_count; i++) {
@@ -185,36 +225,49 @@ void transport_mgr_shutdown(void) {
         g_tm.active_ops[i] = NULL;
     }
     g_tm.active_count = 0u;
+    g_tm.cfg = NULL;
+    g_tm.tls = NULL;
     memset(g_tm.channels, 0, sizeof(g_tm.channels));
 }
 
-void transport_mgr_free_tls(void) {
-#if !OPSLET_TLS_NONE
-    if (g_tm.srv_key_buf != NULL) {
-        opslet_sec_wipe(g_tm.srv_key_buf, g_tm.srv_key_len);
+void transport_mgr_mark_close_after_reply(uint64_t ch_id) {
+#if OPSLET_ENABLE_HTTP_SERVER
+    transport_channel_t *ch = transport_mgr_find_channel(ch_id);
+    if (ch != NULL && ch->kind == TRANSPORT_CH_HTTP_SRV) {
+        http_server_mark_close_after_reply(ch);
     }
-    if (g_tm.cli_key_buf != NULL) {
-        opslet_sec_wipe(g_tm.cli_key_buf, g_tm.cli_key_len);
-    }
-    free(g_tm.srv_ca_buf);
-    free(g_tm.srv_cert_buf);
-    free(g_tm.srv_key_buf);
-    free(g_tm.cli_ca_buf);
-    free(g_tm.cli_cert_buf);
-    free(g_tm.cli_key_buf);
-    g_tm.srv_ca_buf = NULL;
-    g_tm.srv_cert_buf = NULL;
-    g_tm.srv_key_buf = NULL;
-    g_tm.cli_ca_buf = NULL;
-    g_tm.cli_cert_buf = NULL;
-    g_tm.cli_key_buf = NULL;
-    g_tm.srv_ca_len = 0u;
-    g_tm.srv_cert_len = 0u;
-    g_tm.srv_key_len = 0u;
-    g_tm.cli_ca_len = 0u;
-    g_tm.cli_cert_len = 0u;
-    g_tm.cli_key_len = 0u;
+#else
+    (void) ch_id;
 #endif
+}
+
+void transport_mgr_begin_drain(uint64_t reload_ch_id) {
+    size_t i;
+    for (i = 0u; i < g_tm.active_count; i++) {
+        if (g_tm.active_ops[i] != NULL && g_tm.active_ops[i]->begin_drain != NULL) {
+            g_tm.active_ops[i]->begin_drain(reload_ch_id);
+        }
+    }
+}
+
+bool transport_mgr_is_drained(bool *out_has_rev_http) {
+    size_t i;
+    bool all_drained = true;
+    if (out_has_rev_http != NULL) {
+        *out_has_rev_http = false;
+    }
+    for (i = 0u; i < g_tm.active_count; i++) {
+        if (g_tm.active_ops[i] != NULL && g_tm.active_ops[i]->is_drained != NULL) {
+            bool is_rev_http = false;
+            if (!g_tm.active_ops[i]->is_drained(&is_rev_http)) {
+                all_drained = false;
+            }
+            if (is_rev_http && out_has_rev_http != NULL) {
+                *out_has_rev_http = true;
+            }
+        }
+    }
+    return all_drained;
 }
 
 uint64_t transport_mgr_register_channel(transport_channel_t *ch) {
@@ -311,21 +364,25 @@ int transport_tls_init_conn(struct mg_connection *c, const char *url, bool is_se
     char sni[300];
     memset(&tcfg, 0, sizeof(tcfg));
     if (is_server) {
-        tcfg.ca_buf = g_tm.srv_ca_buf;
-        tcfg.ca_len = g_tm.srv_ca_len;
-        tcfg.cert_buf = g_tm.srv_cert_buf;
-        tcfg.cert_len = g_tm.srv_cert_len;
-        tcfg.key_buf = g_tm.srv_key_buf;
-        tcfg.key_len = g_tm.srv_key_len;
+        if (g_tm.tls != NULL) {
+            tcfg.ca_buf = g_tm.tls->srv_ca_buf;
+            tcfg.ca_len = g_tm.tls->srv_ca_len;
+            tcfg.cert_buf = g_tm.tls->srv_cert_buf;
+            tcfg.cert_len = g_tm.tls->srv_cert_len;
+            tcfg.key_buf = g_tm.tls->srv_key_buf;
+            tcfg.key_len = g_tm.tls->srv_key_len;
+        }
         tcfg.is_server = true;
         tcfg.insecure = false;
     } else {
-        tcfg.ca_buf = g_tm.cli_ca_buf;
-        tcfg.ca_len = g_tm.cli_ca_len;
-        tcfg.cert_buf = g_tm.cli_cert_buf;
-        tcfg.cert_len = g_tm.cli_cert_len;
-        tcfg.key_buf = g_tm.cli_key_buf;
-        tcfg.key_len = g_tm.cli_key_len;
+        if (g_tm.tls != NULL) {
+            tcfg.ca_buf = g_tm.tls->cli_ca_buf;
+            tcfg.ca_len = g_tm.tls->cli_ca_len;
+            tcfg.cert_buf = g_tm.tls->cli_cert_buf;
+            tcfg.cert_len = g_tm.tls->cli_cert_len;
+            tcfg.key_buf = g_tm.tls->cli_key_buf;
+            tcfg.key_len = g_tm.tls->cli_key_len;
+        }
         tcfg.is_server = false;
         tcfg.insecure = (g_tm.cfg != NULL && g_tm.cfg->tls_insecure);
     }

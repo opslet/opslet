@@ -46,4 +46,7 @@ void file_http_cleanup_conn(file_http_conn_t **slot);
 /* Returns true while any GET /v1/file connection is actively pre-hashing */
 bool file_http_has_prehash_pending(void);
 
+/* Reset module-level HTTP file transfer state after mg_mgr_free() during shutdown/reload */
+void file_http_reset(void);
+
 #endif /* OPSLET_AGENT_FILE_HTTP_H */

@@ -47,6 +47,9 @@ typedef struct {
     int  (*init)(struct mg_mgr *mgr, const opslet_config_t *cfg);
     void (*tick)(uint64_t now_ms);
     void (*shutdown)(void);
+    void (*begin_drain)(uint64_t reload_ch_id);
+    bool (*is_drained)(bool *out_is_rev_http);
+    void (*stop_ingress)(void);
 } transport_ops_t;
 
 /* Schedule exponential reconnect backoff with +/-20% jitter using an LCG state */

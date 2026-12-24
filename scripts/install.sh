@@ -1020,6 +1020,7 @@ Type=simple
 User=${SERVICE_USER}
 Group=${SERVICE_GROUP}
 ExecStart=${_is_bin_q} -c ${_is_cfg_q}
+ExecReload=/bin/kill -HUP \$MAINPID
 Restart=on-failure
 RestartSec=5
 
@@ -1042,6 +1043,7 @@ install_procd_service() {
     _ip_init="/etc/init.d/${SERVICE_NAME}"
     _ip_bin_q="$(posix_quote "${BIN_DIR}/opslet")"
     _ip_cfg_q="$(posix_quote "${CONFIG_PATH}")"
+    _ip_svc_q="$(posix_quote "${SERVICE_NAME}")"
     if [ "$SERVICE_USER" != "root" ]; then
         log_warn "--user '${SERVICE_USER}' is ignored under OpenWrt procd"
     fi
@@ -1059,6 +1061,10 @@ start_service() {
     procd_set_param respawn 3600 5 5
     procd_set_param stderr 1
     procd_close_instance
+}
+
+reload_service() {
+    procd_send_signal ${_ip_svc_q} '' HUP
 }
 EOF
     chmod 0755 "$_ip_init"

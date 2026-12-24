@@ -189,14 +189,23 @@ For full configuration semantics and validation rules, see [../reference/cli-and
 - **Linux (`systemd`)**:
   ```sh
   sudo systemctl status opslet
-  sudo systemctl restart opslet
+  sudo systemctl reload opslet    # in-process SIGHUP reload (keeps PID, pre-validates config)
+  sudo systemctl restart opslet   # full process restart (use after binary upgrade)
   sudo journalctl -u opslet -f
   ```
 - **OpenWrt (`procd`)**:
   ```sh
   /etc/init.d/opslet status
-  /etc/init.d/opslet restart
+  /etc/init.d/opslet reload       # in-process SIGHUP reload via procd_send_signal
+  /etc/init.d/opslet restart      # full process restart
   logread -e opslet
+  ```
+- **Cross-platform remote reload (Linux / OpenWrt / Windows / Docker)**:
+  ```sh
+  # Validate config offline on the host (optional), then reload remotely with 60s rollback safety net:
+  opsctl -H <host> -t <old_token> reload --confirm-timeout 60
+  # Verify with new settings (e.g. --encrypt or new token), then confirm to cancel rollback:
+  opsctl -H <host> -t <new_token> --encrypt reload --confirm
   ```
 - **Windows (Scheduled Task)**:
   ```powershell

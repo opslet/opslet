@@ -14,8 +14,37 @@
 #include <stddef.h>
 #include <stdint.h>
 
+typedef struct {
+    char     config_path[512];
+    uint32_t active_tasks;
+    uint32_t active_xfers;
+} dispatcher_reload_info_t;
+
+typedef int (*dispatcher_reload_req_cb)(uint64_t ch_id,
+                                        bool force,
+                                        uint32_t confirm_timeout_sec,
+                                        dispatcher_reload_info_t *out_info,
+                                        int *out_err_code,
+                                        char *err_buf,
+                                        size_t err_cap);
+
+typedef int (*dispatcher_reload_confirm_cb)(bool *out_confirmed,
+                                            uint64_t *out_reload_count);
+
 int  dispatcher_init(const opslet_config_t *cfg);
+int  dispatcher_init_ex(const opslet_config_t *cfg,
+                        bool preserve_process_state,
+                        bool preserve_nonce_cache);
 void dispatcher_shutdown(void);
+
+void dispatcher_set_reload_callbacks(dispatcher_reload_req_cb on_reload,
+                                     dispatcher_reload_confirm_cb on_confirm);
+void dispatcher_set_reload_status(uint64_t reload_count,
+                                  const char *last_status,
+                                  bool pending_confirm,
+                                  uint64_t confirm_deadline_ms);
+void dispatcher_set_draining(bool draining);
+void dispatcher_reset_nonce_cache(void);
 
 const opslet_config_t *dispatcher_config(void);
 uint32_t               dispatcher_next_stream_id(void);
@@ -68,8 +97,9 @@ int dispatcher_send_event(uint64_t ch_id, const char *op, const char *data_json)
 void dispatcher_handle_ctrl(uint64_t ch_id, const char *json, size_t len);
 void dispatcher_handle_frame(uint64_t ch_id, const uint8_t *buf, size_t len);
 
-/* Active counts for sys.ping / sys.info / reverse HTTP poll */
+/* Active counts for sys.ping / sys.info / reverse HTTP poll / reload guard */
 uint32_t dispatcher_active_tasks(void);
 uint32_t dispatcher_active_xfers(void);
+uint32_t dispatcher_reload_busy_xfers(void);
 
 #endif /* OPSLET_AGENT_DISPATCHER_H */
