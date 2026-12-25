@@ -190,14 +190,30 @@ static void test_probe_large_output(const char *self_path) {
     char probe_err[256];
     int exit_code = -1;
     pal_atomic_flag_t cancel_flag = 0;
+#ifndef _WIN32
+    const char *probe_exe = "/bin/sh";
+    const char *argv_large[] = {
+        "/bin/sh",
+        "-c",
+        "i=0; while [ \"$i\" -lt 80 ]; do "
+        "printf '  --option-%02d <val>             Sample help line padding for truncation test\\n' \"$i\"; "
+        "i=$((i + 1)); "
+        "done; "
+        "printf '  --win-service                 Run as a Windows Service via SCM (Windows only)\\n'",
+        NULL
+    };
+    (void) self_path;
+#else
+    const char *probe_exe = self_path;
     const char *argv_large[] = { self_path, "--probe-large-help", NULL };
+#endif
     int rc;
 
     CHECK(large_buf != NULL, "allocate 16 KiB probe capture buffer");
     if (large_buf == NULL) {
         return;
     }
-    rc = pal_run_probe(self_path, argv_large, 5000u, &cancel_flag,
+    rc = pal_run_probe(probe_exe, argv_large, 5000u, &cancel_flag,
                        large_buf, 16384u, err_buf, sizeof(err_buf),
                        &exit_code, probe_err, sizeof(probe_err));
     CHECK(rc == PAL_PROBE_OK, "large help probe rc == PAL_PROBE_OK");
@@ -218,6 +234,7 @@ int main(int argc, char **argv) {
         }
         return 0;
     }
+#ifdef _WIN32
     if (argc >= 2 && strcmp(argv[1], "--probe-large-help") == 0) {
         int i;
         for (i = 0; i < 80; i++) {
@@ -226,15 +243,16 @@ int main(int argc, char **argv) {
         printf("  --win-service                 Run as a Windows Service via SCM (Windows only)\n");
         return 0;
     }
+#endif
 
     test_self_exe_path(argv != NULL ? argv[0] : NULL);
 
 #ifndef _WIN32
     if (pal_self_exe_path(argv != NULL ? argv[0] : NULL, self_path, sizeof(self_path)) == 0) {
         test_symlink_logical_exe_path(self_path);
-        test_probe_large_output(self_path);
     }
     test_probe_posix();
+    test_probe_large_output(NULL);
 #else
     if (pal_self_exe_path(argv != NULL ? argv[0] : NULL, self_path, sizeof(self_path)) == 0) {
         test_probe_large_output(self_path);
