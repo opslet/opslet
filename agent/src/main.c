@@ -54,6 +54,9 @@
 
 #define RESTART_PROBE_CONFIG_TIMEOUT_MS 10000u
 #define RESTART_PROBE_HELP_TIMEOUT_MS   3000u
+#ifdef _WIN32
+#define RESTART_PROBE_HELP_BUF_CAP      16384u
+#endif
 #define OPSLET_EXIT_RESTART             75
 #ifdef _WIN32
 #define WIN_LISTEN_RETRY_TOTAL_MS       5000ULL
@@ -297,7 +300,6 @@ static void restart_probe_worker(void *arg) {
     const char **probe_argv = NULL;
     size_t argc_count;
     int i;
-    char out_buf[2048];
     char err_buf[1024];
     char probe_err[256];
     int exit_code = -1;
@@ -326,7 +328,7 @@ static void restart_probe_worker(void *arg) {
 
     rc = pal_run_probe(p->exe_path, probe_argv, RESTART_PROBE_CONFIG_TIMEOUT_MS,
                        &p->cancel_flag,
-                       out_buf, sizeof(out_buf), err_buf, sizeof(err_buf),
+                       NULL, 0u, err_buf, sizeof(err_buf),
                        &exit_code, probe_err, sizeof(probe_err));
     free(probe_argv);
     probe_argv = NULL;
@@ -358,26 +360,42 @@ static void restart_probe_worker(void *arg) {
 #ifdef _WIN32
     if (p->win_service_mode) {
         const char *help_argv[3];
+        char *help_buf = NULL;
         char scm_err[256];
+        bool has_win_service = false;
 
-        /* 2a. Verify target binary supports --win-service. */
+        /* 2a. Verify target binary supports --win-service.
+         * Heap-allocate 16 KiB so full --help output (~3.4 KiB+) is never truncated
+         * and the probe thread stack remains small. */
+        help_buf = (char *) malloc(RESTART_PROBE_HELP_BUF_CAP);
+        if (help_buf == NULL) {
+            err_code = OPSLET_ERR_INTERNAL_ERROR;
+            snprintf(final_err, sizeof(final_err), "out of memory allocating help probe buffer");
+            goto finish;
+        }
+        help_buf[0] = '\0';
+
         help_argv[0] = p->exe_path;
         help_argv[1] = "--help";
         help_argv[2] = NULL;
-        out_buf[0] = '\0';
         err_buf[0] = '\0';
         probe_err[0] = '\0';
         exit_code = -1;
 
         rc = pal_run_probe(p->exe_path, help_argv, RESTART_PROBE_HELP_TIMEOUT_MS,
                            &p->cancel_flag,
-                           out_buf, sizeof(out_buf), err_buf, sizeof(err_buf),
+                           help_buf, RESTART_PROBE_HELP_BUF_CAP, err_buf, sizeof(err_buf),
                            &exit_code, probe_err, sizeof(probe_err));
+        has_win_service = (rc == PAL_PROBE_OK && exit_code == 0 &&
+                           strstr(help_buf, "--win-service") != NULL);
+        free(help_buf);
+        help_buf = NULL;
+
         if (rc == PAL_PROBE_CANCELED) {
             snprintf(final_err, sizeof(final_err), "restart canceled by shutdown");
             goto finish;
         }
-        if (rc != PAL_PROBE_OK || exit_code != 0 || strstr(out_buf, "--win-service") == NULL) {
+        if (!has_win_service) {
             snprintf(final_err, sizeof(final_err),
                      "target binary does not support --win-service");
             goto finish;

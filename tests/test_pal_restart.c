@@ -184,6 +184,30 @@ static void test_probe_win32(const char *self_path) {
 }
 #endif
 
+static void test_probe_large_output(const char *self_path) {
+    char *large_buf = (char *) malloc(16384u);
+    char err_buf[256];
+    char probe_err[256];
+    int exit_code = -1;
+    pal_atomic_flag_t cancel_flag = 0;
+    const char *argv_large[] = { self_path, "--probe-large-help", NULL };
+    int rc;
+
+    CHECK(large_buf != NULL, "allocate 16 KiB probe capture buffer");
+    if (large_buf == NULL) {
+        return;
+    }
+    rc = pal_run_probe(self_path, argv_large, 5000u, &cancel_flag,
+                       large_buf, 16384u, err_buf, sizeof(err_buf),
+                       &exit_code, probe_err, sizeof(probe_err));
+    CHECK(rc == PAL_PROBE_OK, "large help probe rc == PAL_PROBE_OK");
+    CHECK(exit_code == 0, "large help probe exit_code == 0");
+    CHECK(strlen(large_buf) > 4096u, "large help probe captures >4 KiB stdout");
+    CHECK(strstr(large_buf, "--win-service") != NULL,
+          "large help probe preserves trailing --win-service marker beyond 2 KiB");
+    free(large_buf);
+}
+
 int main(int argc, char **argv) {
     char self_path[1024];
 
@@ -194,16 +218,26 @@ int main(int argc, char **argv) {
         }
         return 0;
     }
+    if (argc >= 2 && strcmp(argv[1], "--probe-large-help") == 0) {
+        int i;
+        for (i = 0; i < 80; i++) {
+            printf("  --option-%02d <val>             Sample help line padding for truncation test\n", i);
+        }
+        printf("  --win-service                 Run as a Windows Service via SCM (Windows only)\n");
+        return 0;
+    }
 
     test_self_exe_path(argv != NULL ? argv[0] : NULL);
 
 #ifndef _WIN32
     if (pal_self_exe_path(argv != NULL ? argv[0] : NULL, self_path, sizeof(self_path)) == 0) {
         test_symlink_logical_exe_path(self_path);
+        test_probe_large_output(self_path);
     }
     test_probe_posix();
 #else
     if (pal_self_exe_path(argv != NULL ? argv[0] : NULL, self_path, sizeof(self_path)) == 0) {
+        test_probe_large_output(self_path);
         test_probe_win32(self_path);
     }
 #endif
