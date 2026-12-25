@@ -299,7 +299,7 @@ static int http_rpc_send_ctrl(transport_channel_t *ch, const char *json_str, siz
     uint64_t id = ch->id;
     bool close_conn;
 
-    if (st == NULL || st->conn == NULL || st->conn->is_closing) {
+    if (st == NULL || st->conn == NULL || st->conn->is_closing || st->conn->is_draining) {
         transport_mgr_unregister_channel(id, false);
         return -1;
     }
@@ -731,7 +731,7 @@ static void http_server_ev_handler(struct mg_connection *c, int ev, void *ev_dat
         bool is_file_put;
 
         if (g_hs.draining) {
-            mg_http_reply(c, 503, "Connection: close\r\n", "reload in progress\n");
+            mg_http_reply(c, 503, "Connection: close\r\n", "%s\n", dispatcher_draining_reason());
             c->is_draining = 1;
             c->pfn = NULL;
             c->recv.len = 0u;
@@ -775,7 +775,7 @@ static void http_server_ev_handler(struct mg_connection *c, int ev, void *ev_dat
     } else if (ev == MG_EV_HTTP_MSG) {
         struct mg_http_message *hm = (struct mg_http_message *) ev_data;
         if (g_hs.draining) {
-            mg_http_reply(c, 503, "Connection: close\r\n", "reload in progress\n");
+            mg_http_reply(c, 503, "Connection: close\r\n", "%s\n", dispatcher_draining_reason());
             c->is_draining = 1;
             c->pfn = NULL;
             c->recv.len = 0u;

@@ -84,6 +84,60 @@ int pal_proc_wait(pal_proc_t *proc, int *exit_code);
 /* Close remaining pipes, kill/reap if still running, and free *proc */
 void pal_proc_destroy(pal_proc_t *proc);
 
+/* 3b. Self-executable path resolution, shell-free probe, and process restart */
+#define PAL_PROBE_OK        0
+#define PAL_PROBE_ERR      (-1)
+#define PAL_PROBE_TIMEOUT  (-2)
+#define PAL_PROBE_CANCELED (-3)
+
+#ifdef _WIN32
+typedef volatile long pal_atomic_flag_t;
+#else
+typedef volatile int  pal_atomic_flag_t;
+#endif
+
+void pal_flag_set(pal_atomic_flag_t *flag);
+bool pal_flag_get(const pal_atomic_flag_t *flag);
+
+/* Sleep for up to ms milliseconds (helper for bounded retries). */
+void pal_sleep_ms(uint32_t ms);
+
+/* Resolve the current executable path at startup.
+ * On POSIX, prefers the validated absolute logical path derived from argv0 when
+ * it references the same (st_dev, st_ino) as the kernel self-exe path (preserving
+ * final symlinks for symlink-switch upgrades); otherwise falls back to kernel path.
+ * On Windows, resolves GetModuleFileNameW() as normalized UTF-8. */
+int pal_self_exe_path(const char *argv0, char *out, size_t out_cap);
+
+/* Check whether path exists as a regular file (following symlinks) and is executable.
+ * Returns 0 if ok, -1 on error (sets errno). */
+int pal_path_is_executable(const char *path);
+
+/* Execute exe_path directly (no shell), inheriting the current environment, with
+ * bounded stdout/stderr capture, hard timeout_ms, and optional cancel_flag.
+ * Returns PAL_PROBE_OK (populates *out_exit_code), PAL_PROBE_TIMEOUT,
+ * PAL_PROBE_CANCELED, or PAL_PROBE_ERR (sets errno and optional err_buf). */
+int pal_run_probe(const char *exe_path,
+                  const char *const *argv,
+                  uint32_t timeout_ms,
+                  const pal_atomic_flag_t *cancel_flag,
+                  char *stdout_buf, size_t stdout_cap,
+                  char *stderr_buf, size_t stderr_cap,
+                  int *out_exit_code,
+                  char *err_buf, size_t err_cap);
+
+#ifndef _WIN32
+/* Replace current process image in-place via execv() after closing FDs >= 3,
+ * clearing signal mask, and resetting SIGPIPE/SIGCHLD to SIG_DFL.
+ * Returns -1 (sets errno) only when execv() fails. */
+int pal_exec_self(const char *exe_path, char *const *argv);
+#else
+/* Spawn a new foreground console instance of exe_path with argv via CreateProcessW
+ * (bInheritHandles = FALSE, CREATE_NEW_CONSOLE | CREATE_NEW_PROCESS_GROUP).
+ * Returns 0 on success, -1 on error (sets errno). */
+int pal_spawn_self_console(const char *exe_path, const char *const *argv);
+#endif
+
 /* 4. Filesystem and path helpers */
 #define PAL_PUBLISH_OK     0
 #define PAL_PUBLISH_ERR    (-1)

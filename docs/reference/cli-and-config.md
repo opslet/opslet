@@ -117,6 +117,7 @@ English | [简体中文](cli-and-config.zh-CN.md)
 | `log` | `opsctl log <task_id> [-f\|--follow]` | Raw log text; `-f` polls every `100ms` until `eof` or `SIGINT` | Raw `data` without follow; `--follow` aggregates into `{"task_id","offset","next_offset","eof","status","exit_code","data"}` |
 | `kill` | `opsctl kill <task_id>` | `killed task <task_id>` | Raw `exec.kill` `data` (or `{"ok":true}`) |
 | `reload` | `opsctl reload [--force] [--confirm-timeout <sec>]`<br>`opsctl reload --confirm`<br>`--confirm-timeout` is `0..3600` (default `60`, `0` disables auto-rollback); `--confirm` cannot be combined with `--force` or `--confirm-timeout` | `reload accepted (config=<path>, confirm_timeout=<N>s)` (with confirm hint) or `reload confirmed (reload_count=<N>)` | Raw `sys.reload` or `sys.reload.confirm` `data` object |
+| `restart` | `opsctl restart [--force]`<br>Runs preflight validation on the cached executable path (`--check-config`, plus Windows `--win-service` & SCM policy check) before draining and restarting (`execv` / `win_service` / `win_spawn`) | `restart accepted (mode=<mode>, executable=<path>)` (with verification hint) | Raw `sys.restart` `data` object |
 | `shell` | `opsctl shell [-C\|--cwd <dir>]` | Interactive prompt `opslet(<node_id>):<cwd>$ ` (TTY only) | Only fatal initialization errors honor `--json` |
 
 ### 2.3 Exit Codes

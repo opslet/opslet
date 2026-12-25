@@ -30,6 +30,9 @@
 #if defined(__linux__)
 #include <sys/syscall.h>
 #endif
+#if defined(__APPLE__)
+#include <mach-o/dyld.h>
+#endif
 #include <sys/types.h>
 #include <sys/wait.h>
 #include <time.h>
@@ -1758,4 +1761,704 @@ FILE *pal_file_open_read_reg_ex(const char *path, bool follow_links,
 FILE *pal_file_open_read_reg(const char *path, bool follow_links,
                              uint64_t *out_size, uint32_t *out_mode) {
     return pal_file_open_read_reg_ex(path, follow_links, out_size, out_mode, NULL);
+}
+
+void pal_flag_set(pal_atomic_flag_t *flag) {
+    if (flag != NULL) {
+        __atomic_store_n(flag, 1, __ATOMIC_RELEASE);
+    }
+}
+
+bool pal_flag_get(const pal_atomic_flag_t *flag) {
+    if (flag == NULL) {
+        return false;
+    }
+    return __atomic_load_n(flag, __ATOMIC_ACQUIRE) != 0;
+}
+
+void pal_sleep_ms(uint32_t ms) {
+    struct timespec req;
+    struct timespec rem;
+    if (ms == 0u) {
+        return;
+    }
+    req.tv_sec = (time_t) (ms / 1000u);
+    req.tv_nsec = (long) ((ms % 1000u) * 1000000u);
+    while (nanosleep(&req, &rem) < 0 && errno == EINTR) {
+        req = rem;
+    }
+}
+
+static bool pal_has_deleted_suffix(const char *path) {
+    static const char k_del[] = " (deleted)";
+    size_t plen;
+    size_t dlen = sizeof(k_del) - 1u;
+    if (path == NULL) {
+        return false;
+    }
+    plen = strlen(path);
+    return plen >= dlen && memcmp(path + plen - dlen, k_del, dlen) == 0;
+}
+
+static int pal_kernel_self_exe(char *out, size_t out_cap) {
+#if defined(__linux__)
+    char buf[PATH_MAX];
+    ssize_t n = readlink("/proc/self/exe", buf, sizeof(buf) - 1u);
+    if (n <= 0 || (size_t) n >= sizeof(buf)) {
+        return -1;
+    }
+    buf[n] = '\0';
+    if (pal_has_deleted_suffix(buf)) {
+        errno = ENOENT;
+        return -1;
+    }
+    if ((size_t) n >= out_cap) {
+        errno = ENAMETOOLONG;
+        return -1;
+    }
+    memcpy(out, buf, (size_t) n + 1u);
+    return 0;
+#elif defined(__APPLE__)
+    uint32_t sz = 0;
+    char *raw = NULL;
+    char resolved[PATH_MAX];
+    size_t len;
+    (void) _NSGetExecutablePath(NULL, &sz);
+    if (sz == 0u || sz > 65536u) {
+        errno = ENOENT;
+        return -1;
+    }
+    raw = (char *) malloc((size_t) sz + 1u);
+    if (raw == NULL) {
+        errno = ENOMEM;
+        return -1;
+    }
+    if (_NSGetExecutablePath(raw, &sz) != 0) {
+        free(raw);
+        errno = ENOENT;
+        return -1;
+    }
+    raw[sz] = '\0';
+    if (realpath(raw, resolved) == NULL) {
+        free(raw);
+        return -1;
+    }
+    free(raw);
+    len = strlen(resolved);
+    if (len >= out_cap) {
+        errno = ENAMETOOLONG;
+        return -1;
+    }
+    memcpy(out, resolved, len + 1u);
+    return 0;
+#else
+    (void) out;
+    (void) out_cap;
+    errno = ENOSYS;
+    return -1;
+#endif
+}
+
+/* Normalize parent directory of candidate_path via realpath() while preserving
+ * the final path component intact (so final symlinks remain intact). */
+static int pal_normalize_logical_path(const char *candidate, char *out, size_t out_cap) {
+    char abs_buf[PATH_MAX];
+    const char *slash;
+    char parent[PATH_MAX];
+    char norm_parent[PATH_MAX];
+    const char *leaf;
+    size_t plen;
+    size_t nplen;
+    size_t llen;
+
+    if (candidate == NULL || candidate[0] == '\0') {
+        return -1;
+    }
+    if (candidate[0] == '/') {
+        if (strlen(candidate) >= sizeof(abs_buf)) {
+            return -1;
+        }
+        pal_copy_str(abs_buf, sizeof(abs_buf), candidate);
+    } else {
+        char cwd[PATH_MAX];
+        size_t clen;
+        size_t klen;
+        if (getcwd(cwd, sizeof(cwd)) == NULL) {
+            return -1;
+        }
+        clen = strlen(cwd);
+        klen = strlen(candidate);
+        if (clen + 1u + klen >= sizeof(abs_buf)) {
+            return -1;
+        }
+        memcpy(abs_buf, cwd, clen);
+        if (clen == 0u || cwd[clen - 1u] != '/') {
+            abs_buf[clen++] = '/';
+        }
+        memcpy(abs_buf + clen, candidate, klen + 1u);
+    }
+
+    slash = strrchr(abs_buf, '/');
+    if (slash == NULL) {
+        return -1;
+    }
+    leaf = slash + 1;
+    if (leaf[0] == '\0' || strcmp(leaf, ".") == 0 || strcmp(leaf, "..") == 0) {
+        return pal_path_realpath(abs_buf, out, out_cap);
+    }
+    plen = (slash == abs_buf) ? 1u : (size_t) (slash - abs_buf);
+    if (plen >= sizeof(parent)) {
+        return -1;
+    }
+    memcpy(parent, abs_buf, plen);
+    parent[plen] = '\0';
+
+    if (realpath(parent, norm_parent) == NULL) {
+        return -1;
+    }
+    nplen = strlen(norm_parent);
+    llen = strlen(leaf);
+    if (nplen == 1u && norm_parent[0] == '/') {
+        if (1u + llen >= out_cap) {
+            errno = ENAMETOOLONG;
+            return -1;
+        }
+        out[0] = '/';
+        memcpy(out + 1, leaf, llen + 1u);
+        return 0;
+    }
+    if (nplen + 1u + llen >= out_cap) {
+        errno = ENAMETOOLONG;
+        return -1;
+    }
+    memcpy(out, norm_parent, nplen);
+    out[nplen] = '/';
+    memcpy(out + nplen + 1u, leaf, llen + 1u);
+    return 0;
+}
+
+static int pal_resolve_argv0_logical(const char *argv0, char *out, size_t out_cap) {
+    const char *path_env;
+    const char *seg;
+
+    if (argv0 == NULL || argv0[0] == '\0') {
+        return -1;
+    }
+    if (strchr(argv0, '/') != NULL) {
+        return pal_normalize_logical_path(argv0, out, out_cap);
+    }
+    path_env = getenv("PATH");
+    if (path_env == NULL || path_env[0] == '\0') {
+        return -1;
+    }
+    seg = path_env;
+    for (;;) {
+        const char *colon = strchr(seg, ':');
+        size_t dlen = (colon != NULL) ? (size_t) (colon - seg) : strlen(seg);
+        char cand[PATH_MAX];
+        size_t alen = strlen(argv0);
+        if (dlen == 0u) {
+            if (2u + alen < sizeof(cand)) {
+                cand[0] = '.';
+                cand[1] = '/';
+                memcpy(cand + 2, argv0, alen + 1u);
+                if (pal_is_executable_file(cand) &&
+                    pal_normalize_logical_path(cand, out, out_cap) == 0) {
+                    return 0;
+                }
+            }
+        } else if (dlen + 1u + alen < sizeof(cand)) {
+            memcpy(cand, seg, dlen);
+            if (cand[dlen - 1u] != '/') {
+                cand[dlen++] = '/';
+            }
+            memcpy(cand + dlen, argv0, alen + 1u);
+            if (pal_is_executable_file(cand) &&
+                pal_normalize_logical_path(cand, out, out_cap) == 0) {
+                return 0;
+            }
+        }
+        if (colon == NULL) {
+            break;
+        }
+        seg = colon + 1;
+    }
+    return -1;
+}
+
+int pal_self_exe_path(const char *argv0, char *out, size_t out_cap) {
+    char kernel_path[PATH_MAX];
+    char logical_path[PATH_MAX];
+    bool has_kernel = false;
+    bool has_logical = false;
+
+    if (out == NULL || out_cap == 0u) {
+        errno = EINVAL;
+        return -1;
+    }
+    out[0] = '\0';
+
+    if (pal_kernel_self_exe(kernel_path, sizeof(kernel_path)) == 0) {
+        has_kernel = true;
+    }
+    if (pal_resolve_argv0_logical(argv0, logical_path, sizeof(logical_path)) == 0) {
+        has_logical = true;
+    }
+
+    if (has_logical && has_kernel) {
+        struct stat st_log;
+        struct stat st_ker;
+        if (stat(logical_path, &st_log) == 0 &&
+            stat(kernel_path, &st_ker) == 0 &&
+            st_log.st_dev == st_ker.st_dev &&
+            st_log.st_ino == st_ker.st_ino) {
+            size_t len = strlen(logical_path);
+            if (len >= out_cap) {
+                errno = ENAMETOOLONG;
+                return -1;
+            }
+            memcpy(out, logical_path, len + 1u);
+            return 0;
+        }
+    }
+
+    if (has_kernel) {
+        size_t len = strlen(kernel_path);
+        if (len >= out_cap) {
+            errno = ENAMETOOLONG;
+            return -1;
+        }
+        memcpy(out, kernel_path, len + 1u);
+        return 0;
+    }
+
+    if (has_logical && pal_is_executable_file(logical_path)) {
+        size_t len = strlen(logical_path);
+        if (len >= out_cap) {
+            errno = ENAMETOOLONG;
+            return -1;
+        }
+        memcpy(out, logical_path, len + 1u);
+        return 0;
+    }
+
+    errno = ENOENT;
+    return -1;
+}
+
+int pal_path_is_executable(const char *path) {
+    struct stat st;
+    if (path == NULL || path[0] == '\0') {
+        errno = EINVAL;
+        return -1;
+    }
+    if (stat(path, &st) != 0) {
+        return -1;
+    }
+    if (!S_ISREG(st.st_mode)) {
+        errno = S_ISDIR(st.st_mode) ? EISDIR : EACCES;
+        return -1;
+    }
+    if (access(path, X_OK) != 0) {
+        return -1;
+    }
+    return 0;
+}
+
+static void pal_append_bounded(char *dst, size_t cap, size_t *pos,
+                               const char *src, size_t len) {
+    size_t avail;
+    size_t take;
+    if (dst == NULL || cap == 0u || pos == NULL || len == 0u) {
+        return;
+    }
+    if (*pos >= cap - 1u) {
+        return;
+    }
+    avail = (cap - 1u) - *pos;
+    take = (len < avail) ? len : avail;
+    memcpy(dst + *pos, src, take);
+    *pos += take;
+    dst[*pos] = '\0';
+}
+
+static void pal_probe_report_errno(int fd, int err_val) {
+    ssize_t r = write(fd, &err_val, sizeof(err_val));
+    (void) r;
+}
+
+static void pal_reap_probe_child(pid_t pid, bool child_exited, bool force_kill, int *out_status) {
+    int status = 0;
+    if (pid <= 0) {
+        return;
+    }
+    if (force_kill) {
+        /* Always kill the child session's process group (including escaped descendants). */
+        (void) kill(-pid, SIGKILL);
+        if (!child_exited) {
+            (void) kill(pid, SIGKILL);
+        }
+    }
+    if (!child_exited) {
+        while (waitpid(pid, &status, 0) < 0) {
+            if (errno == EINTR) {
+                continue;
+            }
+            break;
+        }
+    }
+    if (out_status != NULL) {
+        *out_status = status;
+    }
+}
+
+int pal_run_probe(const char *exe_path,
+                  const char *const *argv,
+                  uint32_t timeout_ms,
+                  const pal_atomic_flag_t *cancel_flag,
+                  char *stdout_buf, size_t stdout_cap,
+                  char *stderr_buf, size_t stderr_cap,
+                  int *out_exit_code,
+                  char *err_buf, size_t err_cap) {
+    int out_pipe[2] = { -1, -1 };
+    int err_pipe[2] = { -1, -1 };
+    int sync_pipe[2] = { -1, -1 };
+    long max_open_fd;
+    pid_t pid;
+    int child_errno = 0;
+    ssize_t sn;
+    size_t out_pos = 0u;
+    size_t err_pos = 0u;
+    uint32_t eff_timeout_ms = (timeout_ms > 0u) ? timeout_ms : 10000u;
+    uint64_t deadline_ms;
+    bool child_exited = false;
+    int status = 0;
+
+    if (stdout_buf != NULL && stdout_cap > 0u) {
+        stdout_buf[0] = '\0';
+    }
+    if (stderr_buf != NULL && stderr_cap > 0u) {
+        stderr_buf[0] = '\0';
+    }
+    if (err_buf != NULL && err_cap > 0u) {
+        err_buf[0] = '\0';
+    }
+    if (out_exit_code != NULL) {
+        *out_exit_code = -1;
+    }
+
+    if (exe_path == NULL || exe_path[0] == '\0' || argv == NULL || argv[0] == NULL) {
+        errno = EINVAL;
+        if (err_buf != NULL && err_cap > 0u) {
+            snprintf(err_buf, err_cap, "invalid probe arguments");
+        }
+        return PAL_PROBE_ERR;
+    }
+
+    if (pal_flag_get(cancel_flag)) {
+        if (err_buf != NULL && err_cap > 0u) {
+            snprintf(err_buf, err_cap, "probe canceled");
+        }
+        return PAL_PROBE_CANCELED;
+    }
+
+    pal_ensure_sigpipe_ignored();
+    if (pal_make_pipe_cloexec(out_pipe) != 0 ||
+        pal_make_pipe_cloexec(err_pipe) != 0 ||
+        pal_make_pipe_cloexec(sync_pipe) != 0) {
+        int saved = errno;
+        pal_close_fd(&out_pipe[0]);
+        pal_close_fd(&out_pipe[1]);
+        pal_close_fd(&err_pipe[0]);
+        pal_close_fd(&err_pipe[1]);
+        pal_close_fd(&sync_pipe[0]);
+        pal_close_fd(&sync_pipe[1]);
+        errno = saved;
+        if (err_buf != NULL && err_cap > 0u) {
+            snprintf(err_buf, err_cap, "pipe creation failed: %s", strerror(saved));
+        }
+        return PAL_PROBE_ERR;
+    }
+
+    max_open_fd = sysconf(_SC_OPEN_MAX);
+    pid = fork();
+    if (pid < 0) {
+        int saved = errno;
+        pal_close_fd(&out_pipe[0]);
+        pal_close_fd(&out_pipe[1]);
+        pal_close_fd(&err_pipe[0]);
+        pal_close_fd(&err_pipe[1]);
+        pal_close_fd(&sync_pipe[0]);
+        pal_close_fd(&sync_pipe[1]);
+        errno = saved;
+        if (err_buf != NULL && err_cap > 0u) {
+            snprintf(err_buf, err_cap, "fork failed: %s", strerror(saved));
+        }
+        return PAL_PROBE_ERR;
+    }
+
+    if (pid == 0) {
+        int devnull;
+        int e;
+        if (setsid() < 0) {
+            e = errno;
+            pal_probe_report_errno(sync_pipe[1], e);
+            _exit(127);
+        }
+        pal_reset_child_signals();
+
+        pal_close_fd(&out_pipe[0]);
+        pal_close_fd(&err_pipe[0]);
+        pal_close_fd(&sync_pipe[0]);
+
+        if (pal_relocate_fd_above_std(&out_pipe[1]) != 0 ||
+            pal_relocate_fd_above_std(&err_pipe[1]) != 0 ||
+            pal_relocate_fd_above_std(&sync_pipe[1]) != 0) {
+            e = errno;
+            pal_probe_report_errno(sync_pipe[1], e);
+            _exit(127);
+        }
+
+        devnull = open("/dev/null", O_RDONLY);
+        if (devnull < 0) {
+            e = errno;
+            pal_probe_report_errno(sync_pipe[1], e);
+            _exit(127);
+        }
+        if (pal_dup_std_fd(devnull, STDIN_FILENO) != 0) {
+            e = errno;
+            pal_probe_report_errno(sync_pipe[1], e);
+            _exit(127);
+        }
+        if (devnull > 2) {
+            close(devnull);
+        }
+        if (pal_dup_std_fd(out_pipe[1], STDOUT_FILENO) != 0 ||
+            pal_dup_std_fd(err_pipe[1], STDERR_FILENO) != 0) {
+            e = errno;
+            pal_probe_report_errno(sync_pipe[1], e);
+            _exit(127);
+        }
+
+        pal_close_inherited_fds(sync_pipe[1], max_open_fd);
+
+        execv(exe_path, (char *const *) argv);
+        e = errno;
+        pal_probe_report_errno(sync_pipe[1], e);
+        _exit(127);
+    }
+
+    /* Parent */
+    pal_close_fd(&out_pipe[1]);
+    pal_close_fd(&err_pipe[1]);
+    pal_close_fd(&sync_pipe[1]);
+
+    {
+        unsigned char *dst = (unsigned char *) &child_errno;
+        size_t got = 0u;
+        int sync_read_err = 0;
+        while (got < sizeof(child_errno)) {
+            sn = read(sync_pipe[0], dst + got, sizeof(child_errno) - got);
+            if (sn > 0) {
+                got += (size_t) sn;
+            } else if (sn == 0) {
+                break;
+            } else if (errno == EINTR) {
+                continue;
+            } else {
+                sync_read_err = errno;
+                break;
+            }
+        }
+        pal_close_fd(&sync_pipe[0]);
+
+        if (sync_read_err != 0 || got > 0u) {
+            pal_close_fd(&out_pipe[0]);
+            pal_close_fd(&err_pipe[0]);
+            pal_reap_probe_child(pid, false, sync_read_err != 0, NULL);
+            if (sync_read_err != 0) {
+                errno = sync_read_err;
+                if (err_buf != NULL && err_cap > 0u) {
+                    snprintf(err_buf, err_cap, "probe sync pipe read failed: %s",
+                             strerror(sync_read_err));
+                }
+            } else {
+                if (got < sizeof(child_errno) || child_errno == 0) {
+                    child_errno = ENOEXEC;
+                }
+                errno = child_errno;
+                if (err_buf != NULL && err_cap > 0u) {
+                    snprintf(err_buf, err_cap, "failed to execute target binary: %s",
+                             strerror(child_errno));
+                }
+            }
+            return PAL_PROBE_ERR;
+        }
+    }
+
+    {
+        int fl = fcntl(out_pipe[0], F_GETFL, 0);
+        if (fl >= 0) {
+            (void) fcntl(out_pipe[0], F_SETFL, fl | O_NONBLOCK);
+        }
+        fl = fcntl(err_pipe[0], F_GETFL, 0);
+        if (fl >= 0) {
+            (void) fcntl(err_pipe[0], F_SETFL, fl | O_NONBLOCK);
+        }
+    }
+
+    deadline_ms = pal_time_ms() + (uint64_t) eff_timeout_ms;
+
+    for (;;) {
+        uint64_t now_ms;
+        struct pollfd pfds[2];
+        nfds_t nfds = 0;
+        int out_idx = -1;
+        int err_idx = -1;
+        int wait_ms;
+        int prc;
+
+        if (pal_flag_get(cancel_flag)) {
+            pal_close_fd(&out_pipe[0]);
+            pal_close_fd(&err_pipe[0]);
+            pal_reap_probe_child(pid, child_exited, true, NULL);
+            if (err_buf != NULL && err_cap > 0u) {
+                snprintf(err_buf, err_cap, "probe canceled");
+            }
+            return PAL_PROBE_CANCELED;
+        }
+
+        now_ms = pal_time_ms();
+        if (now_ms >= deadline_ms) {
+            pal_close_fd(&out_pipe[0]);
+            pal_close_fd(&err_pipe[0]);
+            pal_reap_probe_child(pid, child_exited, true, NULL);
+            errno = ETIMEDOUT;
+            if (err_buf != NULL && err_cap > 0u) {
+                snprintf(err_buf, err_cap, "probe timed out after %u ms",
+                         (unsigned) eff_timeout_ms);
+            }
+            return PAL_PROBE_TIMEOUT;
+        }
+
+        if (!child_exited) {
+            pid_t w = waitpid(pid, &status, WNOHANG);
+            if (w == pid) {
+                child_exited = true;
+            } else if (w < 0 && errno == ECHILD) {
+                /* Fail-closed: never treat lost child status as exit 0. */
+                pal_close_fd(&out_pipe[0]);
+                pal_close_fd(&err_pipe[0]);
+                (void) kill(-pid, SIGKILL);
+                errno = ECHILD;
+                if (err_buf != NULL && err_cap > 0u) {
+                    snprintf(err_buf, err_cap, "probe child status lost (ECHILD)");
+                }
+                return PAL_PROBE_ERR;
+            }
+        }
+
+        if (out_pipe[0] >= 0) {
+            out_idx = (int) nfds;
+            pfds[nfds].fd = out_pipe[0];
+            pfds[nfds].events = POLLIN;
+            pfds[nfds].revents = 0;
+            nfds++;
+        }
+        if (err_pipe[0] >= 0) {
+            err_idx = (int) nfds;
+            pfds[nfds].fd = err_pipe[0];
+            pfds[nfds].events = POLLIN;
+            pfds[nfds].revents = 0;
+            nfds++;
+        }
+
+        if (nfds == 0 && child_exited) {
+            break;
+        }
+
+        {
+            uint64_t rem = deadline_ms - now_ms;
+            wait_ms = (rem > 50u) ? 50 : (int) rem;
+        }
+
+        if (nfds > 0) {
+            prc = poll(pfds, nfds, wait_ms);
+            if (prc > 0) {
+                char chunk[512];
+                if (out_idx >= 0 && (pfds[out_idx].revents & (POLLIN | POLLHUP | POLLERR)) != 0) {
+                    int iter;
+                    /* Bounded per-tick drain (<=16 KiB) so continuous writers cannot starve
+                     * deadline_ms or cancel_flag checks in the outer loop. */
+                    for (iter = 0; iter < 32; iter++) {
+                        ssize_t n = read(out_pipe[0], chunk, sizeof(chunk));
+                        if (n > 0) {
+                            pal_append_bounded(stdout_buf, stdout_cap, &out_pos, chunk, (size_t) n);
+                        } else if (n == 0) {
+                            pal_close_fd(&out_pipe[0]);
+                            break;
+                        } else if (errno == EINTR) {
+                            continue;
+                        } else if (errno == EAGAIN || errno == EWOULDBLOCK) {
+                            break;
+                        } else {
+                            pal_close_fd(&out_pipe[0]);
+                            break;
+                        }
+                    }
+                }
+                if (err_idx >= 0 && (pfds[err_idx].revents & (POLLIN | POLLHUP | POLLERR)) != 0) {
+                    int iter;
+                    for (iter = 0; iter < 32; iter++) {
+                        ssize_t n = read(err_pipe[0], chunk, sizeof(chunk));
+                        if (n > 0) {
+                            pal_append_bounded(stderr_buf, stderr_cap, &err_pos, chunk, (size_t) n);
+                        } else if (n == 0) {
+                            pal_close_fd(&err_pipe[0]);
+                            break;
+                        } else if (errno == EINTR) {
+                            continue;
+                        } else if (errno == EAGAIN || errno == EWOULDBLOCK) {
+                            break;
+                        } else {
+                            pal_close_fd(&err_pipe[0]);
+                            break;
+                        }
+                    }
+                }
+            }
+        } else {
+            pal_sleep_ms((uint32_t) (wait_ms > 0 ? wait_ms : 10));
+        }
+    }
+
+    pal_close_fd(&out_pipe[0]);
+    pal_close_fd(&err_pipe[0]);
+
+    if (out_exit_code != NULL) {
+        if (WIFEXITED(status)) {
+            *out_exit_code = WEXITSTATUS(status);
+        } else if (WIFSIGNALED(status)) {
+            *out_exit_code = 128 + WTERMSIG(status);
+        } else {
+            *out_exit_code = 1;
+        }
+    }
+    return PAL_PROBE_OK;
+}
+
+int pal_exec_self(const char *exe_path, char *const *argv) {
+    long max_open_fd;
+
+    if (exe_path == NULL || exe_path[0] == '\0' || argv == NULL || argv[0] == NULL) {
+        errno = EINVAL;
+        return -1;
+    }
+
+    max_open_fd = sysconf(_SC_OPEN_MAX);
+    pal_close_inherited_fds(-1, max_open_fd);
+    pal_reset_child_signals();
+
+    execv(exe_path, argv);
+    return -1;
 }

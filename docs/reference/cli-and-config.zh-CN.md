@@ -117,6 +117,7 @@
 | `log` | `opsctl log <task_id> [-f\|--follow]` | 原始日志文本；`-f` 每 `100ms` 轮询至 `eof` 或 `SIGINT` | 非 follow 为原始 `data`；`--follow` 聚合为 `{"task_id","offset","next_offset","eof","status","exit_code","data"}` |
 | `kill` | `opsctl kill <task_id>` | `killed task <task_id>` | `exec.kill` 原始 `data`（或 `{"ok":true}`） |
 | `reload` | `opsctl reload [--force] [--confirm-timeout <sec>]`<br>`opsctl reload --confirm`<br>`--confirm-timeout` 取值 `0..3600`（默认 `60`，`0` 关闭自动回滚）；`--confirm` 不可与 `--force` 或 `--confirm-timeout` 混用 | `reload accepted (config=<path>, confirm_timeout=<N>s)`（附带确认指引）或 `reload confirmed (reload_count=<N>)` | `sys.reload` 或 `sys.reload.confirm` 原始 `data` 对象 |
+| `restart` | `opsctl restart [--force]`<br>在排空重启前对缓存原位可执行文件执行异步 `--check-config` 预检（Windows 服务模式额外核验 `--win-service` 与 SCM 自动重启策略），再按平台执行切换（`execv` / `win_service` / `win_spawn`） | `restart accepted (mode=<mode>, executable=<path>)`（附带上线验证提示） | `sys.restart` 原始 `data` 对象 |
 | `shell` | `opsctl shell [-C\|--cwd <dir>]` | 交互提示符 `opslet(<node_id>):<cwd>$ `（仅 TTY） | 仅初始化致命错误遵循 `--json` |
 
 ### 2.3 退出码

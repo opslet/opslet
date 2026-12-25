@@ -44,4 +44,8 @@ if(OPSLET_BUILD_TESTS)
     add_executable(opslet_test_conf tests/test_conf.c)
     target_link_libraries(opslet_test_conf PRIVATE opslet_core opslet_warnings opslet_size_opts)
     add_test(NAME opslet_test_conf COMMAND opslet_test_conf)
+
+    add_executable(opslet_test_pal_restart tests/test_pal_restart.c)
+    target_link_libraries(opslet_test_pal_restart PRIVATE opslet_core opslet_warnings opslet_size_opts)
+    add_test(NAME opslet_test_pal_restart COMMAND opslet_test_pal_restart)
 endif()

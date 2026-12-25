@@ -466,7 +466,8 @@ static cli_cmd_t parse_cmd_name(const char *s) {
     if (strcmp(s, "log") == 0)    return CLI_CMD_LOG;
     if (strcmp(s, "kill") == 0)   return CLI_CMD_KILL;
     if (strcmp(s, "shell") == 0)  return CLI_CMD_SHELL;
-    if (strcmp(s, "reload") == 0) return CLI_CMD_RELOAD;
+    if (strcmp(s, "reload") == 0)  return CLI_CMD_RELOAD;
+    if (strcmp(s, "restart") == 0) return CLI_CMD_RESTART;
     return CLI_CMD_NONE;
 }
 
@@ -1250,6 +1251,24 @@ int cli_args_parse(cli_args_t *args, int argc, char **argv, char *err_buf, size_
             set_err(err_buf, err_cap, "--confirm cannot be combined with --force or --confirm-timeout");
             return -1;
         }
+    } else if (args->cmd == CLI_CMD_RESTART) {
+        while (i < argc) {
+            const char *arg = argv[i];
+            int grc = try_parse_global_opt(args, &i, argc, argv, err_buf, err_cap);
+            if (grc < 0) return -1;
+            if (grc == 1) {
+                if (args->show_help || args->show_version) return 0;
+                i++;
+                continue;
+            }
+            if (strcmp(arg, "--force") == 0) {
+                args->restart_force = true;
+            } else {
+                set_errf(err_buf, err_cap, "unknown option '%s' for restart", arg);
+                return -1;
+            }
+            i++;
+        }
     } else if (args->cmd == CLI_CMD_INFO || args->cmd == CLI_CMD_PING) {
         while (i < argc) {
             int grc = try_parse_global_opt(args, &i, argc, argv, err_buf, err_cap);
@@ -1486,6 +1505,8 @@ void cli_print_usage(FILE *out, const char *prog_name) {
             "        --force                               Interrupt active tasks and uploads\n"
             "        --confirm-timeout <sec>               Auto-rollback timeout in seconds (0..3600, default: 60; 0=disable)\n"
             "        --confirm                             Explicitly confirm a pending reload (sys.reload.confirm)\n"
+            "  restart [--force]                         Restart remote agent process after preflight (sys.restart)\n"
+            "        --force                               Interrupt active tasks and uploads\n"
             "  shell [--cwd <dir>]                       Start local simulated interactive session\n",
             prog);
 }

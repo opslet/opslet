@@ -6,6 +6,8 @@
 
 #ifdef _WIN32
 
+#include <stddef.h>
+
 typedef void (*win_service_ready_fn)(void *ctx);
 typedef void (*win_service_error_fn)(const char *msg, void *ctx);
 typedef int (*win_service_run_fn)(int argc, char **argv,
@@ -19,6 +21,12 @@ typedef void (*win_service_stop_fn)(void);
 int win_service_run(int argc, char **argv,
                     win_service_run_fn run_fn,
                     win_service_stop_fn stop_fn);
+
+/* Read-only SCM preflight for sys.restart under --win-service:
+ * verifies the service is not disabled, has failureflag=1, and every configured
+ * failure action is SC_ACTION_RESTART (fail-closed on query error/access denied).
+ * Returns 0 if ready, -1 on failure (populates err_buf). */
+int win_service_check_restart_ready(char *err_buf, size_t err_cap);
 
 #endif /* _WIN32 */
 

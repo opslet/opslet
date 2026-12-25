@@ -31,6 +31,13 @@ typedef int (*dispatcher_reload_req_cb)(uint64_t ch_id,
 typedef int (*dispatcher_reload_confirm_cb)(bool *out_confirmed,
                                             uint64_t *out_reload_count);
 
+typedef int (*dispatcher_restart_req_cb)(uint64_t ch_id,
+                                         const char *req_id,
+                                         bool force,
+                                         int *out_err_code,
+                                         char *err_buf,
+                                         size_t err_cap);
+
 int  dispatcher_init(const opslet_config_t *cfg);
 int  dispatcher_init_ex(const opslet_config_t *cfg,
                         bool preserve_process_state,
@@ -39,12 +46,25 @@ void dispatcher_shutdown(void);
 
 void dispatcher_set_reload_callbacks(dispatcher_reload_req_cb on_reload,
                                      dispatcher_reload_confirm_cb on_confirm);
+void dispatcher_set_restart_callback(dispatcher_restart_req_cb on_restart);
 void dispatcher_set_reload_status(uint64_t reload_count,
                                   const char *last_status,
                                   bool pending_confirm,
                                   uint64_t confirm_deadline_ms);
 void dispatcher_set_draining(bool draining);
+void dispatcher_set_draining_reason(bool draining, const char *reason);
+const char *dispatcher_draining_reason(void);
 void dispatcher_reset_nonce_cache(void);
+
+/* Complete a deferred sys.restart request on the main thread: marks HTTP close,
+ * sends resp ok, begins transport drain, and freezes ingress. */
+void dispatcher_finish_restart_ok(uint64_t ch_id,
+                                  const char *req_id,
+                                  const char *mode,
+                                  const char *executable,
+                                  bool forced,
+                                  uint32_t active_tasks,
+                                  uint32_t active_xfers);
 
 const opslet_config_t *dispatcher_config(void);
 uint32_t               dispatcher_next_stream_id(void);

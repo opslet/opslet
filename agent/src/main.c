@@ -42,6 +42,7 @@
 #include <windows.h>
 #endif
 
+#include <errno.h>
 #include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -50,6 +51,18 @@
 #define RELOAD_DRAIN_DEFAULT_MS  3000ULL
 #define RELOAD_DRAIN_REV_HTTP_MS 5000ULL
 #define RELOAD_DRAIN_GRACE_MS    50ULL
+
+#define RESTART_PROBE_CONFIG_TIMEOUT_MS 10000u
+#define RESTART_PROBE_HELP_TIMEOUT_MS   3000u
+#define OPSLET_EXIT_RESTART             75
+#ifdef _WIN32
+#define WIN_LISTEN_RETRY_TOTAL_MS       5000ULL
+#define WIN_LISTEN_RETRY_STEP_MS        200u
+#endif
+
+/* Startup-cached canonical executable path (independent of g_rl so agent_run_core
+ * memset(&g_rl, 0, ...) never clears it). */
+static char g_saved_exe_path[1024];
 
 #ifdef _WIN32
 static volatile LONG g_running = 1;
@@ -100,6 +113,8 @@ typedef struct {
 
     bool                    reload_requested;
     bool                    rollback_requested;
+    bool                    restart_probing;
+    bool                    restart_requested;
 
     bool                    pending_confirm;
     uint32_t                confirm_timeout_sec;
@@ -110,6 +125,25 @@ typedef struct {
 } agent_reload_ctx_t;
 
 static agent_reload_ctx_t g_rl;
+
+typedef struct {
+    pal_mutex_t      *mu;
+    pal_thread_t     *thread;
+    pal_atomic_flag_t cancel_flag;
+    bool              done;
+    bool              ok;
+    int               err_code;
+    uint64_t          ch_id;
+    char              req_id[65];
+    bool              force;
+    bool              win_service_mode;
+    int               saved_argc;
+    char            **saved_argv;
+    char              exe_path[1024];
+    char              err_msg[OPSLET_MAX_ERR_MSG_LEN + 1u];
+} agent_restart_probe_t;
+
+static agent_restart_probe_t g_restart_probe;
 
 /* Handle SIGINT/SIGTERM by clearing g_running for orderly event-loop shutdown. */
 static void signal_handler(int signo) {
@@ -141,6 +175,11 @@ static void install_signal_handlers(void) {
 
     sa.sa_handler = sighup_handler;
     (void) sigaction(SIGHUP, &sa, NULL);
+
+    /* Ensure SIGCHLD is at SIG_DFL so waitpid() inside pal_run_probe() never
+     * hits ECHILD if a parent supervisor started opslet with SIGCHLD ignored. */
+    sa.sa_handler = SIG_DFL;
+    (void) sigaction(SIGCHLD, &sa, NULL);
 #endif
 }
 
@@ -212,6 +251,360 @@ static void format_rpc_err_msg(const char *raw, char *out, size_t cap) {
     snprintf(out, cap, "%.*s", (int) (cap - 1u), raw);
 }
 
+/* Extract the first non-empty line from probe stderr, sanitize control bytes,
+ * and bound it to the protocol error message limit. */
+static void extract_probe_err_line(const char *raw, char *out, size_t cap) {
+    char line[384];
+    const char *p = raw;
+    size_t len = 0u;
+
+    if (out == NULL || cap == 0u) {
+        return;
+    }
+    out[0] = '\0';
+    if (p == NULL) {
+        return;
+    }
+    while (*p == '\r' || *p == '\n' || *p == ' ' || *p == '\t') {
+        p++;
+    }
+    if (*p == '\0') {
+        return;
+    }
+    while (p[len] != '\0' && p[len] != '\r' && p[len] != '\n' && len + 1u < sizeof(line)) {
+        line[len] = p[len];
+        len++;
+    }
+    while (len > 0u && (line[len - 1u] == ' ' || line[len - 1u] == '\t')) {
+        len--;
+    }
+    line[len] = '\0';
+    opslet_log_sanitize_inplace(line, len);
+    format_rpc_err_msg(line, out, cap);
+}
+
+static const char *agent_restart_mode_name(bool win_service_mode) {
+#ifdef _WIN32
+    return win_service_mode ? "win_service" : "win_spawn";
+#else
+    (void) win_service_mode;
+    return "execv";
+#endif
+}
+
+static void restart_probe_worker(void *arg) {
+    agent_restart_probe_t *p = (agent_restart_probe_t *) arg;
+    const char **probe_argv = NULL;
+    size_t argc_count;
+    int i;
+    char out_buf[2048];
+    char err_buf[1024];
+    char probe_err[256];
+    int exit_code = -1;
+    int rc;
+    bool ok = false;
+    int err_code = OPSLET_ERR_BAD_REQUEST;
+    char final_err[OPSLET_MAX_ERR_MSG_LEN + 1u];
+
+    final_err[0] = '\0';
+
+    /* 1. Build [exe_path, "--check-config", saved_argv[1..], NULL] preserving
+     * all original arguments verbatim so values like "--token -V" stay intact. */
+    argc_count = (p->saved_argc > 1) ? (size_t) (p->saved_argc - 1) : 0u;
+    probe_argv = (const char **) calloc(argc_count + 3u, sizeof(const char *));
+    if (probe_argv == NULL) {
+        err_code = OPSLET_ERR_INTERNAL_ERROR;
+        snprintf(final_err, sizeof(final_err), "out of memory allocating probe arguments");
+        goto finish;
+    }
+    probe_argv[0] = p->exe_path;
+    probe_argv[1] = "--check-config";
+    for (i = 1; i < p->saved_argc; i++) {
+        probe_argv[1 + i] = p->saved_argv[i];
+    }
+    probe_argv[2u + argc_count] = NULL;
+
+    rc = pal_run_probe(p->exe_path, probe_argv, RESTART_PROBE_CONFIG_TIMEOUT_MS,
+                       &p->cancel_flag,
+                       out_buf, sizeof(out_buf), err_buf, sizeof(err_buf),
+                       &exit_code, probe_err, sizeof(probe_err));
+    free(probe_argv);
+    probe_argv = NULL;
+
+    if (rc == PAL_PROBE_CANCELED) {
+        snprintf(final_err, sizeof(final_err), "restart canceled by shutdown");
+        goto finish;
+    }
+    if (rc == PAL_PROBE_TIMEOUT) {
+        snprintf(final_err, sizeof(final_err), "target binary --check-config timed out");
+        goto finish;
+    }
+    if (rc != PAL_PROBE_OK) {
+        extract_probe_err_line(probe_err, final_err, sizeof(final_err));
+        if (final_err[0] == '\0') {
+            snprintf(final_err, sizeof(final_err), "failed to execute target binary for preflight");
+        }
+        goto finish;
+    }
+    if (exit_code != 0) {
+        extract_probe_err_line(err_buf, final_err, sizeof(final_err));
+        if (final_err[0] == '\0') {
+            snprintf(final_err, sizeof(final_err),
+                     "target binary --check-config failed (exit %d)", exit_code);
+        }
+        goto finish;
+    }
+
+#ifdef _WIN32
+    if (p->win_service_mode) {
+        const char *help_argv[3];
+        char scm_err[256];
+
+        /* 2a. Verify target binary supports --win-service. */
+        help_argv[0] = p->exe_path;
+        help_argv[1] = "--help";
+        help_argv[2] = NULL;
+        out_buf[0] = '\0';
+        err_buf[0] = '\0';
+        probe_err[0] = '\0';
+        exit_code = -1;
+
+        rc = pal_run_probe(p->exe_path, help_argv, RESTART_PROBE_HELP_TIMEOUT_MS,
+                           &p->cancel_flag,
+                           out_buf, sizeof(out_buf), err_buf, sizeof(err_buf),
+                           &exit_code, probe_err, sizeof(probe_err));
+        if (rc == PAL_PROBE_CANCELED) {
+            snprintf(final_err, sizeof(final_err), "restart canceled by shutdown");
+            goto finish;
+        }
+        if (rc != PAL_PROBE_OK || exit_code != 0 || strstr(out_buf, "--win-service") == NULL) {
+            snprintf(final_err, sizeof(final_err),
+                     "target binary does not support --win-service");
+            goto finish;
+        }
+
+        /* 2b. Verify Windows SCM service is enabled and configured for non-zero restart. */
+        if (pal_flag_get(&p->cancel_flag)) {
+            snprintf(final_err, sizeof(final_err), "restart canceled by shutdown");
+            goto finish;
+        }
+        scm_err[0] = '\0';
+        if (win_service_check_restart_ready(scm_err, sizeof(scm_err)) != 0) {
+            extract_probe_err_line(scm_err, final_err, sizeof(final_err));
+            if (final_err[0] == '\0') {
+                snprintf(final_err, sizeof(final_err),
+                         "Windows Service recovery policy is not ready for remote restart");
+            }
+            goto finish;
+        }
+    }
+#endif
+
+    ok = true;
+
+finish:
+    pal_mutex_lock(p->mu);
+    p->ok = ok;
+    p->err_code = err_code;
+    (void) opslet_str_copy(p->err_msg, sizeof(p->err_msg), final_err);
+    p->done = true;
+    pal_mutex_unlock(p->mu);
+}
+
+static void agent_restart_probe_cancel_and_join(void) {
+    if (!g_rl.restart_probing) {
+        return;
+    }
+    pal_flag_set(&g_restart_probe.cancel_flag);
+    if (g_restart_probe.thread != NULL) {
+        (void) pal_thread_join(g_restart_probe.thread);
+        g_restart_probe.thread = NULL;
+    }
+    if (g_restart_probe.mu != NULL) {
+        pal_mutex_destroy(g_restart_probe.mu);
+        g_restart_probe.mu = NULL;
+    }
+    g_rl.restart_probing = false;
+}
+
+static int handle_restart_req_cb(uint64_t ch_id,
+                                 const char *req_id,
+                                 bool force,
+                                 int *out_err_code,
+                                 char *err_buf,
+                                 size_t err_cap) {
+    uint32_t active_tasks;
+    uint32_t active_xfers;
+
+    if (g_rl.restart_probing || g_rl.draining ||
+        g_rl.reload_requested || g_rl.rollback_requested || g_rl.restart_requested) {
+        *out_err_code = OPSLET_ERR_BUSY;
+        snprintf(err_buf, err_cap, "reload or restart already in progress");
+        return -1;
+    }
+    if (g_rl.pending_confirm) {
+        *out_err_code = OPSLET_ERR_CONFLICT;
+        snprintf(err_buf, err_cap, "previous reload awaiting confirmation");
+        return -1;
+    }
+
+    active_tasks = dispatcher_active_tasks();
+    active_xfers = dispatcher_reload_busy_xfers();
+    if (!force && (active_tasks > 0u || active_xfers > 0u)) {
+        *out_err_code = OPSLET_ERR_BUSY;
+        snprintf(err_buf, err_cap,
+                 "active tasks (%u) or file transfers (%u) in progress; retry with force=true",
+                 (unsigned) active_tasks, (unsigned) active_xfers);
+        return -1;
+    }
+
+    if (g_saved_exe_path[0] == '\0') {
+        *out_err_code = OPSLET_ERR_BAD_REQUEST;
+        snprintf(err_buf, err_cap, "cached executable path unavailable");
+        return -1;
+    }
+    if (pal_path_is_executable(g_saved_exe_path) != 0) {
+        int saved_errno = errno;
+        *out_err_code = OPSLET_ERR_BAD_REQUEST;
+        snprintf(err_buf, err_cap, "target executable invalid: %s", strerror(saved_errno));
+        return -1;
+    }
+
+    memset(&g_restart_probe, 0, sizeof(g_restart_probe));
+    if (pal_mutex_init(&g_restart_probe.mu) != 0) {
+        *out_err_code = OPSLET_ERR_INTERNAL_ERROR;
+        snprintf(err_buf, err_cap, "failed to initialize restart probe mutex");
+        return -1;
+    }
+    g_restart_probe.ch_id = ch_id;
+    (void) opslet_str_copy(g_restart_probe.req_id, sizeof(g_restart_probe.req_id),
+                           req_id != NULL ? req_id : "-");
+    g_restart_probe.force = force;
+#ifdef _WIN32
+    g_restart_probe.win_service_mode = g_rl.active_cfg.win_service;
+#else
+    g_restart_probe.win_service_mode = false;
+#endif
+    g_restart_probe.saved_argc = g_rl.saved_argc;
+    g_restart_probe.saved_argv = g_rl.saved_argv;
+    (void) opslet_str_copy(g_restart_probe.exe_path, sizeof(g_restart_probe.exe_path),
+                           g_saved_exe_path);
+
+    if (pal_thread_create(&g_restart_probe.thread, restart_probe_worker, &g_restart_probe) != 0) {
+        pal_mutex_destroy(g_restart_probe.mu);
+        g_restart_probe.mu = NULL;
+        *out_err_code = OPSLET_ERR_INTERNAL_ERROR;
+        snprintf(err_buf, err_cap, "failed to start restart preflight thread");
+        return -1;
+    }
+
+    g_rl.restart_probing = true;
+    OPSLET_LOGI("agent", "restart preflight started force=%s mode=%s exe=%s",
+                force ? "true" : "false",
+                agent_restart_mode_name(g_restart_probe.win_service_mode),
+                g_saved_exe_path);
+    return 0;
+}
+
+static void agent_restart_probe_tick(void) {
+    bool done = false;
+    bool ok = false;
+    int err_code = OPSLET_ERR_BAD_REQUEST;
+    char err_msg[OPSLET_MAX_ERR_MSG_LEN + 1u];
+    uint64_t ch_id;
+    char req_id[65];
+    bool force;
+    bool win_service_mode;
+    uint32_t active_tasks;
+    uint32_t active_xfers;
+
+    if (!g_rl.restart_probing) {
+        return;
+    }
+
+    pal_mutex_lock(g_restart_probe.mu);
+    done = g_restart_probe.done;
+    if (done) {
+        ok = g_restart_probe.ok;
+        err_code = g_restart_probe.err_code;
+        (void) opslet_str_copy(err_msg, sizeof(err_msg), g_restart_probe.err_msg);
+    }
+    pal_mutex_unlock(g_restart_probe.mu);
+
+    if (!done) {
+        return;
+    }
+
+    ch_id = g_restart_probe.ch_id;
+    (void) opslet_str_copy(req_id, sizeof(req_id), g_restart_probe.req_id);
+    force = g_restart_probe.force;
+    win_service_mode = g_restart_probe.win_service_mode;
+
+    if (g_restart_probe.thread != NULL) {
+        (void) pal_thread_join(g_restart_probe.thread);
+        g_restart_probe.thread = NULL;
+    }
+    if (g_restart_probe.mu != NULL) {
+        pal_mutex_destroy(g_restart_probe.mu);
+        g_restart_probe.mu = NULL;
+    }
+    g_rl.restart_probing = false;
+
+    if (!agent_is_running()) {
+        OPSLET_LOGI("agent", "restart preflight discarded because shutdown was requested");
+        return;
+    }
+
+    if (transport_mgr_find_channel(ch_id) == NULL) {
+        OPSLET_LOGW("agent", "restart preflight finished but request channel closed; aborting restart");
+        return;
+    }
+
+    if (!ok) {
+        OPSLET_LOGW("agent", "restart preflight failed: %s",
+                    err_msg[0] != '\0' ? err_msg : "preflight failed");
+        (void) dispatcher_send_resp_err(ch_id, req_id, "sys.restart",
+                                        err_code != 0 ? err_code : OPSLET_ERR_BAD_REQUEST,
+                                        err_msg[0] != '\0' ? err_msg : "restart preflight failed");
+        return;
+    }
+
+    if (g_rl.pending_confirm) {
+        (void) dispatcher_send_resp_err(ch_id, req_id, "sys.restart",
+                                        OPSLET_ERR_CONFLICT,
+                                        "previous reload awaiting confirmation");
+        return;
+    }
+
+    active_tasks = dispatcher_active_tasks();
+    active_xfers = dispatcher_reload_busy_xfers();
+    if (!force && (active_tasks > 0u || active_xfers > 0u)) {
+        char busy_msg[OPSLET_MAX_ERR_MSG_LEN + 1u];
+        snprintf(busy_msg, sizeof(busy_msg),
+                 "active tasks (%u) or file transfers (%u) in progress; retry with force=true",
+                 (unsigned) active_tasks, (unsigned) active_xfers);
+        (void) dispatcher_send_resp_err(ch_id, req_id, "sys.restart",
+                                        OPSLET_ERR_BUSY, busy_msg);
+        return;
+    }
+
+    g_rl.draining = true;
+    g_rl.drain_start_ms = pal_time_ms();
+    g_rl.drain_quiet_since_ms = 0u;
+    g_rl.drain_saw_rev_http = false;
+    g_rl.restart_requested = true;
+
+    dispatcher_finish_restart_ok(ch_id, req_id,
+                                 agent_restart_mode_name(win_service_mode),
+                                 g_saved_exe_path,
+                                 force, active_tasks, active_xfers);
+
+    OPSLET_LOGI("agent", "restart scheduled force=%s mode=%s exe=%s",
+                force ? "true" : "false",
+                agent_restart_mode_name(win_service_mode),
+                g_saved_exe_path);
+}
+
 /* Unified four-stage config parse, semantic/DNS validation, and full-backend
  * TLS PEM dry-run validation. When err_buf == NULL, prints errors to stderr. */
 static int agent_preflight_config(int argc, char **argv,
@@ -267,9 +660,10 @@ static int handle_reload_req_cb(uint64_t ch_id,
 
     (void) ch_id;
 
-    if (g_rl.draining || g_rl.reload_requested || g_rl.rollback_requested) {
+    if (g_rl.restart_probing || g_rl.draining ||
+        g_rl.reload_requested || g_rl.rollback_requested || g_rl.restart_requested) {
         *out_err_code = OPSLET_ERR_BUSY;
-        snprintf(err_buf, err_cap, "reload already in progress");
+        snprintf(err_buf, err_cap, "reload or restart already in progress");
         return -1;
     }
     if (g_rl.pending_confirm) {
@@ -402,9 +796,13 @@ static int runtime_start(agent_runtime_t *rt,
                          const transport_tls_bundle_t *tls,
                          bool preserve_process_state,
                          bool preserve_nonce_cache,
+                         bool *out_transport_failed,
                          char *err_buf,
                          size_t err_cap) {
     memset(rt, 0, sizeof(*rt));
+    if (out_transport_failed != NULL) {
+        *out_transport_failed = false;
+    }
     if (err_buf != NULL && err_cap > 0u) {
         err_buf[0] = '\0';
     }
@@ -441,6 +839,7 @@ static int runtime_start(agent_runtime_t *rt,
         return -1;
     }
     dispatcher_set_reload_callbacks(handle_reload_req_cb, handle_reload_confirm_cb);
+    dispatcher_set_restart_callback(handle_restart_req_cb);
     sync_dispatcher_reload_status();
 
 #if OPSLET_ENABLE_EXEC
@@ -468,6 +867,9 @@ static int runtime_start(agent_runtime_t *rt,
 #endif
 
     if (transport_mgr_init(&rt->mgr, cfg, tls) != 0) {
+        if (out_transport_failed != NULL) {
+            *out_transport_failed = true;
+        }
         OPSLET_LOGE("agent", "failed to initialize transport");
         if (err_buf != NULL && err_cap > 0u) {
             char trans_buf[64];
@@ -500,8 +902,9 @@ static void handle_sighup_reload(void) {
     transport_tls_bundle_t new_tls;
     char err_msg[256];
 
-    if (g_rl.draining || g_rl.reload_requested || g_rl.rollback_requested) {
-        OPSLET_LOGW("agent", "SIGHUP reload ignored: reload already in progress");
+    if (g_rl.restart_probing || g_rl.draining ||
+        g_rl.reload_requested || g_rl.rollback_requested || g_rl.restart_requested) {
+        OPSLET_LOGW("agent", "SIGHUP reload ignored: reload or restart already in progress");
         return;
     }
     if (g_rl.pending_confirm) {
@@ -635,7 +1038,46 @@ static int agent_run_core(int argc, char **argv,
     opslet_log_init(g_rl.active_cfg.log_level);
 
     err_buf[0] = '\0';
-    if (runtime_start(&rt, &g_rl.active_cfg, &g_rl.active_tls, false, false,
+#ifdef _WIN32
+    {
+        bool has_listener = ((g_rl.active_cfg.transports &
+                              (OPSLET_TRANS_HTTP_SRV | OPSLET_TRANS_WS_SRV)) != 0u);
+        uint64_t retry_deadline = pal_time_ms() + WIN_LISTEN_RETRY_TOTAL_MS;
+        int start_rc = -1;
+        bool retried = false;
+
+        for (;;) {
+            bool transport_failed = false;
+            err_buf[0] = '\0';
+            start_rc = runtime_start(&rt, &g_rl.active_cfg, &g_rl.active_tls,
+                                     false, false, &transport_failed, err_buf, sizeof(err_buf));
+            if (start_rc == 0) {
+                break;
+            }
+            dispatcher_shutdown();
+            if (!has_listener || !transport_failed || !agent_is_running() ||
+                pal_time_ms() >= retry_deadline) {
+                break;
+            }
+            if (!retried) {
+                OPSLET_LOGW("agent", "initial Windows listener bind failed; retrying up to %llu ms",
+                            (unsigned long long) WIN_LISTEN_RETRY_TOTAL_MS);
+                retried = true;
+            }
+            pal_sleep_ms(WIN_LISTEN_RETRY_STEP_MS);
+        }
+        if (start_rc != 0) {
+            if (on_error != NULL && agent_is_running()) {
+                on_error(err_buf[0] != '\0' ? err_buf : "failed to initialize agent runtime", cb_ctx);
+            }
+            transport_tls_bundle_free(&g_rl.active_tls);
+            wipe_config_all(&g_rl.active_cfg);
+            opslet_log_shutdown();
+            return agent_is_running() ? 1 : 0;
+        }
+    }
+#else
+    if (runtime_start(&rt, &g_rl.active_cfg, &g_rl.active_tls, false, false, NULL,
                       err_buf, sizeof(err_buf)) != 0) {
         if (on_error != NULL) {
             on_error(err_buf[0] != '\0' ? err_buf : "failed to initialize agent runtime", cb_ctx);
@@ -646,6 +1088,7 @@ static int agent_run_core(int argc, char **argv,
         opslet_log_shutdown();
         return 1;
     }
+#endif
 
     {
         char trans_buf[64];
@@ -670,7 +1113,7 @@ static int agent_run_core(int argc, char **argv,
 #endif
             int poll_ms = 50;
 
-            if (g_rl.draining) {
+            if (g_rl.draining || g_rl.restart_probing) {
                 poll_ms = 10;
             }
 #if OPSLET_ENABLE_EXEC
@@ -709,6 +1152,10 @@ static int agent_run_core(int argc, char **argv,
             }
 #endif
 
+            if (g_rl.restart_probing) {
+                agent_restart_probe_tick();
+            }
+
             if (g_rl.draining) {
                 bool has_rev_http = false;
                 bool tx_drained = transport_mgr_is_drained(&has_rev_http);
@@ -730,7 +1177,8 @@ static int agent_run_core(int argc, char **argv,
                 }
                 if (now_ms >= g_rl.drain_start_ms &&
                     (now_ms - g_rl.drain_start_ms) >= hard_cap) {
-                    OPSLET_LOGW("agent", "reload drain timeout reached (%llu ms); proceeding with reinit",
+                    OPSLET_LOGW("agent", "%s drain timeout reached (%llu ms); proceeding",
+                                g_rl.restart_requested ? "restart" : "reload",
                                 (unsigned long long) hard_cap);
                     break;
                 }
@@ -744,6 +1192,11 @@ static int agent_run_core(int argc, char **argv,
         }
 
         if (!agent_is_running()) {
+            g_rl.restart_requested = false;
+            break;
+        }
+
+        if (g_rl.restart_requested) {
             break;
         }
 
@@ -773,7 +1226,7 @@ static int agent_run_core(int argc, char **argv,
 
             /* Preserve existing HTTP anti-replay cache during init so immediate
              * rollback on runtime_start() failure keeps the old token's cache intact. */
-            if (runtime_start(&rt, &g_rl.active_cfg, &g_rl.active_tls, true, true,
+            if (runtime_start(&rt, &g_rl.active_cfg, &g_rl.active_tls, true, true, NULL,
                               NULL, 0u) == 0) {
                 char trans_buf[64];
                 if (!token_same) {
@@ -827,7 +1280,7 @@ static int agent_run_core(int argc, char **argv,
             opslet_log_set_level(g_rl.active_cfg.log_level);
 
             err_buf[0] = '\0';
-            if (runtime_start(&rt, &g_rl.active_cfg, &g_rl.active_tls, true, true,
+            if (runtime_start(&rt, &g_rl.active_cfg, &g_rl.active_tls, true, true, NULL,
                               err_buf, sizeof(err_buf)) != 0) {
                 OPSLET_LOGE("agent", "fatal: immediate rollback initialization also failed; exiting");
                 if (on_error != NULL) {
@@ -869,7 +1322,7 @@ static int agent_run_core(int argc, char **argv,
             opslet_log_set_level(g_rl.active_cfg.log_level);
 
             err_buf[0] = '\0';
-            if (runtime_start(&rt, &g_rl.active_cfg, &g_rl.active_tls, true, true,
+            if (runtime_start(&rt, &g_rl.active_cfg, &g_rl.active_tls, true, true, NULL,
                               err_buf, sizeof(err_buf)) != 0) {
                 OPSLET_LOGE("agent", "fatal: timeout rollback initialization failed; exiting");
                 if (on_error != NULL) {
@@ -891,22 +1344,71 @@ static int agent_run_core(int argc, char **argv,
         }
     }
 
-    if (exit_code == 0) {
-        OPSLET_LOGI("agent", "shutdown requested, stopping");
-    }
+    agent_restart_probe_cancel_and_join();
 
-    runtime_teardown(&rt);
-    dispatcher_shutdown();
-    clear_pending_slot();
-    clear_rollback_slot();
-    transport_tls_bundle_free(&g_rl.active_tls);
-    wipe_config_all(&g_rl.active_cfg);
+    {
+        bool do_restart = (g_rl.restart_requested && agent_is_running());
+#ifdef _WIN32
+        bool win_service_mode = g_rl.active_cfg.win_service;
+#endif
 
-    if (exit_code == 0) {
-        OPSLET_LOGI("agent", "stopped");
+        if (do_restart) {
+            OPSLET_LOGI("agent", "restarting process via %s exe=%s",
+                        agent_restart_mode_name(
+#ifdef _WIN32
+                            win_service_mode
+#else
+                            false
+#endif
+                        ),
+                        g_saved_exe_path);
+        } else if (exit_code == 0) {
+            OPSLET_LOGI("agent", "shutdown requested, stopping");
+        }
+
+        runtime_teardown(&rt);
+        dispatcher_shutdown();
+        clear_pending_slot();
+        clear_rollback_slot();
+        transport_tls_bundle_free(&g_rl.active_tls);
+        wipe_config_all(&g_rl.active_cfg);
+
+        /* Hard invariant: external stop signal always wins over restart. */
+        if (do_restart && !agent_is_running()) {
+            OPSLET_LOGI("agent", "external stop received during restart teardown; exiting normally");
+            do_restart = false;
+        }
+
+        if (!do_restart && exit_code == 0) {
+            OPSLET_LOGI("agent", "stopped");
+        }
+        /* Safe now: every worker and probe thread has been joined above. */
+        opslet_log_shutdown();
+
+        if (do_restart) {
+#ifndef _WIN32
+            if (pal_exec_self(g_saved_exe_path, g_rl.saved_argv) != 0) {
+                fprintf(stderr, "error: execv('%s') failed: %s\n",
+                        g_saved_exe_path, strerror(errno));
+                return 1;
+            }
+            return 0;
+#else
+            if (win_service_mode) {
+                /* Return dedicated non-zero service exit code without calling on_error,
+                 * so SCM restarts the service automatically without writing an opslet Error. */
+                return OPSLET_EXIT_RESTART;
+            }
+            if (pal_spawn_self_console(g_saved_exe_path,
+                                       (const char *const *) g_rl.saved_argv) != 0) {
+                fprintf(stderr, "error: failed to spawn restarted process '%s': %s\n",
+                        g_saved_exe_path, strerror(errno));
+                return 1;
+            }
+            return 0;
+#endif
+        }
     }
-    /* Safe now: every worker thread has been joined inside the calls above. */
-    opslet_log_shutdown();
 
     return exit_code;
 }
@@ -920,6 +1422,10 @@ int main(int argc, char **argv) {
         fprintf(stderr, "error: out of memory while decoding command-line arguments\n");
         return 1;
     }
+
+    g_saved_exe_path[0] = '\0';
+    (void) pal_self_exe_path(saved_argc > 0 ? saved_argv[0] : NULL,
+                             g_saved_exe_path, sizeof(g_saved_exe_path));
 
 #ifdef _WIN32
     if (agent_prescan_win_service(saved_argc, saved_argv)) {

@@ -39,12 +39,14 @@ typedef struct {
     uint64_t                     next_event_id;
     opslet_sec_nonce_cache_t     http_nonce_cache;
     bool                         draining;
+    char                         draining_reason[32];
     uint64_t                     reload_count;
     char                         last_reload_status[24];
     bool                         pending_confirm;
     uint64_t                     confirm_deadline_ms;
     dispatcher_reload_req_cb     on_reload_req;
     dispatcher_reload_confirm_cb on_reload_confirm;
+    dispatcher_restart_req_cb    on_restart_req;
 } dispatcher_state_t;
 
 static dispatcher_state_t g_disp;
@@ -78,6 +80,7 @@ int dispatcher_init_ex(const opslet_config_t *cfg,
     }
     g_disp.cfg = cfg;
     g_disp.draining = false;
+    g_disp.draining_reason[0] = '\0';
     return 0;
 }
 
@@ -99,6 +102,10 @@ void dispatcher_set_reload_callbacks(dispatcher_reload_req_cb on_reload,
     g_disp.on_reload_confirm = on_confirm;
 }
 
+void dispatcher_set_restart_callback(dispatcher_restart_req_cb on_restart) {
+    g_disp.on_restart_req = on_restart;
+}
+
 void dispatcher_set_reload_status(uint64_t reload_count,
                                   const char *last_status,
                                   bool pending_confirm,
@@ -110,8 +117,22 @@ void dispatcher_set_reload_status(uint64_t reload_count,
     g_disp.confirm_deadline_ms = confirm_deadline_ms;
 }
 
-void dispatcher_set_draining(bool draining) {
+void dispatcher_set_draining_reason(bool draining, const char *reason) {
     g_disp.draining = draining;
+    if (draining) {
+        snprintf(g_disp.draining_reason, sizeof(g_disp.draining_reason), "%s",
+                 (reason != NULL && reason[0] != '\0') ? reason : "reload in progress");
+    } else {
+        g_disp.draining_reason[0] = '\0';
+    }
+}
+
+void dispatcher_set_draining(bool draining) {
+    dispatcher_set_draining_reason(draining, "reload in progress");
+}
+
+const char *dispatcher_draining_reason(void) {
+    return g_disp.draining_reason[0] != '\0' ? g_disp.draining_reason : "reload in progress";
 }
 
 const opslet_config_t *dispatcher_config(void) {
@@ -714,7 +735,73 @@ static void handle_sys_reload(uint64_t ch_id, const opslet_envelope_t *env) {
                                        "{\"ok\":true,\"reloading\":true}");
     }
     transport_mgr_begin_drain(ch_id);
-    g_disp.draining = true;
+    dispatcher_set_draining_reason(true, "reload in progress");
+}
+
+void dispatcher_finish_restart_ok(uint64_t ch_id,
+                                  const char *req_id,
+                                  const char *mode,
+                                  const char *executable,
+                                  bool forced,
+                                  uint32_t active_tasks,
+                                  uint32_t active_xfers) {
+    opslet_jbuf_t jb;
+    char *data;
+
+    opslet_jbuf_init(&jb);
+    (void) opslet_jbuf_append_cstr(&jb, "{\"ok\":true,\"restarting\":true,\"mode\":");
+    (void) opslet_jbuf_append_json_cstr(&jb, mode != NULL ? mode : "execv");
+    (void) opslet_jbuf_append_cstr(&jb, ",\"executable\":");
+    (void) opslet_jbuf_append_json_cstr(&jb, executable != NULL ? executable : "");
+    (void) opslet_jbuf_append_cstr(&jb, ",\"forced\":");
+    (void) opslet_jbuf_append_bool(&jb, forced);
+    (void) opslet_jbuf_append_cstr(&jb, ",\"active_tasks\":");
+    (void) opslet_jbuf_append_u64(&jb, active_tasks);
+    (void) opslet_jbuf_append_cstr(&jb, ",\"active_xfers\":");
+    (void) opslet_jbuf_append_u64(&jb, active_xfers);
+    (void) opslet_jbuf_append_char(&jb, '}');
+
+    data = opslet_jbuf_detach(&jb, NULL);
+    transport_mgr_mark_close_after_reply(ch_id);
+    if (data != NULL) {
+        (void) dispatcher_send_resp_ok(ch_id, req_id, "sys.restart", data);
+        free(data);
+    } else {
+        (void) dispatcher_send_resp_ok(ch_id, req_id, "sys.restart",
+                                       "{\"ok\":true,\"restarting\":true}");
+    }
+    transport_mgr_begin_drain(ch_id);
+    dispatcher_set_draining_reason(true, "restart in progress");
+}
+
+static void handle_sys_restart(uint64_t ch_id, const opslet_envelope_t *env) {
+    bool force = false;
+    int err_code = OPSLET_ERR_INTERNAL_ERROR;
+    char err_msg[OPSLET_MAX_ERR_MSG_LEN + 1u];
+
+    if (g_disp.on_restart_req == NULL) {
+        (void) dispatcher_send_resp_err(ch_id, env->id, env->op,
+                                        OPSLET_ERR_NOT_SUPPORTED, "restart not available");
+        return;
+    }
+
+    if (env->raw_data_json != NULL && env->raw_data_len > 0u) {
+        int rc = opslet_json_get_bool(env->raw_data_json, env->raw_data_len, "force", &force);
+        if (rc != OPSLET_OK && rc != OPSLET_E_NOT_FOUND) {
+            (void) dispatcher_send_resp_err(ch_id, env->id, env->op,
+                                            OPSLET_ERR_BAD_REQUEST, "invalid force parameter");
+            return;
+        }
+    }
+
+    err_msg[0] = '\0';
+    if (g_disp.on_restart_req(ch_id, env->id, force,
+                              &err_code, err_msg, sizeof(err_msg)) != 0) {
+        (void) dispatcher_send_resp_err(ch_id, env->id, env->op, err_code,
+                                        err_msg[0] != '\0' ? err_msg : "restart rejected");
+        return;
+    }
+    /* Response is deferred until the asynchronous preflight probe finishes on the main loop. */
 }
 
 static void handle_sys_reload_confirm(uint64_t ch_id, const opslet_envelope_t *env) {
@@ -807,7 +894,7 @@ void dispatcher_handle_ctrl(uint64_t ch_id, const char *json, size_t len) {
 
     if (g_disp.draining) {
         (void) dispatcher_send_resp_err(ch_id, env.id, env.op,
-                                        OPSLET_ERR_BUSY, "reload in progress");
+                                        OPSLET_ERR_BUSY, dispatcher_draining_reason());
         opslet_envelope_free(&env);
         return;
     }
@@ -823,6 +910,8 @@ void dispatcher_handle_ctrl(uint64_t ch_id, const char *json, size_t len) {
         handle_sys_reload(ch_id, &env);
     } else if (strcmp(env.op, "sys.reload.confirm") == 0) {
         handle_sys_reload_confirm(ch_id, &env);
+    } else if (strcmp(env.op, "sys.restart") == 0) {
+        handle_sys_restart(ch_id, &env);
     } else if (strcmp(env.op, "exec.run") == 0) {
 #if OPSLET_ENABLE_EXEC
         exec_mgr_handle_run(ch_id, &env);

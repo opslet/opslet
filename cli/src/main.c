@@ -880,6 +880,42 @@ static int cmd_reload(cli_client_t *cli, const cli_args_t *args) {
     }
 }
 
+static int cmd_restart(cli_client_t *cli, const cli_args_t *args) {
+    opslet_envelope_t env;
+    cli_err_t err;
+    char req_data[64];
+    int rc;
+
+    memset(&err, 0, sizeof(err));
+    snprintf(req_data, sizeof(req_data), "{\"force\":%s}",
+             args->restart_force ? "true" : "false");
+
+    rc = cli_rpc_call(cli, "sys.restart", req_data, cli->timeout_ms, &env, &err);
+    if (rc != CLI_OK) {
+        print_error(args->json_output, err.code, err.msg);
+        return 255;
+    }
+
+    if (args->json_output) {
+        cli_printf_stdout("%s\n", env.raw_data_json != NULL ? env.raw_data_json : "{}");
+    } else {
+        char mode[32] = "";
+        char exe_path[1024] = "";
+        if (env.raw_data_json != NULL) {
+            (void) opslet_json_get_str(env.raw_data_json, env.raw_data_len,
+                                       "mode", mode, sizeof(mode));
+            (void) opslet_json_get_str(env.raw_data_json, env.raw_data_len,
+                                       "executable", exe_path, sizeof(exe_path));
+        }
+        cli_printf_stdout("restart accepted (mode=%s, executable=%s)\n",
+                          mode[0] != '\0' ? mode : "unknown",
+                          exe_path[0] != '\0' ? exe_path : "<unknown>");
+        cli_printf_stdout("wait a few seconds and run 'opsctl info' to verify the restarted agent\n");
+    }
+    opslet_envelope_free(&env);
+    return 0;
+}
+
 static int cmd_shell(cli_client_t *cli, const cli_args_t *args) {
     cli_err_t err;
     int exit_code = 0;
@@ -1009,6 +1045,9 @@ int main(int argc, char **argv) {
             break;
         case CLI_CMD_RELOAD:
             exit_code = cmd_reload(&cli, &args);
+            break;
+        case CLI_CMD_RESTART:
+            exit_code = cmd_restart(&cli, &args);
             break;
         case CLI_CMD_SHELL:
             exit_code = cmd_shell(&cli, &args);

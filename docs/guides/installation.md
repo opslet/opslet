@@ -200,13 +200,16 @@ For full configuration semantics and validation rules, see [../reference/cli-and
   /etc/init.d/opslet restart      # full process restart
   logread -e opslet
   ```
-- **Cross-platform remote reload (Linux / OpenWrt / Windows / Docker)**:
+- **Cross-platform remote reload & restart (Linux / OpenWrt / Windows / Docker)**:
   ```sh
-  # Validate config offline on the host (optional), then reload remotely with 60s rollback safety net:
+  # Config-only change (in-process, PID unchanged, 60s auto-rollback safety net):
   opsctl -H <host> -t <old_token> reload --confirm-timeout 60
-  # Verify with new settings (e.g. --encrypt or new token), then confirm to cancel rollback:
   opsctl -H <host> -t <new_token> --encrypt reload --confirm
+
+  # After replacing the binary on disk, trigger a preflighted remote restart:
+  opsctl -H <host> -t <token> restart
   ```
+  For full cross-platform binary upgrade steps (Linux `mv`/symlink switch, Windows same-volume rename + SCM recovery, two-step encryption migration, and why self-upgrade is not built in), see [Remote Upgrade Guide](./upgrade.md).
 - **Windows (Windows Service)**:
   ```powershell
   Get-Service -Name opslet

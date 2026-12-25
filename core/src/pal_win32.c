@@ -2100,4 +2100,618 @@ FILE *pal_file_open_read_reg(const char *path, bool follow_links,
     return pal_file_open_read_reg_ex(path, follow_links, out_size, out_mode, NULL);
 }
 
+void pal_flag_set(pal_atomic_flag_t *flag) {
+    if (flag != NULL) {
+        InterlockedExchange((volatile LONG *) flag, 1);
+    }
+}
+
+bool pal_flag_get(const pal_atomic_flag_t *flag) {
+    if (flag == NULL) {
+        return false;
+    }
+    return InterlockedCompareExchange((volatile LONG *) flag, 0, 0) != 0;
+}
+
+void pal_sleep_ms(uint32_t ms) {
+    if (ms > 0u) {
+        Sleep((DWORD) ms);
+    }
+}
+
+static bool pal_win_append_wchars(wchar_t **buf, size_t *len, size_t *cap,
+                                  const wchar_t *src, size_t count) {
+    if (*len + count + 1u > *cap) {
+        size_t new_cap = (*cap == 0u) ? 256u : (*cap * 2u);
+        wchar_t *nb;
+        while (new_cap < *len + count + 1u) {
+            if (new_cap > ((size_t) 1u << 20)) {
+                return false;
+            }
+            new_cap *= 2u;
+        }
+        nb = (wchar_t *) malloc(new_cap * sizeof(wchar_t));
+        if (nb == NULL) {
+            return false;
+        }
+        if (*buf != NULL) {
+            if (*len > 0u) {
+                memcpy(nb, *buf, (*len) * sizeof(wchar_t));
+            }
+            opslet_sec_wipe(*buf, (*cap) * sizeof(wchar_t));
+            free(*buf);
+        }
+        *buf = nb;
+        *cap = new_cap;
+    }
+    if (count > 0u) {
+        memcpy((*buf) + *len, src, count * sizeof(wchar_t));
+        *len += count;
+    }
+    (*buf)[*len] = L'\0';
+    return true;
+}
+
+static bool pal_win_append_wchar(wchar_t **buf, size_t *len, size_t *cap, wchar_t ch) {
+    return pal_win_append_wchars(buf, len, cap, &ch, 1u);
+}
+
+/* Append argv[0] per Windows command-line rules: wrap in quotes without
+ * doubling backslashes (Win32 argv[0] does not treat backslash as an escape). */
+static bool pal_win_append_argv0(wchar_t **buf, size_t *len, size_t *cap, const wchar_t *arg0) {
+    size_t slen = wcslen(arg0);
+    if (!pal_win_append_wchar(buf, len, cap, L'"')) {
+        return false;
+    }
+    if (!pal_win_append_wchars(buf, len, cap, arg0, slen)) {
+        return false;
+    }
+    return pal_win_append_wchar(buf, len, cap, L'"');
+}
+
+/* Append argv[1..] per standard MSVC CommandLineToArgvW rules. */
+static bool pal_win_append_argv_item(wchar_t **buf, size_t *len, size_t *cap, const wchar_t *arg) {
+    size_t i;
+    size_t slen = wcslen(arg);
+    bool needs_quote = (slen == 0u);
+    size_t bs_count = 0u;
+
+    for (i = 0u; i < slen; i++) {
+        if (arg[i] == L' ' || arg[i] == L'\t' || arg[i] == L'"') {
+            needs_quote = true;
+            break;
+        }
+    }
+    if (!needs_quote) {
+        return pal_win_append_wchars(buf, len, cap, arg, slen);
+    }
+
+    if (!pal_win_append_wchar(buf, len, cap, L'"')) {
+        return false;
+    }
+    for (i = 0u; i < slen; i++) {
+        if (arg[i] == L'\\') {
+            bs_count++;
+        } else if (arg[i] == L'"') {
+            size_t k;
+            for (k = 0u; k < bs_count * 2u + 1u; k++) {
+                if (!pal_win_append_wchar(buf, len, cap, L'\\')) {
+                    return false;
+                }
+            }
+            if (!pal_win_append_wchar(buf, len, cap, L'"')) {
+                return false;
+            }
+            bs_count = 0u;
+        } else {
+            size_t k;
+            for (k = 0u; k < bs_count; k++) {
+                if (!pal_win_append_wchar(buf, len, cap, L'\\')) {
+                    return false;
+                }
+            }
+            bs_count = 0u;
+            if (!pal_win_append_wchar(buf, len, cap, arg[i])) {
+                return false;
+            }
+        }
+    }
+    for (i = 0u; i < bs_count * 2u; i++) {
+        if (!pal_win_append_wchar(buf, len, cap, L'\\')) {
+            return false;
+        }
+    }
+    return pal_win_append_wchar(buf, len, cap, L'"');
+}
+
+/* Build a writable UTF-16 command line from exe_path and argv (no SHELL32.dll).
+ * Caller MUST wipe *out_cap_bytes with opslet_sec_wipe() before freeing. */
+static wchar_t *pal_build_win_cmdline_w(const char *exe_path,
+                                        const char *const *argv,
+                                        size_t *out_cap_bytes) {
+    wchar_t *buf = NULL;
+    size_t len = 0u;
+    size_t cap = 0u;
+    wchar_t *w0 = NULL;
+    size_t i;
+
+    if (out_cap_bytes != NULL) {
+        *out_cap_bytes = 0u;
+    }
+    if (exe_path == NULL || exe_path[0] == '\0') {
+        return NULL;
+    }
+    w0 = pal_utf8_to_wide(exe_path);
+    if (w0 == NULL) {
+        return NULL;
+    }
+    if (!pal_win_append_argv0(&buf, &len, &cap, w0)) {
+        free(w0);
+        if (buf != NULL) {
+            opslet_sec_wipe(buf, cap * sizeof(wchar_t));
+            free(buf);
+        }
+        return NULL;
+    }
+    free(w0);
+
+    if (argv != NULL && argv[0] != NULL) {
+        for (i = 1u; argv[i] != NULL; i++) {
+            wchar_t *wi = pal_utf8_to_wide(argv[i]);
+            bool ok;
+            if (wi == NULL) {
+                if (buf != NULL) {
+                    opslet_sec_wipe(buf, cap * sizeof(wchar_t));
+                    free(buf);
+                }
+                return NULL;
+            }
+            ok = pal_win_append_wchar(&buf, &len, &cap, L' ') &&
+                 pal_win_append_argv_item(&buf, &len, &cap, wi);
+            opslet_sec_wipe(wi, (wcslen(wi) + 1u) * sizeof(wchar_t));
+            free(wi);
+            if (!ok) {
+                if (buf != NULL) {
+                    opslet_sec_wipe(buf, cap * sizeof(wchar_t));
+                    free(buf);
+                }
+                return NULL;
+            }
+        }
+    }
+
+    if (out_cap_bytes != NULL) {
+        *out_cap_bytes = cap * sizeof(wchar_t);
+    }
+    return buf;
+}
+
+int pal_self_exe_path(const char *argv0, char *out, size_t out_cap) {
+    DWORD cap = 260u;
+    wchar_t *wbuf = NULL;
+    wchar_t *norm;
+    int rc;
+
+    (void) argv0;
+    if (out == NULL || out_cap == 0u) {
+        errno = EINVAL;
+        return -1;
+    }
+    out[0] = '\0';
+
+    for (;;) {
+        DWORD got;
+        wbuf = (wchar_t *) calloc((size_t) cap, sizeof(wchar_t));
+        if (wbuf == NULL) {
+            errno = ENOMEM;
+            return -1;
+        }
+        got = GetModuleFileNameW(NULL, wbuf, cap);
+        if (got == 0u) {
+            DWORD err = GetLastError();
+            free(wbuf);
+            errno = pal_map_win_err(err);
+            return -1;
+        }
+        if (got < cap - 1u) {
+            wbuf[got] = L'\0';
+            break;
+        }
+        free(wbuf);
+        wbuf = NULL;
+        if (cap >= 32768u) {
+            errno = ENAMETOOLONG;
+            return -1;
+        }
+        cap *= 2u;
+    }
+
+    norm = wbuf;
+    if (wcsncmp(norm, L"\\\\?\\UNC\\", 8) == 0) {
+        /* Only strip long-path prefix when resulting path fits within MAX_PATH. */
+        if (wcslen(norm + 6) < (size_t) MAX_PATH) {
+            norm += 6;
+            norm[0] = L'\\';
+        }
+    } else if (wcsncmp(norm, L"\\\\?\\", 4) == 0 &&
+               norm[4] != L'\0' && norm[5] == L':') {
+        if (wcslen(norm + 4) < (size_t) MAX_PATH) {
+            norm += 4;
+        }
+    }
+    if (norm[0] >= L'a' && norm[0] <= L'z' && norm[1] == L':') {
+        norm[0] = (wchar_t) (norm[0] - L'a' + L'A');
+    }
+
+    rc = pal_wide_to_utf8(norm, out, out_cap);
+    free(wbuf);
+    return rc;
+}
+
+int pal_path_is_executable(const char *path) {
+    pal_stat_t st;
+    if (path == NULL || path[0] == '\0') {
+        errno = EINVAL;
+        return -1;
+    }
+    if (pal_path_stat(path, true, &st) != 0) {
+        return -1;
+    }
+    if (!st.is_reg) {
+        errno = st.is_dir ? EISDIR : EACCES;
+        return -1;
+    }
+    return 0;
+}
+
+static bool pal_win_drain_pipe_nonblock(HANDLE h, char *dst, size_t cap, size_t *pos) {
+    bool read_any = false;
+    int iter;
+    if (h == NULL || h == INVALID_HANDLE_VALUE) {
+        return false;
+    }
+    /* Bounded per-tick drain (<=16 KiB) so continuous writers cannot starve
+     * deadline_ms or cancel_flag checks in the outer loop. */
+    for (iter = 0; iter < 32; iter++) {
+        DWORD avail = 0u;
+        char chunk[512];
+        DWORD to_read;
+        DWORD nread = 0u;
+        if (!PeekNamedPipe(h, NULL, 0, NULL, &avail, NULL)) {
+            break;
+        }
+        if (avail == 0u) {
+            break;
+        }
+        to_read = (avail > (DWORD) sizeof(chunk)) ? (DWORD) sizeof(chunk) : avail;
+        if (!ReadFile(h, chunk, to_read, &nread, NULL) || nread == 0u) {
+            break;
+        }
+        read_any = true;
+        if (dst != NULL && cap > 0u && pos != NULL && *pos < cap - 1u) {
+            size_t space = (cap - 1u) - *pos;
+            size_t take = ((size_t) nread < space) ? (size_t) nread : space;
+            memcpy(dst + *pos, chunk, take);
+            *pos += take;
+            dst[*pos] = '\0';
+        }
+    }
+    return read_any;
+}
+
+int pal_run_probe(const char *exe_path,
+                  const char *const *argv,
+                  uint32_t timeout_ms,
+                  const pal_atomic_flag_t *cancel_flag,
+                  char *stdout_buf, size_t stdout_cap,
+                  char *stderr_buf, size_t stderr_cap,
+                  int *out_exit_code,
+                  char *err_buf, size_t err_cap) {
+    wchar_t *exe_w = NULL;
+    wchar_t *cmdline = NULL;
+    size_t cmdline_bytes = 0u;
+    SECURITY_ATTRIBUTES sa;
+    HANDLE in_rd = NULL;
+    HANDLE out_rd = NULL, out_wr = NULL;
+    HANDLE err_rd = NULL, err_wr = NULL;
+    HANDLE job = NULL;
+    JOBOBJECT_EXTENDED_LIMIT_INFORMATION jeli;
+    SIZE_T attr_size = 0;
+    LPPROC_THREAD_ATTRIBUTE_LIST attr_list = NULL;
+    HANDLE inherit_list[3];
+    STARTUPINFOEXW siex;
+    PROCESS_INFORMATION pi;
+    DWORD create_flags = CREATE_NO_WINDOW | CREATE_SUSPENDED | EXTENDED_STARTUPINFO_PRESENT;
+    uint32_t eff_timeout_ms = (timeout_ms > 0u) ? timeout_ms : 10000u;
+    uint64_t deadline_ms;
+    size_t out_pos = 0u;
+    size_t err_pos = 0u;
+    int rc = PAL_PROBE_ERR;
+    int fail_errno = EIO;
+
+    memset(&pi, 0, sizeof(pi));
+    if (stdout_buf != NULL && stdout_cap > 0u) {
+        stdout_buf[0] = '\0';
+    }
+    if (stderr_buf != NULL && stderr_cap > 0u) {
+        stderr_buf[0] = '\0';
+    }
+    if (err_buf != NULL && err_cap > 0u) {
+        err_buf[0] = '\0';
+    }
+    if (out_exit_code != NULL) {
+        *out_exit_code = -1;
+    }
+
+    if (exe_path == NULL || exe_path[0] == '\0' || argv == NULL || argv[0] == NULL) {
+        errno = EINVAL;
+        if (err_buf != NULL && err_cap > 0u) {
+            snprintf(err_buf, err_cap, "invalid probe arguments");
+        }
+        return PAL_PROBE_ERR;
+    }
+
+    if (pal_flag_get(cancel_flag)) {
+        if (err_buf != NULL && err_cap > 0u) {
+            snprintf(err_buf, err_cap, "probe canceled");
+        }
+        return PAL_PROBE_CANCELED;
+    }
+
+    exe_w = pal_utf8_to_wide(exe_path);
+    cmdline = pal_build_win_cmdline_w(exe_path, argv, &cmdline_bytes);
+    if (exe_w == NULL || cmdline == NULL) {
+        fail_errno = ENOMEM;
+        if (err_buf != NULL && err_cap > 0u) {
+            snprintf(err_buf, err_cap, "failed to encode probe command line");
+        }
+        goto cleanup;
+    }
+
+    memset(&sa, 0, sizeof(sa));
+    sa.nLength = sizeof(sa);
+    sa.bInheritHandle = TRUE;
+
+    in_rd = CreateFileW(L"NUL", GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE,
+                        &sa, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+    if (in_rd == INVALID_HANDLE_VALUE) {
+        in_rd = NULL;
+        fail_errno = pal_map_win_err(GetLastError());
+        if (err_buf != NULL && err_cap > 0u) {
+            snprintf(err_buf, err_cap, "failed to open NUL device");
+        }
+        goto cleanup;
+    }
+
+    if (!CreatePipe(&out_rd, &out_wr, &sa, 0) ||
+        !CreatePipe(&err_rd, &err_wr, &sa, 0)) {
+        fail_errno = pal_map_win_err(GetLastError());
+        if (err_buf != NULL && err_cap > 0u) {
+            snprintf(err_buf, err_cap, "failed to create probe pipes");
+        }
+        goto cleanup;
+    }
+    (void) SetHandleInformation(out_rd, HANDLE_FLAG_INHERIT, 0);
+    (void) SetHandleInformation(err_rd, HANDLE_FLAG_INHERIT, 0);
+
+    job = CreateJobObjectW(NULL, NULL);
+    if (job != NULL) {
+        memset(&jeli, 0, sizeof(jeli));
+        jeli.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+        (void) SetInformationJobObject(job, JobObjectExtendedLimitInformation, &jeli, sizeof(jeli));
+    }
+
+    InitializeProcThreadAttributeList(NULL, 1, 0, &attr_size);
+    if (attr_size == 0) {
+        fail_errno = pal_map_win_err(GetLastError());
+        goto cleanup;
+    }
+    attr_list = (LPPROC_THREAD_ATTRIBUTE_LIST) malloc(attr_size);
+    if (attr_list == NULL || !InitializeProcThreadAttributeList(attr_list, 1, 0, &attr_size)) {
+        fail_errno = (attr_list == NULL) ? ENOMEM : pal_map_win_err(GetLastError());
+        free(attr_list);
+        attr_list = NULL;
+        goto cleanup;
+    }
+    inherit_list[0] = in_rd;
+    inherit_list[1] = out_wr;
+    inherit_list[2] = err_wr;
+    if (!UpdateProcThreadAttribute(attr_list, 0, PROC_THREAD_ATTRIBUTE_HANDLE_LIST,
+                                   inherit_list, sizeof(inherit_list), NULL, NULL)) {
+        fail_errno = pal_map_win_err(GetLastError());
+        goto cleanup;
+    }
+
+    memset(&siex, 0, sizeof(siex));
+    siex.StartupInfo.cb = sizeof(siex);
+    siex.StartupInfo.dwFlags = STARTF_USESTDHANDLES;
+    siex.StartupInfo.hStdInput = in_rd;
+    siex.StartupInfo.hStdOutput = out_wr;
+    siex.StartupInfo.hStdError = err_wr;
+    siex.lpAttributeList = attr_list;
+
+    if (!CreateProcessW(exe_w, cmdline, NULL, NULL, TRUE,
+                        create_flags, NULL, NULL, &siex.StartupInfo, &pi)) {
+        DWORD werr = GetLastError();
+        fail_errno = pal_map_win_err(werr);
+        if (err_buf != NULL && err_cap > 0u) {
+            snprintf(err_buf, err_cap, "CreateProcessW failed (error %lu)", (unsigned long) werr);
+        }
+        goto cleanup;
+    }
+
+    if (job != NULL && !AssignProcessToJobObject(job, pi.hProcess)) {
+        PROCESS_INFORMATION pi2;
+        size_t cmdline2_bytes = 0u;
+        wchar_t *cmdline2 = pal_build_win_cmdline_w(exe_path, argv, &cmdline2_bytes);
+        memset(&pi2, 0, sizeof(pi2));
+        if (cmdline2 != NULL &&
+            CreateProcessW(exe_w, cmdline2, NULL, NULL, TRUE,
+                           create_flags | CREATE_BREAKAWAY_FROM_JOB,
+                           NULL, NULL, &siex.StartupInfo, &pi2)) {
+            if (AssignProcessToJobObject(job, pi2.hProcess)) {
+                (void) TerminateProcess(pi.hProcess, 1);
+                CloseHandle(pi.hThread);
+                CloseHandle(pi.hProcess);
+                pi = pi2;
+            } else {
+                (void) TerminateProcess(pi2.hProcess, 1);
+                CloseHandle(pi2.hThread);
+                CloseHandle(pi2.hProcess);
+                pal_close_handle(&job);
+            }
+        } else {
+            pal_close_handle(&job);
+        }
+        if (cmdline2 != NULL) {
+            opslet_sec_wipe(cmdline2, cmdline2_bytes);
+            free(cmdline2);
+        }
+    }
+
+    /* Wipe plaintext command line immediately after CreateProcessW. */
+    opslet_sec_wipe(cmdline, cmdline_bytes);
+    free(cmdline);
+    cmdline = NULL;
+    cmdline_bytes = 0u;
+
+    ResumeThread(pi.hThread);
+    pal_close_handle(&pi.hThread);
+    pal_close_handle(&in_rd);
+    pal_close_handle(&out_wr);
+    pal_close_handle(&err_wr);
+
+    deadline_ms = pal_time_ms() + (uint64_t) eff_timeout_ms;
+
+    for (;;) {
+        bool read_any = false;
+        DWORD wait_rc;
+
+        read_any |= pal_win_drain_pipe_nonblock(out_rd, stdout_buf, stdout_cap, &out_pos);
+        read_any |= pal_win_drain_pipe_nonblock(err_rd, stderr_buf, stderr_cap, &err_pos);
+
+        if (pal_flag_get(cancel_flag)) {
+            if (job != NULL) {
+                (void) TerminateJobObject(job, 137);
+            }
+            (void) TerminateProcess(pi.hProcess, 137);
+            (void) WaitForSingleObject(pi.hProcess, 1000);
+            rc = PAL_PROBE_CANCELED;
+            if (err_buf != NULL && err_cap > 0u) {
+                snprintf(err_buf, err_cap, "probe canceled");
+            }
+            goto cleanup;
+        }
+
+        wait_rc = WaitForSingleObject(pi.hProcess, 0);
+        if (wait_rc == WAIT_OBJECT_0) {
+            DWORD code = 1u;
+            if (GetExitCodeProcess(pi.hProcess, &code)) {
+                if (out_exit_code != NULL) {
+                    *out_exit_code = (int) code;
+                }
+            }
+            /* Terminate any remaining descendant holding pipe write ends before tail drain. */
+            if (job != NULL) {
+                (void) TerminateJobObject(job, 137);
+            }
+            (void) pal_win_drain_pipe_nonblock(out_rd, stdout_buf, stdout_cap, &out_pos);
+            (void) pal_win_drain_pipe_nonblock(err_rd, stderr_buf, stderr_cap, &err_pos);
+            rc = PAL_PROBE_OK;
+            goto cleanup;
+        }
+
+        if (pal_time_ms() >= deadline_ms) {
+            if (job != NULL) {
+                (void) TerminateJobObject(job, 137);
+            }
+            (void) TerminateProcess(pi.hProcess, 137);
+            (void) WaitForSingleObject(pi.hProcess, 1000);
+            fail_errno = ETIMEDOUT;
+            rc = PAL_PROBE_TIMEOUT;
+            if (err_buf != NULL && err_cap > 0u) {
+                snprintf(err_buf, err_cap, "probe timed out after %u ms",
+                         (unsigned) eff_timeout_ms);
+            }
+            goto cleanup;
+        }
+
+        if (!read_any) {
+            Sleep(15);
+        }
+    }
+
+cleanup:
+    if (attr_list != NULL) {
+        DeleteProcThreadAttributeList(attr_list);
+        free(attr_list);
+    }
+    if (cmdline != NULL) {
+        opslet_sec_wipe(cmdline, cmdline_bytes);
+        free(cmdline);
+    }
+    free(exe_w);
+    pal_close_handle(&in_rd);
+    pal_close_handle(&out_rd);
+    pal_close_handle(&out_wr);
+    pal_close_handle(&err_rd);
+    pal_close_handle(&err_wr);
+    pal_close_handle(&pi.hThread);
+    pal_close_handle(&pi.hProcess);
+    pal_close_handle(&job);
+    if (rc != PAL_PROBE_OK) {
+        errno = fail_errno;
+    }
+    return rc;
+}
+
+int pal_spawn_self_console(const char *exe_path, const char *const *argv) {
+    wchar_t *exe_w = NULL;
+    wchar_t *cmdline = NULL;
+    size_t cmdline_bytes = 0u;
+    STARTUPINFOW si;
+    PROCESS_INFORMATION pi;
+    DWORD err = 0u;
+    BOOL ok;
+
+    if (exe_path == NULL || exe_path[0] == '\0') {
+        errno = EINVAL;
+        return -1;
+    }
+    exe_w = pal_utf8_to_wide(exe_path);
+    cmdline = pal_build_win_cmdline_w(exe_path, argv, &cmdline_bytes);
+    if (exe_w == NULL || cmdline == NULL) {
+        if (cmdline != NULL) {
+            opslet_sec_wipe(cmdline, cmdline_bytes);
+            free(cmdline);
+        }
+        free(exe_w);
+        errno = ENOMEM;
+        return -1;
+    }
+
+    memset(&si, 0, sizeof(si));
+    si.cb = sizeof(si);
+    memset(&pi, 0, sizeof(pi));
+
+    ok = CreateProcessW(exe_w, cmdline, NULL, NULL, FALSE,
+                        CREATE_NEW_CONSOLE | CREATE_NEW_PROCESS_GROUP,
+                        NULL, NULL, &si, &pi);
+    if (!ok) {
+        err = GetLastError();
+    }
+
+    opslet_sec_wipe(cmdline, cmdline_bytes);
+    free(cmdline);
+    free(exe_w);
+
+    if (!ok) {
+        errno = pal_map_win_err(err);
+        return -1;
+    }
+    CloseHandle(pi.hThread);
+    CloseHandle(pi.hProcess);
+    return 0;
+}
+
 #endif /* _WIN32 */

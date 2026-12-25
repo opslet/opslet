@@ -200,13 +200,16 @@ curl -fsSL https://github.com/opslet/opslet/releases/latest/download/install.sh 
   /etc/init.d/opslet restart      # 完整重启进程
   logread -e opslet
   ```
-- **跨平台统一远程热重载（Linux / OpenWrt / Windows / 容器）**：
+- **跨平台统一远程热重载与远程重启（Linux / OpenWrt / Windows / 容器）**：
   ```sh
-  # 修改配置后发起带 60 秒自动回滚保护的远程热重载：
+  # 仅修改配置（进程内热重载，PID 不变，带 60 秒自动回滚保护）：
   opsctl -H <host> -t <old_token> reload --confirm-timeout 60
-  # 用新配置（如 --encrypt 或新 token）验证连通性后显式确认，取消回滚：
   opsctl -H <host> -t <new_token> --encrypt reload --confirm
+
+  # 替换磁盘上的二进制后，触发带预检的远程重启：
+  opsctl -H <host> -t <token> restart
   ```
+  完整跨平台二进制升级编排（Linux 原地替换与软链切换、Windows 同卷重命名与 SCM 恢复、升程序 + 开加密两步法，以及为何不内置自升级）详见 [远程升级指南](./upgrade.zh-CN.md)。
 - **Windows（Windows 服务）**：
   ```powershell
   Get-Service -Name opslet
