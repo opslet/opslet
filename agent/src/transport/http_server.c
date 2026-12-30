@@ -23,7 +23,9 @@
 #include <string.h>
 
 #define HTTP_SRV_MAX_CONNS        128u
+#define HTTP_SRV_MAX_HDR_BUF      65536u
 #define HTTP_SRV_HDR_TIMEOUT_MS   10000ULL
+#define HTTP_SRV_BODY_TIMEOUT_MS  30000ULL
 #define HTTP_SRV_IDLE_TIMEOUT_MS  60000ULL
 #define HTTP_SRV_DRAIN_TIMEOUT_MS 15000ULL
 #define HTTP_SRV_MAX_BODY_SIZE    (1024ULL * 1024ULL)
@@ -37,8 +39,10 @@ typedef struct {
     uint64_t                  created_ms;
     uint64_t                  last_active_ms;
     uint64_t                  hdr_start_ms;
+    uint64_t                  body_start_ms;
     bool                      got_hdrs;
     bool                      hdr_done;
+    bool                      preauth_ok;
 #if OPSLET_ENABLE_FILE_XFER
     file_http_conn_t         *file_ctx;
 #endif
@@ -393,11 +397,45 @@ static uint64_t parse_query_u64(const struct mg_str *query, const char *name, ui
 }
 #endif
 
+static void reply_http_auth_error(struct mg_connection *c,
+                                  const struct mg_http_message *hm,
+                                  opslet_sec_http_rc_t auth_rc,
+                                  const opslet_sec_http_req_ctx_t *req_ctx,
+                                  bool close_conn) {
+    const char *emsg = (auth_rc == OPSLET_SEC_HTTP_ERR_SKEW) ? "clock skew" :
+                       (auth_rc == OPSLET_SEC_HTTP_ERR_REPLAY) ? "replayed nonce" :
+                       (auth_rc == OPSLET_SEC_HTTP_ERR_BODY_HASH) ? "content sha256 mismatch" :
+                                                                    "unauthorized";
+    const char *log_reason = (auth_rc == OPSLET_SEC_HTTP_ERR_MODE) ? "encryption mode mismatch" : emsg;
+    bool sign_401 = (auth_rc == OPSLET_SEC_HTTP_ERR_SKEW ||
+                     auth_rc == OPSLET_SEC_HTTP_ERR_REPLAY ||
+                     auth_rc == OPSLET_SEC_HTTP_ERR_BODY_HASH);
+    bool include_ts = (auth_rc == OPSLET_SEC_HTTP_ERR_SKEW);
+    size_t elen = 0u;
+    char *err;
+
+    OPSLET_LOGW("http-srv", "auth rejected conn=%llu path=%.*s status=401 reason=%s",
+                (unsigned long long) c->id,
+                hm->uri.len > 128u ? 128 : (int) hm->uri.len, hm->uri.buf, log_reason);
+    err = opslet_envelope_build_resp_err("-", "sys.auth", (int64_t) pal_wall_time_ms(),
+                                         OPSLET_ERR_UNAUTHORIZED, emsg, &elen);
+    if (err != NULL) {
+        http_server_reply_json_signed(c, 401, sign_401 ? req_ctx : NULL, include_ts,
+                                      err, elen, close_conn);
+        free(err);
+    } else {
+        mg_http_reply(c, 401, close_conn ? "Connection: close\r\n" : "", "unauthorized\n");
+        if (close_conn) {
+            c->is_draining = 1;
+        }
+    }
+}
+
 /* Route authenticated HTTP requests: CORS preflight, /v1/ws upgrade (when in
  * http+ws mode), POST /v1/rpc, GET /v1/tasks/{id}/log, and GET /v1/file.
  * Streaming PUT /v1/file is intercepted earlier on MG_EV_HTTP_HDRS. */
 static void handle_http_msg(struct mg_connection *c, http_conn_state_t *st,
-                            struct mg_http_message *hm) {
+                            struct mg_http_message *hm, bool preauthed) {
     char task_id[64];
     opslet_sec_http_req_ctx_t *req_ctx = &st->rpc_req_ctx;
     opslet_sec_http_rc_t auth_rc;
@@ -430,30 +468,23 @@ static void handle_http_msg(struct mg_connection *c, http_conn_state_t *st,
     }
 
     st->has_rpc_req_ctx = false;
-    auth_rc = dispatcher_verify_http_req(hm, true, req_ctx);
-    if (auth_rc != OPSLET_SEC_HTTP_OK) {
-        const char *emsg = (auth_rc == OPSLET_SEC_HTTP_ERR_SKEW) ? "clock skew" :
-                           (auth_rc == OPSLET_SEC_HTTP_ERR_REPLAY) ? "replayed nonce" :
-                           (auth_rc == OPSLET_SEC_HTTP_ERR_BODY_HASH) ? "content sha256 mismatch" :
-                                                                        "unauthorized";
-        const char *log_reason = (auth_rc == OPSLET_SEC_HTTP_ERR_MODE) ? "encryption mode mismatch" : emsg;
-        bool sign_401 = (auth_rc == OPSLET_SEC_HTTP_ERR_SKEW ||
-                         auth_rc == OPSLET_SEC_HTTP_ERR_REPLAY ||
-                         auth_rc == OPSLET_SEC_HTTP_ERR_BODY_HASH);
-        bool include_ts = (auth_rc == OPSLET_SEC_HTTP_ERR_SKEW);
-        size_t elen = 0u;
-        char *err;
-        OPSLET_LOGW("http-srv", "auth rejected conn=%llu path=%.*s status=401 reason=%s",
-                    (unsigned long long) c->id,
-                    hm->uri.len > 128u ? 128 : (int) hm->uri.len, hm->uri.buf, log_reason);
-        err = opslet_envelope_build_resp_err("-", "sys.auth", (int64_t) pal_wall_time_ms(),
-                                                   OPSLET_ERR_UNAUTHORIZED, emsg, &elen);
-        if (err != NULL) {
-            reply_json_signed(c, 401, sign_401 ? req_ctx : NULL, include_ts, err, elen);
-            free(err);
+    if (preauthed) {
+        char body_sha[65];
+        const char *actual_sha;
+        if (hm->body.len == 0u) {
+            actual_sha = OPSLET_SEC_EMPTY_SHA256_HEX;
         } else {
-            mg_http_reply(c, 401, "", "unauthorized\n");
+            opslet_sec_sha256_hex(hm->body.buf, hm->body.len, body_sha);
+            actual_sha = body_sha;
         }
+        auth_rc = opslet_sec_ct_equal(actual_sha, req_ctx->req_content_sha256, 64u)
+                      ? OPSLET_SEC_HTTP_OK
+                      : OPSLET_SEC_HTTP_ERR_BODY_HASH;
+    } else {
+        auth_rc = dispatcher_verify_http_req(hm, true, req_ctx);
+    }
+    if (auth_rc != OPSLET_SEC_HTTP_OK) {
+        reply_http_auth_error(c, hm, auth_rc, req_ctx, false);
         return;
     }
 
@@ -710,7 +741,8 @@ static void http_server_ev_handler(struct mg_connection *c, int ev, void *ev_dat
     }
 
 #if OPSLET_ENABLE_WS_SERVER
-    if (c->is_websocket && (ev == MG_EV_WS_OPEN || ev == MG_EV_WS_MSG || ev == MG_EV_WS_CTL)) {
+    if (c->is_websocket &&
+        (ev == MG_EV_READ || ev == MG_EV_WS_OPEN || ev == MG_EV_WS_MSG || ev == MG_EV_WS_CTL)) {
         ws_server_handle_event(c, ev, ev_data);
         return;
     }
@@ -729,6 +761,8 @@ static void http_server_ev_handler(struct mg_connection *c, int ev, void *ev_dat
         bool is_chunked = false;
         int hdr_rc;
         bool is_file_put;
+        bool has_body;
+        uint64_t now_ms;
 
         if (g_hs.draining) {
             mg_http_reply(c, 503, "Connection: close\r\n", "%s\n", dispatcher_draining_reason());
@@ -738,9 +772,18 @@ static void http_server_ev_handler(struct mg_connection *c, int ev, void *ev_dat
             return;
         }
 
-        st->last_active_ms = pal_time_ms();
+        /* Mongoose re-fires MG_EV_HTTP_HDRS on every MG_EV_READ and MG_EV_POLL
+         * while waiting for the body; run header validation & pre-auth once. */
+        if (st->hdr_done) {
+            return;
+        }
+
+        now_ms = pal_time_ms();
+        st->last_active_ms = now_ms;
+        st->body_start_ms = now_ms;
         st->got_hdrs = true;
         st->hdr_done = true;
+        st->preauth_ok = false;
 
         hdr_rc = dispatcher_validate_http_headers(hm, &has_cl, &cl_val, &has_te, &is_chunked);
         if (hdr_rc != 0) {
@@ -769,11 +812,45 @@ static void http_server_ev_handler(struct mg_connection *c, int ev, void *ev_dat
         }
 #if OPSLET_ENABLE_FILE_XFER
         if (is_file_put && st->file_ctx == NULL) {
-            (void) file_http_try_start_put(c, hm, &st->file_ctx);
+            if (file_http_try_start_put(c, hm, &st->file_ctx)) {
+                return;
+            }
         }
 #endif
+        has_body = is_chunked || (has_cl && cl_val > 0u);
+        if (has_body) {
+            bool is_cors_options = false;
+            bool is_ws_uri = (mg_strcmp(hm->uri, mg_str("/v1/ws")) == 0);
+#if OPSLET_ENABLE_CORS
+            is_cors_options = (mg_strcasecmp(hm->method, mg_str("OPTIONS")) == 0);
+#endif
+            if (is_cors_options || is_ws_uri) {
+                mg_http_reply(c, 400, "Connection: close\r\n", "Bad Request\n");
+                c->is_draining = 1;
+                c->pfn = NULL;
+                c->recv.len = 0u;
+                return;
+            }
+            {
+                opslet_sec_http_rc_t auth_rc =
+                    dispatcher_verify_http_req(hm, false, &st->rpc_req_ctx);
+                if (auth_rc != OPSLET_SEC_HTTP_OK) {
+                    reply_http_auth_error(c, hm, auth_rc, &st->rpc_req_ctx, true);
+                    c->is_draining = 1;
+                    c->pfn = NULL;
+                    c->recv.len = 0u;
+                    return;
+                }
+                st->preauth_ok = true;
+            }
+        }
     } else if (ev == MG_EV_HTTP_MSG) {
         struct mg_http_message *hm = (struct mg_http_message *) ev_data;
+        bool preauthed = st->preauth_ok;
+        st->preauth_ok = false;
+        st->hdr_done = false;
+        st->hdr_start_ms = 0u;
+        st->body_start_ms = 0u;
         if (g_hs.draining) {
             mg_http_reply(c, 503, "Connection: close\r\n", "%s\n", dispatcher_draining_reason());
             c->is_draining = 1;
@@ -782,8 +859,6 @@ static void http_server_ev_handler(struct mg_connection *c, int ev, void *ev_dat
             return;
         }
         st->last_active_ms = pal_time_ms();
-        st->hdr_done = false;
-        st->hdr_start_ms = 0u;
         if (hm != NULL && hm->body.len > HTTP_SRV_MAX_BODY_SIZE) {
             OPSLET_LOGD("http-srv", "request body too large conn=%llu status=413",
                         (unsigned long long) c->id);
@@ -791,17 +866,31 @@ static void http_server_ev_handler(struct mg_connection *c, int ev, void *ev_dat
             c->is_draining = 1;
             return;
         }
-        handle_http_msg(c, st, hm);
+        handle_http_msg(c, st, hm, preauthed);
     } else if (ev == MG_EV_READ || ev == MG_EV_WRITE || ev == MG_EV_POLL || ev == MG_EV_ERROR) {
         if (ev == MG_EV_READ || ev == MG_EV_WRITE) {
+            if (ev == MG_EV_READ && !c->is_websocket && c->is_draining) {
+                c->recv.len = 0u;
+                return;
+            }
             st->last_active_ms = pal_time_ms();
             if (ev == MG_EV_READ && !c->is_websocket) {
-                if (c->is_draining) {
-                    c->recv.len = 0u;
-                    return;
-                }
                 if (!st->hdr_done && st->hdr_start_ms == 0u && c->recv.len > 0u) {
                     st->hdr_start_ms = st->last_active_ms;
+                }
+                if (!st->hdr_done && st->rpc_ch.id == 0u &&
+#if OPSLET_ENABLE_FILE_XFER
+                    st->file_ctx == NULL &&
+#endif
+                    c->recv.len > HTTP_SRV_MAX_HDR_BUF) {
+                    OPSLET_LOGD("http-srv", "request headers too large conn=%llu status=431",
+                                (unsigned long long) c->id);
+                    mg_http_reply(c, 431, "Connection: close\r\n",
+                                  "Request Header Fields Too Large\n");
+                    c->is_draining = 1;
+                    c->pfn = NULL;
+                    c->recv.len = 0u;
+                    return;
                 }
 #if OPSLET_ENABLE_FILE_XFER
                 if (st->file_ctx == NULL && c->recv.len > HTTP_SRV_MAX_BODY_SIZE + 16384u) {
@@ -854,8 +943,10 @@ static void http_server_ev_handler(struct mg_connection *c, int ev, void *ev_dat
                         c->is_closing = 1;
                     }
                 } else if (st->hdr_done) {
-                    if (now_ms >= st->last_active_ms &&
-                        (now_ms - st->last_active_ms) >= HTTP_SRV_HDR_TIMEOUT_MS) {
+                    if ((now_ms >= st->last_active_ms &&
+                         (now_ms - st->last_active_ms) >= HTTP_SRV_HDR_TIMEOUT_MS) ||
+                        (st->body_start_ms != 0u && now_ms >= st->body_start_ms &&
+                         (now_ms - st->body_start_ms) >= HTTP_SRV_BODY_TIMEOUT_MS)) {
                         OPSLET_LOGD("http-srv", "body timeout conn=%llu",
                                     (unsigned long long) c->id);
                         c->is_closing = 1;
