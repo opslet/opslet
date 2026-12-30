@@ -1898,6 +1898,11 @@ int opslet_sec_rec_seal_ex(uint8_t ver_alg, uint8_t flags, uint64_t sid, uint64_
         flags > (uint8_t) OPSLET_SEC_REC_DATA_FRAME) {
         return -1;
     }
+    if (ver_alg == OPSLET_SEC_VER_ALG_AEAD &&
+        (flags == (uint8_t) OPSLET_SEC_REC_DATA_CTRL ||
+         flags == (uint8_t) OPSLET_SEC_REC_DATA_FRAME)) {
+        return -1;
+    }
     if (payload_len > 0 && payload == NULL) {
         return -1;
     }
@@ -1976,9 +1981,11 @@ void opslet_sec_session_init(opslet_sec_session_t *sess, bool is_agent) {
 }
 
 void opslet_sec_session_set_encrypt(opslet_sec_session_t *sess, bool encrypt) {
-    if (sess != NULL) {
-        sess->encrypt = encrypt;
+    if (sess == NULL || sess->encrypt == encrypt) {
+        return;
     }
+    sess->encrypt = encrypt;
+    opslet_sec_session_reset(sess);
 }
 
 void opslet_sec_session_reset(opslet_sec_session_t *sess) {
@@ -2542,25 +2549,21 @@ opslet_sec_unwrap_rc_t opslet_sec_session_unwrap_data_ex(
     if (out_payload_len != NULL) *out_payload_len = 0;
     if (out_sid != NULL) *out_sid = 0;
 
-    if (sess == NULL || in_pkt == NULL) {
+    if (sess == NULL || in_pkt == NULL || in_len < OPSLET_SEC_OVERHEAD ||
+        in_pkt[0] != OPSLET_SEC_MAGIC0 || in_pkt[1] != OPSLET_SEC_MAGIC1) {
         return OPSLET_SEC_UNWRAP_ERR;
     }
-    if (in_len >= OPSLET_SEC_OVERHEAD &&
-        in_pkt[0] == OPSLET_SEC_MAGIC0 && in_pkt[1] == OPSLET_SEC_MAGIC1 &&
-        in_pkt[2] != opslet_sec_session_expected_ver_alg(sess)) {
+    if (in_pkt[3] != (uint8_t) OPSLET_SEC_REC_DATA_CTRL &&
+        in_pkt[3] != (uint8_t) OPSLET_SEC_REC_DATA_FRAME) {
+        return OPSLET_SEC_UNWRAP_ERR;
+    }
+    if (sec_get_u64be(in_pkt + 4u) == 0ULL || sec_get_u64be(in_pkt + 12u) == 0ULL) {
+        return OPSLET_SEC_UNWRAP_ERR;
+    }
+    if (in_pkt[2] != opslet_sec_session_expected_ver_alg(sess)) {
         return OPSLET_SEC_UNWRAP_VER_MISMATCH;
     }
     if (!opslet_sec_rec_peek(in_pkt, in_len, &hdr, &payload, &payload_len)) {
-        return OPSLET_SEC_UNWRAP_ERR;
-    }
-    if (hdr.ver_alg != opslet_sec_session_expected_ver_alg(sess)) {
-        return OPSLET_SEC_UNWRAP_VER_MISMATCH;
-    }
-    if (hdr.flags != (uint8_t) OPSLET_SEC_REC_DATA_CTRL &&
-        hdr.flags != (uint8_t) OPSLET_SEC_REC_DATA_FRAME) {
-        return OPSLET_SEC_UNWRAP_ERR;
-    }
-    if (hdr.sid == 0ULL || hdr.seq == 0ULL) {
         return OPSLET_SEC_UNWRAP_ERR;
     }
     if (out_sid != NULL) {

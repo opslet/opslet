@@ -44,7 +44,7 @@ int opslet_conf_load_file(const char *path,
                           char *err_buf, size_t err_cap);
 
 /* Typed JSON object field extraction helpers for config files.
- * Set *found = true if key exists and is non-null, false if absent/null.
+ * Set *found (if non-NULL) = true if key exists and is non-null, false if absent/null.
  * On syntax/type/overflow error, populate err_buf (if non-NULL) and return -1. */
 int opslet_conf_json_str(const char *buf, size_t len, const char *key,
                          char *out, size_t out_cap, bool *found,

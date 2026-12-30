@@ -1379,7 +1379,7 @@ int pal_proc_read_output_timeout(pal_proc_t *proc, int stream,
             uint64_t now = pal_time_ms();
             uint64_t rem;
             if (timeout_ms == 0 || now >= deadline) {
-                if (proc->out_norm[idx].tail_len > 0u) {
+                if (timeout_ms > 0 && proc->out_norm[idx].tail_len > 0u) {
                     opslet_win_out_norm_flush_tail(&proc->out_norm[idx]);
                     ready = opslet_win_out_norm_drain(&proc->out_norm[idx], (uint8_t *) buf, max_ret);
                     if (ready > 0u) {

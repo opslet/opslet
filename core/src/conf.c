@@ -246,11 +246,15 @@ int opslet_conf_load_file(const char *path,
 static int json_check_rc(const char *key, int rc, bool *found,
                          char *err_buf, size_t err_cap) {
     if (rc == OPSLET_OK) {
-        *found = true;
+        if (found != NULL) {
+            *found = true;
+        }
         return 0;
     }
     if (rc == OPSLET_E_NOT_FOUND) {
-        *found = false;
+        if (found != NULL) {
+            *found = false;
+        }
         return 0;
     }
     if (rc == OPSLET_E_JSON) {
