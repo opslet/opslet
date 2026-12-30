@@ -40,13 +40,13 @@
  * Temp file & sidecar resume helpers
  * ========================================================================= */
 
-static bool make_get_sidecar_path(const char *local_path, char *out, size_t cap) {
+static bool split_local_path(const char *local_path, size_t *dir_len_out,
+                             const char **base_out) {
     const char *slash;
     const char *base;
     size_t dir_len = 0u;
-    int n;
 
-    if (local_path == NULL || local_path[0] == '\0' || out == NULL || cap == 0u) {
+    if (local_path == NULL || local_path[0] == '\0') {
         return false;
     }
     slash = strrchr(local_path, '/');
@@ -72,6 +72,70 @@ static bool make_get_sidecar_path(const char *local_path, char *out, size_t cap)
     if (base[0] == '\0' || strcmp(base, ".") == 0 || strcmp(base, "..") == 0) {
         return false;
     }
+    if (dir_len_out != NULL) {
+        *dir_len_out = dir_len;
+    }
+    if (base_out != NULL) {
+        *base_out = base;
+    }
+    return true;
+}
+
+static bool is_valid_get_tmp_name(const char *local_base, const char *tmp_name) {
+    size_t base_len;
+    const char *p;
+    size_t digits = 0u;
+    size_t hex = 0u;
+
+    if (local_base == NULL || local_base[0] == '\0' ||
+        tmp_name == NULL || tmp_name[0] != '.') {
+        return false;
+    }
+    if (strchr(tmp_name, '/') != NULL) {
+        return false;
+    }
+#ifdef _WIN32
+    if (strchr(tmp_name, '\\') != NULL || strchr(tmp_name, ':') != NULL) {
+        return false;
+    }
+#endif
+    base_len = strlen(local_base);
+    p = tmp_name + 1;
+    if (strncmp(p, local_base, base_len) != 0) {
+        return false;
+    }
+    p += base_len;
+    if (strncmp(p, ".opsctl.", 8u) != 0) {
+        return false;
+    }
+    p += 8u;
+    while (*p >= '0' && *p <= '9') {
+        digits++;
+        p++;
+    }
+    if (digits == 0u || digits > 20u || *p != '.') {
+        return false;
+    }
+    p++;
+    while ((*p >= '0' && *p <= '9') || (*p >= 'a' && *p <= 'f')) {
+        hex++;
+        p++;
+    }
+    if (hex != 12u) {
+        return false;
+    }
+    return strcmp(p, ".tmp") == 0;
+}
+
+static bool make_get_sidecar_path(const char *local_path, char *out, size_t cap) {
+    const char *base = NULL;
+    size_t dir_len = 0u;
+    int n;
+
+    if (out == NULL || cap == 0u || !split_local_path(local_path, &dir_len, &base) ||
+        dir_len >= cap) {
+        return false;
+    }
     if (dir_len > 0u) {
         n = snprintf(out, cap, "%.*s.%s.opslet.resume.json", (int) dir_len, local_path, base);
     } else {
@@ -88,15 +152,25 @@ typedef struct {
     bool     has_mtime;
 } get_sidecar_t;
 
-static bool load_get_sidecar(const char *sidecar_path, const char *remote_path,
-                             get_sidecar_t *out) {
+static bool load_get_sidecar(const char *sidecar_path, const char *local_path,
+                             const char *remote_path, get_sidecar_t *out) {
     FILE *fp;
     char *buf;
     size_t n;
     int extra;
     char sc_remote[1024];
+    char raw_tmp[sizeof(out->tmp_path)];
+    size_t dir_len = 0u;
+    const char *local_base = NULL;
+    const char *tmp_name = NULL;
+    int plen;
 
     memset(out, 0, sizeof(*out));
+    if (sidecar_path == NULL || remote_path == NULL ||
+        !split_local_path(local_path, &dir_len, &local_base) ||
+        dir_len >= sizeof(out->tmp_path)) {
+        return false;
+    }
     fp = pal_file_open_read_reg(sidecar_path, true, NULL, NULL);
     if (fp == NULL) {
         return false;
@@ -116,10 +190,26 @@ static bool load_get_sidecar(const char *sidecar_path, const char *remote_path,
     buf[n] = '\0';
 
     sc_remote[0] = '\0';
+    raw_tmp[0] = '\0';
     if (opslet_json_get_str(buf, n, "remote_path", sc_remote, sizeof(sc_remote)) != OPSLET_OK ||
-        opslet_json_get_str(buf, n, "tmp_path", out->tmp_path, sizeof(out->tmp_path)) != OPSLET_OK ||
         opslet_json_get_u64(buf, n, "size", &out->size) != OPSLET_OK ||
         opslet_json_get_u64(buf, n, "offset", &out->offset) != OPSLET_OK) {
+        free(buf);
+        return false;
+    }
+    if (opslet_json_get_str(buf, n, "tmp_name", raw_tmp, sizeof(raw_tmp)) == OPSLET_OK) {
+        tmp_name = raw_tmp;
+    } else if (opslet_json_get_str(buf, n, "tmp_path", raw_tmp, sizeof(raw_tmp)) == OPSLET_OK) {
+        if (dir_len > 0u) {
+            if (strlen(raw_tmp) <= dir_len || memcmp(raw_tmp, local_path, dir_len) != 0) {
+                free(buf);
+                return false;
+            }
+            tmp_name = raw_tmp + dir_len;
+        } else {
+            tmp_name = raw_tmp;
+        }
+    } else {
         free(buf);
         return false;
     }
@@ -127,8 +217,19 @@ static bool load_get_sidecar(const char *sidecar_path, const char *remote_path,
         out->has_mtime = true;
     }
     free(buf);
-    if (out->tmp_path[0] == '\0' || strcmp(sc_remote, remote_path) != 0 ||
+    if (!is_valid_get_tmp_name(local_base, tmp_name) ||
+        strcmp(sc_remote, remote_path) != 0 ||
         out->offset == 0u || out->offset > out->size) {
+        return false;
+    }
+    if (dir_len > 0u) {
+        plen = snprintf(out->tmp_path, sizeof(out->tmp_path), "%.*s%s",
+                        (int) dir_len, local_path, tmp_name);
+    } else {
+        plen = snprintf(out->tmp_path, sizeof(out->tmp_path), "%s", tmp_name);
+    }
+    if (plen <= 0 || (size_t) plen >= sizeof(out->tmp_path)) {
+        out->tmp_path[0] = '\0';
         return false;
     }
     return true;
@@ -140,6 +241,7 @@ static void save_get_sidecar(const char *sidecar_path, const char *remote_path,
     opslet_jbuf_t jb;
     char *json;
     size_t jlen = 0u;
+    const char *tmp_name = NULL;
     char tmp_sc[1408];
     uint8_t rnd[4] = {0};
     char rhex[9];
@@ -147,14 +249,14 @@ static void save_get_sidecar(const char *sidecar_path, const char *remote_path,
     FILE *fp;
 
     if (sidecar_path == NULL || sidecar_path[0] == '\0' ||
-        tmp_path == NULL || tmp_path[0] == '\0') {
+        !split_local_path(tmp_path, NULL, &tmp_name)) {
         return;
     }
     opslet_jbuf_init(&jb);
     (void) opslet_jbuf_append_cstr(&jb, "{\"remote_path\":");
     (void) opslet_jbuf_append_json_cstr(&jb, remote_path);
-    (void) opslet_jbuf_append_cstr(&jb, ",\"tmp_path\":");
-    (void) opslet_jbuf_append_json_cstr(&jb, tmp_path);
+    (void) opslet_jbuf_append_cstr(&jb, ",\"tmp_name\":");
+    (void) opslet_jbuf_append_json_cstr(&jb, tmp_name);
     (void) opslet_jbuf_append_cstr(&jb, ",\"size\":");
     (void) opslet_jbuf_append_u64(&jb, size);
     if (has_mtime) {
@@ -740,6 +842,10 @@ static void http_get_ev_handler(struct mg_connection *c, int ev, void *ev_data) 
     }
 }
 
+static bool http_get_status_invalidates_checkpoint(int status) {
+    return status == 400 || status == 404 || status == 409 || status == 416;
+}
+
 static int file_get_http_ranged(cli_client_t *cli, const char *url, const char *connect_url,
                                 const char *remote_path, const char *local_path,
                                 bool resume, bool show_progress,
@@ -756,7 +862,7 @@ static int file_get_http_ranged(cli_client_t *cli, const char *url, const char *
     bool have_total = false;
     bool have_mtime = false;
     uint64_t file_mtime_ms = 0u;
-    bool preserve_tmp_on_fail = false;
+    bool invalidate_checkpoint = false;
     int ret = CLI_E_IO;
 
     sidecar_path[0] = '\0';
@@ -765,7 +871,7 @@ static int file_get_http_ranged(cli_client_t *cli, const char *url, const char *
 
     if (resume && has_sidecar) {
         get_sidecar_t sc;
-        if (load_get_sidecar(sidecar_path, remote_path, &sc)) {
+        if (load_get_sidecar(sidecar_path, local_path, remote_path, &sc)) {
             FILE *rfp = pal_file_open_rw_existing(sc.tmp_path);
             if (rfp != NULL) {
                 uint64_t fsz = 0u;
@@ -822,7 +928,6 @@ static int file_get_http_ranged(cli_client_t *cli, const char *url, const char *
                 uint64_t wait_until = pal_time_ms() + (500ULL << (attempt - 1));
                 while (pal_time_ms() < wait_until) {
                     if (cli_sigint_pending()) {
-                        preserve_tmp_on_fail = resume;
                         set_cli_err(err, OPSLET_ERR_TIMEOUT, "download interrupted");
                         ret = CLI_E_INTERRUPTED;
                         goto fail;
@@ -837,7 +942,6 @@ static int file_get_http_ranged(cli_client_t *cli, const char *url, const char *
                 if (attempt < CLI_HTTP_RANGE_MAX_RETRIES) {
                     continue;
                 }
-                preserve_tmp_on_fail = resume;
                 ret = rrc;
                 goto fail;
             }
@@ -846,6 +950,7 @@ static int file_get_http_ranged(cli_client_t *cli, const char *url, const char *
             }
 
             if (pal_file_truncate(fp, offset) != 0 || pal_file_seek(fp, offset) != 0) {
+                invalidate_checkpoint = true;
                 set_cli_err(err, OPSLET_ERR_INTERNAL_ERROR, "failed to seek local temp file");
                 ret = CLI_E_IO;
                 goto fail;
@@ -875,7 +980,6 @@ static int file_get_http_ranged(cli_client_t *cli, const char *url, const char *
                     continue;
                 }
                 set_cli_err(err, OPSLET_ERR_INTERNAL_ERROR, "failed to connect for HTTP ranged GET");
-                preserve_tmp_on_fail = resume;
                 ret = CLI_E_NET;
                 goto fail;
             }
@@ -885,7 +989,6 @@ static int file_get_http_ranged(cli_client_t *cli, const char *url, const char *
                     http_detach_conn(cli, c, ctx.conn_closed);
                     opslet_chacha20_wipe(&ctx.chacha);
                     free(ctx.err_body);
-                    preserve_tmp_on_fail = resume;
                     set_cli_err(err, OPSLET_ERR_TIMEOUT, "download interrupted");
                     ret = CLI_E_INTERRUPTED;
                     goto fail;
@@ -930,7 +1033,9 @@ static int file_get_http_ranged(cli_client_t *cli, const char *url, const char *
             }
             if (ctx.http_status != 206 || ctx.write_err || !ctx.body_complete ||
                 !ctx.has_content_range) {
-                if ((ctx.http_status == 0 || (ctx.http_status == 206 && !ctx.body_complete) ||
+                if (!ctx.write_err &&
+                    (ctx.http_status == 0 || (ctx.http_status == 206 && !ctx.body_complete) ||
+                     ctx.http_status == 408 || ctx.http_status == 429 ||
                      ctx.http_status >= 500) &&
                     attempt + 1 < CLI_HTTP_RANGE_MAX_RETRIES) {
                     if (ctx.http_status == 0) {
@@ -956,7 +1061,9 @@ static int file_get_http_ranged(cli_client_t *cli, const char *url, const char *
                     }
                     free(ctx.err_body);
                     set_cli_err(err, code, msg);
-                    preserve_tmp_on_fail = resume && (ctx.http_status == 0 || ctx.http_status == 206 || ctx.http_status >= 500);
+                    if (!ctx.write_err && http_get_status_invalidates_checkpoint(ctx.http_status)) {
+                        invalidate_checkpoint = true;
+                    }
                     ret = (ctx.http_status == 0 || (ctx.http_status == 206 && !ctx.body_complete))
                               ? CLI_E_NET
                               : CLI_E_RPC;
@@ -972,7 +1079,6 @@ static int file_get_http_ranged(cli_client_t *cli, const char *url, const char *
                     continue;
                 }
                 set_cli_err(err, OPSLET_ERR_CHECKSUM_MISMATCH, "HTTP ranged GET chunk length mismatch");
-                preserve_tmp_on_fail = resume;
                 ret = CLI_E_CHECKSUM;
                 goto fail;
             }
@@ -984,7 +1090,6 @@ static int file_get_http_ranged(cli_client_t *cli, const char *url, const char *
                     continue;
                 }
                 set_cli_err(err, OPSLET_ERR_CHECKSUM_MISMATCH, "downloaded chunk SHA256 mismatch");
-                preserve_tmp_on_fail = resume;
                 ret = CLI_E_CHECKSUM;
                 goto fail;
             }
@@ -993,6 +1098,7 @@ static int file_get_http_ranged(cli_client_t *cli, const char *url, const char *
                 total_size = ctx.resp_total_size;
                 have_total = true;
             } else if (ctx.resp_total_size != total_size) {
+                invalidate_checkpoint = true;
                 set_cli_err(err, OPSLET_ERR_CONFLICT,
                             "remote file size changed during ranged download");
                 ret = CLI_E_CHECKSUM;
@@ -1003,6 +1109,7 @@ static int file_get_http_ranged(cli_client_t *cli, const char *url, const char *
                     file_mtime_ms = ctx.resp_mtime_ms;
                     have_mtime = true;
                 } else if (ctx.resp_mtime_ms != file_mtime_ms) {
+                    invalidate_checkpoint = true;
                     set_cli_err(err, OPSLET_ERR_CONFLICT,
                                 "remote file modified during ranged download");
                     ret = CLI_E_CHECKSUM;
@@ -1026,7 +1133,6 @@ static int file_get_http_ranged(cli_client_t *cli, const char *url, const char *
         }
         if (!range_ok) {
             set_cli_err(err, OPSLET_ERR_INTERNAL_ERROR, "HTTP ranged download failed");
-            preserve_tmp_on_fail = resume;
             ret = CLI_E_NET;
             goto fail;
         }
@@ -1064,22 +1170,28 @@ static int file_get_http_ranged(cli_client_t *cli, const char *url, const char *
     return CLI_OK;
 
 fail:
-    if (fp != NULL) {
-        if (preserve_tmp_on_fail) {
-            (void) fflush(fp);
-            (void) pal_file_truncate(fp, offset);
+    {
+        bool preserve = resume && !invalidate_checkpoint &&
+                        has_sidecar && have_total && offset > 0u;
+        if (fp != NULL) {
+            if (preserve) {
+                (void) fflush(fp);
+                if (pal_file_truncate(fp, offset) != 0) {
+                    preserve = false;
+                }
+            }
+            fclose(fp);
         }
-        fclose(fp);
-    }
-    if (preserve_tmp_on_fail && has_sidecar && have_total && offset > 0u) {
-        save_get_sidecar(sidecar_path, remote_path, tmp_path, total_size,
-                         have_mtime, file_mtime_ms, offset);
-    } else {
-        if (tmp_path[0] != '\0') {
-            (void) pal_file_remove(tmp_path);
-        }
-        if (has_sidecar) {
-            (void) pal_file_remove(sidecar_path);
+        if (preserve) {
+            save_get_sidecar(sidecar_path, remote_path, tmp_path, total_size,
+                             have_mtime, file_mtime_ms, offset);
+        } else {
+            if (tmp_path[0] != '\0') {
+                (void) pal_file_remove(tmp_path);
+            }
+            if (has_sidecar) {
+                (void) pal_file_remove(sidecar_path);
+            }
         }
     }
     return ret;
@@ -1116,7 +1228,7 @@ static int file_get_http(cli_client_t *cli, const char *remote_path, const char 
     /* If --resume finds a valid partial download sidecar, jump directly to ranged resume */
     if (resume && make_get_sidecar_path(local_path, sidecar_path, sizeof(sidecar_path))) {
         get_sidecar_t sc;
-        if (load_get_sidecar(sidecar_path, remote_path, &sc)) {
+        if (load_get_sidecar(sidecar_path, local_path, remote_path, &sc)) {
             return file_get_http_ranged(cli, url, connect_url, remote_path, local_path,
                                         resume, show_progress, out_res, err);
         }
@@ -1331,9 +1443,16 @@ typedef struct {
     bool                done_event;
     bool                failed;
     bool                recoverable_err;
+    bool                invalidate_checkpoint;
     int                 err_code;
     char                err_msg[256];
 } ws_get_ctx_t;
+
+static bool ws_get_err_invalidates_checkpoint(int ec) {
+    return ec == OPSLET_ERR_CONFLICT ||
+           ec == OPSLET_ERR_NOT_FOUND ||
+           ec == OPSLET_ERR_BAD_REQUEST;
+}
 
 static int ws_get_flush_ack(cli_client_t *cli, ws_get_ctx_t *gc, bool is_eof) {
     opslet_frame_hdr_t ack;
@@ -1500,6 +1619,13 @@ static void ws_get_msg_cb(cli_client_t *cli, const struct mg_ws_message *wm, voi
             snprintf(gc->err_msg, sizeof(gc->err_msg), "%s", "remote stream error during download");
             return;
         }
+        if (gc->eof_received) {
+            gc->failed = true;
+            gc->invalidate_checkpoint = true;
+            gc->err_code = OPSLET_ERR_BAD_REQUEST;
+            snprintf(gc->err_msg, sizeof(gc->err_msg), "%s", "chunk received after eof");
+            return;
+        }
         if (frame.hdr.seq != gc->expected_seq) {
             gc->failed = true;
             gc->recoverable_err = true;
@@ -1512,6 +1638,7 @@ static void ws_get_msg_cb(cli_client_t *cli, const struct mg_ws_message *wm, voi
             if (gc->has_expected_size &&
                 (flen > gc->expected_size || gc->bytes_received > gc->expected_size - flen)) {
                 gc->failed = true;
+                gc->invalidate_checkpoint = true;
                 gc->err_code = OPSLET_ERR_CHECKSUM_MISMATCH;
                 snprintf(gc->err_msg, sizeof(gc->err_msg), "%s",
                          "downloaded file exceeds expected size");
@@ -1675,6 +1802,9 @@ static void ws_get_msg_cb(cli_client_t *cli, const struct mg_ws_message *wm, voi
                         snprintf(gc->err_msg, sizeof(gc->err_msg), "%s", "remote aborted transfer");
                     }
                     gc->err_code = ec;
+                    if (ws_get_err_invalidates_checkpoint(ec)) {
+                        gc->invalidate_checkpoint = true;
+                    }
                     gc->failed = true;
                 }
             }
@@ -1736,6 +1866,7 @@ static void ws_get_combined_cb(cli_client_t *cli, const struct mg_ws_message *wm
                     if (req_confirmed > 0u) {
                         if (resp_offset != req_confirmed) {
                             w->gc->failed = true;
+                            w->gc->invalidate_checkpoint = true;
                             w->gc->err_code = OPSLET_ERR_BAD_REQUEST;
                             snprintf(w->gc->err_msg, sizeof(w->gc->err_msg), "%s",
                                      "resume offset mismatch in file.get.init response");
@@ -1745,6 +1876,7 @@ static void ws_get_combined_cb(cli_client_t *cli, const struct mg_ws_message *wm
                             (w->gc->has_expected_mtime && got_mtime &&
                              w->gc->expected_mtime_ms > 0u && resp_mtime != w->gc->expected_mtime_ms)) {
                             w->gc->failed = true;
+                            w->gc->invalidate_checkpoint = true;
                             w->gc->err_code = OPSLET_ERR_CONFLICT;
                             snprintf(w->gc->err_msg, sizeof(w->gc->err_msg), "%s",
                                      "remote source file modified before resume");
@@ -1789,6 +1921,7 @@ static void ws_get_combined_cb(cli_client_t *cli, const struct mg_ws_message *wm
                             if (pal_file_truncate(w->gc->fp, resp_offset) != 0 ||
                                 pal_file_seek(w->gc->fp, resp_offset) != 0) {
                                 w->gc->failed = true;
+                                w->gc->invalidate_checkpoint = true;
                                 w->gc->err_code = OPSLET_ERR_INTERNAL_ERROR;
                                 snprintf(w->gc->err_msg, sizeof(w->gc->err_msg), "%s",
                                          "failed to rollback temp file for resume");
@@ -1822,7 +1955,7 @@ static int file_get_ws(cli_client_t *cli, const char *remote_path, const char *l
     bool have_expected_mtime = false;
     uint64_t start_ms = pal_time_ms();
     uint64_t idle_limit_ms = (cli->timeout_ms > 0u) ? cli->timeout_ms : 30000u;
-    bool preserve_tmp_on_fail = false;
+    bool invalidate_checkpoint = false;
     int consec_fails = 0;
     int ret = CLI_E_NET;
 
@@ -1832,7 +1965,7 @@ static int file_get_ws(cli_client_t *cli, const char *remote_path, const char *l
 
     if (resume && has_sidecar) {
         get_sidecar_t sc;
-        if (load_get_sidecar(sidecar_path, remote_path, &sc)) {
+        if (load_get_sidecar(sidecar_path, local_path, remote_path, &sc)) {
             FILE *rfp = pal_file_open_rw_existing(sc.tmp_path);
             if (rfp != NULL) {
                 uint64_t fsz = 0u;
@@ -1876,7 +2009,6 @@ static int file_get_ws(cli_client_t *cli, const char *remote_path, const char *l
             wait_until = pal_time_ms() + delay_ms;
             while (pal_time_ms() < wait_until) {
                 if (cli_sigint_pending()) {
-                    preserve_tmp_on_fail = resume;
                     set_cli_err(err, OPSLET_ERR_TIMEOUT, "download interrupted");
                     ret = CLI_E_INTERRUPTED;
                     goto final_fail;
@@ -1893,7 +2025,6 @@ static int file_get_ws(cli_client_t *cli, const char *remote_path, const char *l
                 consec_fails < CLI_STREAM_MAX_CONSEC_FAIL) {
                 continue;
             }
-            preserve_tmp_on_fail = resume;
             goto final_fail;
         }
 
@@ -1975,7 +2106,6 @@ static int file_get_ws(cli_client_t *cli, const char *remote_path, const char *l
             if (consec_fails < CLI_STREAM_MAX_CONSEC_FAIL) {
                 continue;
             }
-            preserve_tmp_on_fail = resume;
             goto final_fail;
         }
         free(req_str);
@@ -1986,6 +2116,10 @@ static int file_get_ws(cli_client_t *cli, const char *remote_path, const char *l
 
             if (wrap.got_resp && wrap.resp_env.has_err) {
                 int ec = wrap.resp_env.err_code != 0 ? wrap.resp_env.err_code : OPSLET_ERR_INTERNAL_ERROR;
+                gc.err_code = ec;
+                if (ws_get_err_invalidates_checkpoint(ec)) {
+                    gc.invalidate_checkpoint = true;
+                }
                 set_cli_err(err, ec,
                             wrap.resp_env.err_msg[0] != '\0' ? wrap.resp_env.err_msg : opslet_err_name(ec));
                 ret = (ec == OPSLET_ERR_UNAUTHORIZED) ? CLI_E_AUTH : CLI_E_RPC;
@@ -2001,7 +2135,6 @@ static int file_get_ws(cli_client_t *cli, const char *remote_path, const char *l
                     ws_send_file_abort(cli, gc.xfer_id, gc.stream_id, "user cancelled");
                     cli_poll_events(cli, 10);
                 }
-                preserve_tmp_on_fail = resume;
                 set_cli_err(err, OPSLET_ERR_TIMEOUT, "download interrupted");
                 ret = CLI_E_INTERRUPTED;
                 goto attempt_done;
@@ -2058,6 +2191,7 @@ static int file_get_ws(cli_client_t *cli, const char *remote_path, const char *l
         }
 
         if (gc.bytes_received != gc.expected_size || gc.confirmed_offset != gc.expected_size) {
+            gc.invalidate_checkpoint = true;
             set_cli_err(err, OPSLET_ERR_CHECKSUM_MISMATCH, "downloaded file size mismatch");
             ret = CLI_E_CHECKSUM;
             goto attempt_done;
@@ -2103,6 +2237,7 @@ attempt_done:
             fclose(fp);
             fp = NULL;
             if (pal_file_atomic_rename(tmp_path, local_path) != 0) {
+                invalidate_checkpoint = true;
                 set_cli_err(err, OPSLET_ERR_INTERNAL_ERROR, "failed to rename downloaded file into place");
                 ret = CLI_E_IO;
                 goto final_fail;
@@ -2130,31 +2265,36 @@ attempt_done:
                         consec_fails, (unsigned long long) confirmed_offset);
             continue;
         }
-        preserve_tmp_on_fail = resume &&
-                               (ret == CLI_E_NET || ret == CLI_E_TIMEOUT ||
-                                ret == CLI_E_INTERRUPTED ||
-                                (ret == CLI_E_CHECKSUM && gc.recoverable_err));
+        if (gc.invalidate_checkpoint) {
+            invalidate_checkpoint = true;
+        }
         goto final_fail;
     }
 
 final_fail:
-    if (fp != NULL) {
-        if (preserve_tmp_on_fail) {
-            (void) fflush(fp);
-            (void) pal_file_truncate(fp, confirmed_offset);
+    {
+        bool preserve = resume && !invalidate_checkpoint &&
+                        has_sidecar && have_expected_size && confirmed_offset > 0u;
+        if (fp != NULL) {
+            if (preserve) {
+                (void) fflush(fp);
+                if (pal_file_truncate(fp, confirmed_offset) != 0) {
+                    preserve = false;
+                }
+            }
+            fclose(fp);
+            fp = NULL;
         }
-        fclose(fp);
-        fp = NULL;
-    }
-    if (preserve_tmp_on_fail && has_sidecar && have_expected_size && confirmed_offset > 0u) {
-        save_get_sidecar(sidecar_path, remote_path, tmp_path, expected_size,
-                         have_expected_mtime, expected_mtime_ms, confirmed_offset);
-    } else {
-        if (tmp_path[0] != '\0') {
-            (void) pal_file_remove(tmp_path);
-        }
-        if (has_sidecar) {
-            (void) pal_file_remove(sidecar_path);
+        if (preserve) {
+            save_get_sidecar(sidecar_path, remote_path, tmp_path, expected_size,
+                             have_expected_mtime, expected_mtime_ms, confirmed_offset);
+        } else {
+            if (tmp_path[0] != '\0') {
+                (void) pal_file_remove(tmp_path);
+            }
+            if (has_sidecar) {
+                (void) pal_file_remove(sidecar_path);
+            }
         }
     }
     return ret;
