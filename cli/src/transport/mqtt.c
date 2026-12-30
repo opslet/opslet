@@ -274,6 +274,9 @@ int mqtt_send_frame(cli_client_t *cli, const opslet_frame_hdr_t *hdr,
         cli->mqtt_conn->is_closing || hdr == NULL) {
         return -1;
     }
+    if (hdr->len > OPSLET_MAX_FRAME_PAYLOAD || (hdr->len > 0u && payload == NULL)) {
+        return -1;
+    }
     inner_len = OPSLET_FRAME_HDR_SIZE + (size_t) hdr->len;
     inner_buf = (uint8_t *) malloc(inner_len);
     if (inner_buf == NULL) {

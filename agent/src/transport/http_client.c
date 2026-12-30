@@ -1755,7 +1755,8 @@ static int http_cli_send_frame(transport_channel_t *ch, const opslet_frame_hdr_t
     size_t written = 0u;
     (void) ch;
 
-    if (hdr == NULL) {
+    if (hdr == NULL || hdr->len > OPSLET_MAX_FRAME_PAYLOAD ||
+        (hdr->len > 0u && payload == NULL)) {
         return -1;
     }
     frame_sz = OPSLET_FRAME_HDR_SIZE + (size_t) hdr->len;

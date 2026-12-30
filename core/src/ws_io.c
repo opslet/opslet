@@ -79,7 +79,7 @@ int opslet_ws_send_sec_frame(struct mg_connection *c, opslet_sec_session_t *sess
     if (c == NULL || c->is_closing || !c->is_websocket || sess == NULL || hdr == NULL) {
         return -1;
     }
-    if (hdr->len > 0u && payload == NULL) {
+    if (hdr->len > OPSLET_MAX_FRAME_PAYLOAD || (hdr->len > 0u && payload == NULL)) {
         return -1;
     }
     inner_len = OPSLET_FRAME_HDR_SIZE + (size_t) hdr->len;
@@ -97,6 +97,9 @@ int opslet_ws_send_sec_frame(struct mg_connection *c, opslet_sec_session_t *sess
                                      inner_buf, inner_written,
                                      out_buf, out_cap, &out_len, out_need_rekey) == 0) {
         rc = opslet_ws_send_checked(c, out_buf, out_len, WEBSOCKET_OP_BINARY);
+    }
+    if (sess->encrypt) {
+        opslet_sec_wipe(inner_buf, inner_len);
     }
     free(inner_buf);
     free(out_buf);
