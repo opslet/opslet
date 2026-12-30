@@ -503,6 +503,15 @@ static void ws_only_ev_handler(struct mg_connection *c, int ev, void *ev_data) {
             c->recv.len = 0u;
             return;
         }
+        if (!has_cl && !has_te &&
+            (mg_strcasecmp(hm->method, mg_str("POST")) == 0 ||
+             mg_strcasecmp(hm->method, mg_str("PUT")) == 0)) {
+            mg_http_reply(c, 411, "Connection: close\r\n", "Length Required\n");
+            c->is_draining = 1;
+            c->pfn = NULL;
+            c->recv.len = 0u;
+            return;
+        }
     } else if (ev == MG_EV_HTTP_MSG) {
         struct mg_http_message *hm = (struct mg_http_message *) ev_data;
         if (g_wss.draining) {

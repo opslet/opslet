@@ -817,6 +817,15 @@ static void http_server_ev_handler(struct mg_connection *c, int ev, void *ev_dat
             }
         }
 #endif
+        if (!has_cl && !has_te &&
+            (mg_strcasecmp(hm->method, mg_str("POST")) == 0 ||
+             mg_strcasecmp(hm->method, mg_str("PUT")) == 0)) {
+            mg_http_reply(c, 411, "Connection: close\r\n", "Length Required\n");
+            c->is_draining = 1;
+            c->pfn = NULL;
+            c->recv.len = 0u;
+            return;
+        }
         has_body = is_chunked || (has_cl && cl_val > 0u);
         if (has_body) {
             bool is_cors_options = false;
