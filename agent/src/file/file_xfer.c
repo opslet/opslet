@@ -270,7 +270,9 @@ static int file_xfer_open_dir_under_root(const char *root_real, const char *pare
         }
     }
 
-    cur_fd = open(root_real, root_flags);
+    do {
+        cur_fd = open(root_real, root_flags);
+    } while (cur_fd < 0 && errno == EINTR);
     if (cur_fd < 0) {
         return -1;
     }
@@ -299,9 +301,28 @@ static int file_xfer_open_dir_under_root(const char *root_real, const char *pare
         memcpy(seg, rel, seg_len);
         seg[seg_len] = '\0';
 
-        next_fd = openat(cur_fd, seg, step_flags);
+        do {
+            next_fd = openat(cur_fd, seg, step_flags);
+        } while (next_fd < 0 && errno == EINTR);
         if (next_fd < 0) {
             int saved = errno;
+#if defined(EMLINK)
+            if (saved == EMLINK) {
+                saved = ELOOP;
+            }
+#endif
+#if defined(EFTYPE)
+            if (saved == EFTYPE) {
+                saved = ELOOP;
+            }
+#endif
+            if (saved == ENOTDIR) {
+                struct stat st;
+                if (fstatat(cur_fd, seg, &st, AT_SYMLINK_NOFOLLOW) == 0 &&
+                    S_ISLNK(st.st_mode)) {
+                    saved = ELOOP;
+                }
+            }
             close(cur_fd);
             errno = saved;
             return -1;
@@ -359,7 +380,144 @@ static int file_xfer_open_parent_dir(const opslet_config_t *cfg, const char *fin
 #endif
     return open(open_dir, open_flags);
 }
+
+static uint64_t file_xfer_stat_mtime_ms(const struct stat *st) {
+    if (st == NULL) {
+        return 0u;
+    }
+#if defined(__APPLE__)
+    if (st->st_mtimespec.tv_sec < 0) {
+        return 0u;
+    }
+    return (uint64_t) st->st_mtimespec.tv_sec * 1000ULL +
+           (uint64_t) (st->st_mtimespec.tv_nsec / 1000000L);
+#elif (defined(_POSIX_C_SOURCE) && _POSIX_C_SOURCE >= 200809L) || defined(__linux__)
+    if (st->st_mtim.tv_sec < 0) {
+        return 0u;
+    }
+    return (uint64_t) st->st_mtim.tv_sec * 1000ULL +
+           (uint64_t) (st->st_mtim.tv_nsec / 1000000L);
+#else
+    if (st->st_mtime < 0) {
+        return 0u;
+    }
+    return (uint64_t) st->st_mtime * 1000ULL;
 #endif
+}
+#endif
+
+FILE *file_xfer_open_read_reg(const opslet_config_t *cfg, const char *final_path,
+                              uint64_t *out_size, uint32_t *out_mode,
+                              uint64_t *out_mtime_ms) {
+    if (final_path == NULL || final_path[0] == '\0') {
+        errno = EINVAL;
+        return NULL;
+    }
+
+#ifndef _WIN32
+    if (cfg != NULL && cfg->root_dir_real[0] != '\0') {
+        size_t root_len = strlen(cfg->root_dir_real);
+        size_t path_len = strlen(final_path);
+        char leaf[256];
+        int dirfd;
+        int oflags = O_RDONLY | O_NONBLOCK;
+        int fd;
+        int fl;
+        int rc;
+        struct stat st;
+        FILE *fp;
+
+        while (root_len > 1u && cfg->root_dir_real[root_len - 1u] == '/') {
+            root_len--;
+        }
+        while (path_len > 1u && final_path[path_len - 1u] == '/') {
+            path_len--;
+        }
+        if (path_len == root_len && strncmp(final_path, cfg->root_dir_real, root_len) == 0) {
+            errno = EISDIR;
+            return NULL;
+        }
+
+        dirfd = file_xfer_open_parent_dir(cfg, final_path, leaf, sizeof(leaf));
+        if (dirfd < 0) {
+            return NULL;
+        }
+
+#ifdef O_CLOEXEC
+        oflags |= O_CLOEXEC;
+#endif
+#ifdef O_NOCTTY
+        oflags |= O_NOCTTY;
+#endif
+#ifdef O_NOFOLLOW
+        oflags |= O_NOFOLLOW;
+#endif
+        do {
+            fd = openat(dirfd, leaf, oflags);
+        } while (fd < 0 && errno == EINTR);
+        {
+            int saved = errno;
+            close(dirfd);
+            if (fd < 0) {
+#if defined(EMLINK)
+                if (saved == EMLINK) {
+                    saved = ELOOP;
+                }
+#endif
+#if defined(EFTYPE)
+                if (saved == EFTYPE) {
+                    saved = ELOOP;
+                }
+#endif
+                errno = saved;
+                return NULL;
+            }
+        }
+
+        do {
+            rc = fstat(fd, &st);
+        } while (rc != 0 && errno == EINTR);
+        if (rc != 0) {
+            int saved = errno;
+            close(fd);
+            errno = saved;
+            return NULL;
+        }
+        if (!S_ISREG(st.st_mode)) {
+            close(fd);
+            errno = S_ISDIR(st.st_mode) ? EISDIR : EINVAL;
+            return NULL;
+        }
+
+        fl = fcntl(fd, F_GETFL, 0);
+        if (fl >= 0 && (fl & O_NONBLOCK) != 0) {
+            (void) fcntl(fd, F_SETFL, fl & ~O_NONBLOCK);
+        }
+        fp = fdopen(fd, "rb");
+        if (fp == NULL) {
+            int saved = errno;
+            close(fd);
+            errno = saved;
+            return NULL;
+        }
+
+        if (out_size != NULL) {
+            *out_size = (st.st_size >= 0) ? (uint64_t) st.st_size : 0u;
+        }
+        if (out_mode != NULL) {
+            *out_mode = (uint32_t) (st.st_mode & 07777u);
+        }
+        if (out_mtime_ms != NULL) {
+            *out_mtime_ms = file_xfer_stat_mtime_ms(&st);
+        }
+        return fp;
+    }
+#endif
+
+    return pal_file_open_read_reg_ex(final_path,
+                                     (cfg == NULL || cfg->root_dir_real[0] == '\0'),
+                                     out_size, out_mode, out_mtime_ms);
+}
 
 int file_xfer_put_open(const opslet_config_t *cfg, const char *final_path,
                        const char *tag, bool overwrite,
@@ -807,7 +965,7 @@ static file_xfer_resume_t *resume_find_by_path(const char *final_path) {
     return NULL;
 }
 
-static file_xfer_resume_t *resume_alloc_slot(uint64_t now_ms) {
+static file_xfer_resume_t *resume_peek_slot(void) {
     uint32_t i;
     uint32_t cap = get_resume_cap();
     file_xfer_resume_t *oldest = NULL;
@@ -822,14 +980,18 @@ static file_xfer_resume_t *resume_alloc_slot(uint64_t now_ms) {
             }
         }
     }
-    if (oldest != NULL) {
+    return oldest;
+}
+
+static file_xfer_resume_t *resume_alloc_slot(uint64_t now_ms) {
+    file_xfer_resume_t *slot = resume_peek_slot();
+    (void) now_ms;
+    if (slot != NULL && slot->in_use) {
         OPSLET_LOGW("file", "evicting oldest suspended upload resume_id=%s offset=%llu",
-                    oldest->resume_id, (unsigned long long) oldest->confirmed_offset);
-        resume_delete_entry(oldest, true);
-        (void) now_ms;
-        return oldest;
+                    slot->resume_id, (unsigned long long) slot->confirmed_offset);
+        resume_delete_entry(slot, true);
     }
-    return NULL;
+    return slot;
 }
 
 static void resume_gc_expired(uint64_t now_ms) {
@@ -1308,24 +1470,18 @@ int file_xfer_http_upload_init(const char *req_path, bool has_size, uint64_t siz
 
     {
         file_xfer_resume_t *old_r = resume_find_by_path(final_path);
-        if (old_r != NULL) {
-            if (!overwrite) {
-                if (out_err_msg != NULL) snprintf(out_err_msg, err_cap, "%s", "upload already pending for path");
-                return OPSLET_ERR_CONFLICT;
-            }
-            resume_delete_entry(old_r, true);
-        }
-    }
-
-    {
-        file_xfer_resume_t *r = resume_alloc_slot(now_ms);
+        file_xfer_resume_t *r;
         file_put_handle_t put_h;
         char rid[33];
         char tag[32];
         int open_err = OPSLET_ERR_INTERNAL_ERROR;
         uint32_t seg_sz = clamp_http_segment_size(seg_size_req);
 
-        if (r == NULL) {
+        if (old_r != NULL && !overwrite) {
+            if (out_err_msg != NULL) snprintf(out_err_msg, err_cap, "%s", "upload already pending for path");
+            return OPSLET_ERR_CONFLICT;
+        }
+        if (old_r == NULL && resume_peek_slot() == NULL) {
             if (out_err_msg != NULL) snprintf(out_err_msg, err_cap, "%s", "max upload sessions reached");
             return OPSLET_ERR_BUSY;
         }
@@ -1341,6 +1497,16 @@ int file_xfer_http_upload_init(const char *req_path, bool has_size, uint64_t siz
                                                               "failed to open temp file");
             }
             return open_err;
+        }
+
+        if (old_r != NULL) {
+            resume_delete_entry(old_r, true);
+        }
+        r = resume_alloc_slot(now_ms);
+        if (r == NULL) {
+            file_xfer_put_cleanup(&put_h, true);
+            if (out_err_msg != NULL) snprintf(out_err_msg, err_cap, "%s", "max upload sessions reached");
+            return OPSLET_ERR_BUSY;
         }
 
         memset(r, 0, sizeof(*r));
@@ -1687,12 +1853,23 @@ static bool store_pending_seg_hash(file_xfer_slot_t *s, uint32_t seg_idx,
 }
 
 static int finalize_put_slot(file_xfer_slot_t *s, bool send_binary_ack, uint32_t eof_seq) {
-    if (s->has_expected_size && s->confirmed_offset != s->expected_size) {
+    if (s->bytes_done != s->confirmed_offset ||
+        (s->has_expected_size && s->confirmed_offset != s->expected_size)) {
         if (send_binary_ack) {
             send_ack_frame(s->channel_id, s->stream_id, eof_seq, OPSLET_FLAG_ERR);
         }
         send_abort_event(s->channel_id, s->xfer_id, s->stream_id,
                          OPSLET_ERR_CHECKSUM_MISMATCH, "size mismatch");
+        slot_close_and_release(s, true);
+        return -1;
+    }
+
+    if (s->put_h.fp == NULL || pal_file_truncate(s->put_h.fp, s->confirmed_offset) != 0) {
+        if (send_binary_ack) {
+            send_ack_frame(s->channel_id, s->stream_id, eof_seq, OPSLET_FLAG_ERR);
+        }
+        send_abort_event(s->channel_id, s->xfer_id, s->stream_id,
+                         OPSLET_ERR_INTERNAL_ERROR, "disk truncate error");
         slot_close_and_release(s, true);
         return -1;
     }
@@ -1987,21 +2164,15 @@ void file_xfer_handle_put_init(uint64_t ch_id, const opslet_envelope_t *env) {
         }
         {
             file_xfer_resume_t *old_r = resume_find_by_path(final_path);
-            if (old_r != NULL) {
-                if (!overwrite) {
-                    (void) dispatcher_send_resp_err(ch_id, env->id, env->op,
-                                                    OPSLET_ERR_CONFLICT,
-                                                    "suspended upload exists for path");
-                    return;
-                }
-                resume_delete_entry(old_r, true);
-            }
-        }
-
-        generate_resume_id(resume_id);
-        g_fx.next_xfer_num++;
-        {
             char tmp_tag[32];
+            if (old_r != NULL && !overwrite) {
+                (void) dispatcher_send_resp_err(ch_id, env->id, env->op,
+                                                OPSLET_ERR_CONFLICT,
+                                                "suspended upload exists for path");
+                return;
+            }
+            generate_resume_id(resume_id);
+            g_fx.next_xfer_num++;
             snprintf(tmp_tag, sizeof(tmp_tag), "x-%u-%.8s", (unsigned) g_fx.next_xfer_num, resume_id);
             if (file_xfer_put_open(g_fx.cfg, final_path, tmp_tag, overwrite,
                                    &put_h, &open_err) != 0) {
@@ -2011,6 +2182,9 @@ void file_xfer_handle_put_init(uint64_t ch_id, const opslet_envelope_t *env) {
                                                                           "failed to open temp file";
                 (void) dispatcher_send_resp_err(ch_id, env->id, env->op, open_err, emsg);
                 return;
+            }
+            if (old_r != NULL) {
+                resume_delete_entry(old_r, true);
             }
         }
     }
@@ -2159,9 +2333,7 @@ void file_xfer_handle_get_init(uint64_t ch_id, const opslet_envelope_t *env) {
         return;
     }
 
-    fp = pal_file_open_read_reg_ex(final_path,
-                                   (g_fx.cfg == NULL || g_fx.cfg->root_dir_real[0] == '\0'),
-                                   &fsize, &fmode, &fmtime);
+    fp = file_xfer_open_read_reg(g_fx.cfg, final_path, &fsize, &fmode, &fmtime);
     if (fp == NULL) {
         if (errno == EISDIR || errno == EINVAL) {
             (void) dispatcher_send_resp_err(ch_id, env->id, env->op,
@@ -2436,6 +2608,14 @@ void file_xfer_handle_chunk_frame(uint64_t ch_id, const opslet_frame_view_t *fra
     }
 
     if ((frame->hdr.flags & OPSLET_FLAG_ERR) != 0u) {
+        slot_suspend_put(s);
+        return;
+    }
+
+    if (s->eof_received) {
+        send_ack_frame(ch_id, s->stream_id, frame->hdr.seq, OPSLET_FLAG_ERR);
+        send_abort_event(ch_id, s->xfer_id, s->stream_id,
+                         OPSLET_ERR_BAD_REQUEST, "chunk received after eof");
         slot_suspend_put(s);
         return;
     }

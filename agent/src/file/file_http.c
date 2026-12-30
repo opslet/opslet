@@ -963,9 +963,7 @@ void file_http_start_get(struct mg_connection *c, struct mg_http_message *hm,
         return;
     }
 
-    fp = pal_file_open_read_reg_ex(final_path,
-                                   (cfg == NULL || cfg->root_dir_real[0] == '\0'),
-                                   &fsize, NULL, &fmtime_ms);
+    fp = file_xfer_open_read_reg(cfg, final_path, &fsize, NULL, &fmtime_ms);
     if (fp == NULL) {
         file_xfer_http_slot_release();
         if (errno == EISDIR || errno == EINVAL) {

@@ -24,6 +24,11 @@ bool file_xfer_http_slot_acquire(void);
 void file_xfer_http_slot_release(void);
 bool file_xfer_put_path_in_use(const char *final_path);
 
+/* Shared TOCTOU-safe read helper for regular files (POSIX dirfd-pinned under root_dir) */
+FILE *file_xfer_open_read_reg(const opslet_config_t *cfg, const char *final_path,
+                              uint64_t *out_size, uint32_t *out_mode,
+                              uint64_t *out_mtime_ms);
+
 /* Shared TOCTOU-safe upload target handle (POSIX dirfd-pinned / Windows path-rechecked) */
 typedef struct {
     FILE *fp;
