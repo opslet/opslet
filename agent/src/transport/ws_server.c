@@ -486,7 +486,16 @@ static void ws_only_ev_handler(struct mg_connection *c, int ev, void *ev_data) {
         bool has_cl = false;
         uint64_t cl_val = 0u;
         bool has_te = false;
-        int hdr_rc = dispatcher_validate_http_headers(hm, &has_cl, &cl_val, &has_te, NULL);
+        int hdr_rc;
+        if (hm->method.buf != NULL && hm->method.len >= 5u &&
+            mg_strcasecmp(mg_str_n(hm->method.buf, 5u), mg_str("HTTP/")) == 0) {
+            mg_http_reply(c, 400, "Connection: close\r\n", "Bad Request\n");
+            c->is_draining = 1;
+            c->pfn = NULL;
+            c->recv.len = 0u;
+            return;
+        }
+        hdr_rc = dispatcher_validate_http_headers(hm, &has_cl, &cl_val, &has_te, NULL);
         if (hdr_rc != 0 || has_te) {
             int st_code = (hdr_rc != 0) ? hdr_rc : 400;
             mg_http_reply(c, st_code, "Connection: close\r\n", "%s\n",
