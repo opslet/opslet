@@ -43,6 +43,8 @@ typedef struct {
 typedef struct {
     /* Global options */
     char        config_path[512];
+    uint32_t    config_mode;
+    bool        has_config_mode;
     char        host[512];
     char        token[256];
     bool        host_overflow;
@@ -113,6 +115,7 @@ typedef struct {
 void cli_args_init(cli_args_t *args);
 void cli_args_free(cli_args_t *args);
 int  cli_args_parse(cli_args_t *args, int argc, char **argv, char *err_buf, size_t err_cap);
+void cli_args_scrub_argv(int argc, char **argv);
 int  cli_parse_octal_mode(const char *s, uint32_t *out);
 
 void cli_print_usage(FILE *out, const char *prog_name);

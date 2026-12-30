@@ -203,6 +203,7 @@ int cli_client_init(cli_client_t *cli, const cli_args_t *args, cli_err_t *err) {
             return mrc;
         }
     } else {
+    memset(norm_host, 0, sizeof(norm_host));
     snprintf(norm_host, sizeof(norm_host), "%s", args->host);
     hlen = strlen(norm_host);
     while (hlen > 0u && norm_host[hlen - 1u] == '/') {
@@ -236,11 +237,14 @@ int cli_client_init(cli_client_t *cli, const cli_args_t *args, cli_err_t *err) {
         snprintf(cli->http_base, sizeof(cli->http_base), "%s", norm_host);
         snprintf(cli->ws_url, sizeof(cli->ws_url), "ws://%s/v1/ws", norm_host + 7);
     } else {
+        opslet_sec_wipe(norm_host, sizeof(norm_host));
         set_cli_err(err, OPSLET_ERR_BAD_REQUEST, "unsupported host URL scheme");
         return CLI_E_PROTO;
     }
+    opslet_sec_wipe(norm_host, sizeof(norm_host));
 
     if (mg_url_host(cli->http_base).len == 0u) {
+        cli_client_free(cli);
         set_cli_err(err, OPSLET_ERR_BAD_REQUEST, "invalid --host URL: missing host");
         return CLI_E_PROTO;
     }
@@ -438,6 +442,12 @@ void cli_client_free(cli_client_t *cli) {
     }
     opslet_sec_session_reset(&cli->ws_sec);
     opslet_sec_wipe(cli->token, sizeof(cli->token));
+    opslet_sec_wipe(cli->http_base, sizeof(cli->http_base));
+    opslet_sec_wipe(cli->ws_url, sizeof(cli->ws_url));
+    opslet_sec_wipe(cli->connect_http_base, sizeof(cli->connect_http_base));
+    opslet_sec_wipe(cli->connect_ws_url, sizeof(cli->connect_ws_url));
+    opslet_sec_wipe(cli->mqtt_url, sizeof(cli->mqtt_url));
+    opslet_sec_wipe(cli->connect_mqtt_url, sizeof(cli->connect_mqtt_url));
     cli->ws_open = false;
     if (cli->mgr_inited) {
         mg_mgr_free(&cli->mgr);

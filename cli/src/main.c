@@ -940,6 +940,8 @@ int main(int argc, char **argv) {
     cli_client_t cli;
     cli_err_t err;
     char parse_err[256];
+    char prog_name[256];
+    int parse_rc;
     int exit_code = 0;
     int u8_argc = 0;
     char **u8_argv = NULL;
@@ -954,13 +956,26 @@ int main(int argc, char **argv) {
         return 255;
     }
 
+    snprintf(prog_name, sizeof(prog_name), "%s",
+             (u8_argc > 0 && u8_argv[0] != NULL && u8_argv[0][0] != '\0')
+                 ? u8_argv[0]
+                 : "opsctl");
+
     cli_args_init(&args);
     memset(&err, 0, sizeof(err));
 
-    if (cli_args_parse(&args, u8_argc, u8_argv, parse_err, sizeof(parse_err)) != 0) {
+    parse_rc = cli_args_parse(&args, u8_argc, u8_argv, parse_err, sizeof(parse_err));
+    cli_args_scrub_argv(u8_argc, u8_argv);
+    if (u8_argv != argv) {
+        cli_args_scrub_argv(argc, argv);
+    }
+    pal_args_utf8_free(u8_argc, u8_argv);
+    u8_argv = NULL;
+    u8_argc = 0;
+
+    if (parse_rc != 0) {
         print_error(args.json_output, OPSLET_ERR_BAD_REQUEST, parse_err);
         cli_args_free(&args);
-        pal_args_utf8_free(u8_argc, u8_argv);
         cli_stdio_flush();
         return 255;
     }
@@ -968,14 +983,12 @@ int main(int argc, char **argv) {
     if (args.show_version) {
         cli_print_version(stdout);
         cli_args_free(&args);
-        pal_args_utf8_free(u8_argc, u8_argv);
         cli_stdio_flush();
         return 0;
     }
     if (args.show_help) {
-        cli_print_usage(stdout, u8_argc > 0 ? u8_argv[0] : "opsctl");
+        cli_print_usage(stdout, prog_name);
         cli_args_free(&args);
-        pal_args_utf8_free(u8_argc, u8_argv);
         cli_stdio_flush();
         return 0;
     }
@@ -1009,10 +1022,17 @@ int main(int argc, char **argv) {
         opslet_log_init(eff);
     }
 
+#ifndef _WIN32
+    if (args.has_config_mode && (args.config_mode & 0077u) != 0u) {
+        OPSLET_LOGW("cli",
+                    "config file '%s' has permissive permissions (%04o); recommend chmod 0600",
+                    args.config_path, (unsigned) (args.config_mode & 07777u));
+    }
+#endif
+
     if (cli_client_init(&cli, &args, &err) != CLI_OK) {
         print_error(args.json_output, err.code, err.msg);
         cli_args_free(&args);
-        pal_args_utf8_free(u8_argc, u8_argv);
         opslet_log_shutdown();
         cli_stdio_flush();
         return 255;
@@ -1053,14 +1073,13 @@ int main(int argc, char **argv) {
             exit_code = cmd_shell(&cli, &args);
             break;
         default:
-            cli_print_usage(stderr, u8_argc > 0 ? u8_argv[0] : "opsctl");
+            cli_print_usage(stderr, prog_name);
             exit_code = 255;
             break;
     }
 
     cli_client_free(&cli);
     cli_args_free(&args);
-    pal_args_utf8_free(u8_argc, u8_argv);
     opslet_log_shutdown();
     cli_stdio_flush();
     return exit_code;

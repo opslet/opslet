@@ -26,8 +26,17 @@ typedef int (*opslet_conf_kv_cb)(const char *key, const char *val,
 /* Load a configuration file (max 1 MiB, strips optional UTF-8 BOM).
  * If the first non-whitespace byte is '{', invokes json_cb; otherwise parses
  * key=value lines (# comments, paired '...' or "..." quotes) via kv_cb.
+ * When out_mode is non-NULL and the file is opened, stores the opened fd's
+ * permission bits (POSIX fstat mode & 07777; synthetic 0644 on Win32).
  * Wipes the file buffer before freeing. Populates err_buf on failure.
  * Returns 0 on success, -1 on failure. */
+int opslet_conf_load_file_ex(const char *path,
+                             opslet_conf_json_cb json_cb,
+                             opslet_conf_kv_cb kv_cb,
+                             void *user_data,
+                             uint32_t *out_mode,
+                             char *err_buf, size_t err_cap);
+
 int opslet_conf_load_file(const char *path,
                           opslet_conf_json_cb json_cb,
                           opslet_conf_kv_cb kv_cb,

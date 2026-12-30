@@ -158,6 +158,7 @@ static void ws_ev_handler(struct mg_connection *c, int ev, void *ev_data) {
                 uint8_t stack_pt[2048];
                 uint8_t *pt_buf = NULL;
                 size_t pt_cap = 0u;
+                size_t pt_wipe_len = 0u;
                 opslet_sec_unwrap_rc_t urc;
 
                 if (cli->ws_sec.encrypt && pkt_len > OPSLET_SEC_OVERHEAD) {
@@ -172,6 +173,7 @@ static void ws_ev_handler(struct mg_connection *c, int ev, void *ev_data) {
                         }
                         pt_cap = need;
                     }
+                    pt_wipe_len = need;
                 }
                 urc = opslet_sec_session_unwrap_data_ex(
                     &cli->ws_sec,
@@ -192,8 +194,11 @@ static void ws_ev_handler(struct mg_connection *c, int ev, void *ev_data) {
                         cli->ws_msg_cb(cli, &unwrapped, cli->ws_cb_ctx);
                     }
                 }
-                if (pt_buf != NULL && pt_buf != stack_pt) {
-                    free(pt_buf);
+                if (pt_buf != NULL) {
+                    opslet_sec_wipe(pt_buf, pt_wipe_len);
+                    if (pt_buf != stack_pt) {
+                        free(pt_buf);
+                    }
                 }
             }
         }

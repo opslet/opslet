@@ -83,11 +83,12 @@ static char *trim_ws(char *s) {
     return s;
 }
 
-int opslet_conf_load_file(const char *path,
-                          opslet_conf_json_cb json_cb,
-                          opslet_conf_kv_cb kv_cb,
-                          void *user_data,
-                          char *err_buf, size_t err_cap) {
+int opslet_conf_load_file_ex(const char *path,
+                             opslet_conf_json_cb json_cb,
+                             opslet_conf_kv_cb kv_cb,
+                             void *user_data,
+                             uint32_t *out_mode,
+                             char *err_buf, size_t err_cap) {
     uint64_t fsz = 0u;
     FILE *fp;
     char *buf;
@@ -97,6 +98,9 @@ int opslet_conf_load_file(const char *path,
     size_t buf_sz;
     size_t i = 0u;
 
+    if (out_mode != NULL) {
+        *out_mode = 0u;
+    }
     if (err_buf != NULL && err_cap > 0u) {
         err_buf[0] = '\0';
     }
@@ -105,7 +109,7 @@ int opslet_conf_load_file(const char *path,
         return -1;
     }
 
-    fp = pal_file_open_read_reg(path, true, &fsz, NULL);
+    fp = pal_file_open_read_reg(path, true, &fsz, out_mode);
     if (fp == NULL) {
         conf_set_errf(err_buf, err_cap, "cannot open config file '%s': %s",
                       path, strerror(errno));
@@ -230,6 +234,14 @@ int opslet_conf_load_file(const char *path,
     opslet_sec_wipe(buf, buf_sz);
     free(buf);
     return 0;
+}
+
+int opslet_conf_load_file(const char *path,
+                          opslet_conf_json_cb json_cb,
+                          opslet_conf_kv_cb kv_cb,
+                          void *user_data,
+                          char *err_buf, size_t err_cap) {
+    return opslet_conf_load_file_ex(path, json_cb, kv_cb, user_data, NULL, err_buf, err_cap);
 }
 
 static int json_check_rc(const char *key, int rc, bool *found,

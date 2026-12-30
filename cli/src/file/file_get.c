@@ -361,23 +361,30 @@ static void http_get_write_bytes(http_get_ctx_t *ctx, const uint8_t *data, size_
         }
     } else {
         size_t off = 0u;
+        size_t max_used = 0u;
         while (off < len) {
             size_t chunk = len - off;
             if (chunk > sizeof(s_get_dec_buf)) {
                 chunk = sizeof(s_get_dec_buf);
             }
+            if (chunk > max_used) {
+                max_used = chunk;
+            }
             if (opslet_chacha20_update(&ctx->chacha, data + off, s_get_dec_buf, chunk) != 0) {
+                opslet_sec_wipe(s_get_dec_buf, max_used);
                 ctx->write_err = true;
                 snprintf(ctx->net_err, sizeof(ctx->net_err), "%s", "download decryption error");
                 return;
             }
             if (fwrite(s_get_dec_buf, 1, chunk, ctx->fp) != chunk) {
+                opslet_sec_wipe(s_get_dec_buf, max_used);
                 ctx->write_err = true;
                 snprintf(ctx->net_err, sizeof(ctx->net_err), "%s", "disk write error");
                 return;
             }
             off += chunk;
         }
+        opslet_sec_wipe(s_get_dec_buf, max_used);
     }
     ctx->bytes_received += (uint64_t) len;
     ctx->last_active_ms = pal_time_ms();

@@ -682,7 +682,7 @@ static int apply_cli_env_vars(cli_args_t *args, char *err_buf, size_t err_cap) {
     int env_rc;
 
     read_str_env_with_overflow("OPSLET_HOST", args->host, sizeof(args->host),
-                               &args->host_overflow, false);
+                               &args->host_overflow, true);
     read_str_env_with_overflow("OPSLET_TOKEN", args->token, sizeof(args->token),
                                &args->token_overflow, true);
     read_str_env_with_overflow("OPSLET_DNS", args->dns_server, sizeof(args->dns_server),
@@ -878,6 +878,152 @@ static int prescan_cli_meta_opts(cli_args_t *args, int argc, char **argv,
     return 0;
 }
 
+static void scrub_secret_chars(char *p, size_t len) {
+    volatile char *vp = (volatile char *) p;
+    size_t i;
+    if (p == NULL) {
+        return;
+    }
+    for (i = 0u; i < len; i++) {
+        vp[i] = '*';
+    }
+}
+
+static void scrub_url_userinfo(char *url) {
+    size_t len;
+    size_t scheme_end = 0u;
+    size_t auth_start;
+    size_t auth_end;
+    size_t at = 0u;
+    size_t i;
+    bool has_scheme = false;
+    bool has_userinfo = false;
+
+    if (url == NULL) {
+        return;
+    }
+    len = strlen(url);
+    for (i = 0u; i + 3u <= len; i++) {
+        if (url[i] == ':' && url[i + 1u] == '/' && url[i + 2u] == '/') {
+            scheme_end = i;
+            has_scheme = true;
+            break;
+        }
+    }
+    if (!has_scheme) {
+        return;
+    }
+    auth_start = scheme_end + 3u;
+    auth_end = auth_start;
+    while (auth_end < len && url[auth_end] != '/' &&
+           url[auth_end] != '?' && url[auth_end] != '#') {
+        auth_end++;
+    }
+    for (i = auth_start; i < auth_end; i++) {
+        if (url[i] == '@') {
+            at = i;
+            has_userinfo = true;
+        }
+    }
+    if (has_userinfo && at > auth_start) {
+        scrub_secret_chars(url + auth_start, at - auth_start);
+    }
+}
+
+void cli_args_scrub_argv(int argc, char **argv) {
+    int i = 1;
+    cli_cmd_t cmd = CLI_CMD_NONE;
+
+    if (argv == NULL || argc <= 1) {
+        return;
+    }
+
+    while (i < argc) {
+        char *arg = argv[i];
+        if (arg == NULL) {
+            i++;
+            continue;
+        }
+
+        /* After exec's '--' or first positional arg, remaining argv entries
+         * belong to the remote command and are not opsctl options. */
+        if (cmd == CLI_CMD_EXEC && (strcmp(arg, "--") == 0 || arg[0] != '-')) {
+            break;
+        }
+
+        if (strcmp(arg, "-t") == 0 || strcmp(arg, "--token") == 0 ||
+            strcmp(arg, "--mqtt-pass") == 0) {
+            if (i + 1 < argc && argv[i + 1] != NULL) {
+                scrub_secret_chars(argv[i + 1], strlen(argv[i + 1]));
+                i += 2;
+                continue;
+            }
+            i++;
+            continue;
+        }
+        if (strncmp(arg, "--token=", 8u) == 0) {
+            scrub_secret_chars(arg + 8u, strlen(arg + 8u));
+            i++;
+            continue;
+        }
+        if (strncmp(arg, "--mqtt-pass=", 12u) == 0) {
+            scrub_secret_chars(arg + 12u, strlen(arg + 12u));
+            i++;
+            continue;
+        }
+        if (strcmp(arg, "-H") == 0 || strcmp(arg, "--host") == 0) {
+            if (i + 1 < argc && argv[i + 1] != NULL) {
+                scrub_url_userinfo(argv[i + 1]);
+                i += 2;
+                continue;
+            }
+            i++;
+            continue;
+        }
+        if (strncmp(arg, "--host=", 7u) == 0) {
+            scrub_url_userinfo(arg + 7u);
+            i++;
+            continue;
+        }
+
+        if (strcmp(arg, "-c") == 0 || strcmp(arg, "--config") == 0 ||
+            is_known_global_val_opt(arg)) {
+            if (i + 1 < argc) {
+                i++;
+            }
+            i++;
+            continue;
+        }
+
+        if (cmd == CLI_CMD_NONE) {
+            if (arg[0] == '-') {
+                i++;
+                continue;
+            }
+            cmd = parse_cmd_name(arg);
+            if (cmd == CLI_CMD_NONE) {
+                break;
+            }
+            i++;
+            continue;
+        }
+
+        if ((cmd == CLI_CMD_EXEC &&
+             (strcmp(arg, "-C") == 0 || strcmp(arg, "--cwd") == 0 ||
+              strcmp(arg, "-e") == 0 || strcmp(arg, "--env") == 0 ||
+              strcmp(arg, "-f") == 0 || strcmp(arg, "--file") == 0 ||
+              strcmp(arg, "--shell") == 0)) ||
+            (cmd == CLI_CMD_PUT && strcmp(arg, "--mode") == 0) ||
+            (cmd == CLI_CMD_SHELL && (strcmp(arg, "-C") == 0 || strcmp(arg, "--cwd") == 0)) ||
+            (cmd == CLI_CMD_RELOAD && strcmp(arg, "--confirm-timeout") == 0)) {
+            if (i + 1 < argc) {
+                i++;
+            }
+        }
+        i++;
+    }
+}
+
 void cli_args_free(cli_args_t *args) {
     size_t i;
     if (args == NULL) {
@@ -892,6 +1038,7 @@ void cli_args_free(cli_args_t *args) {
     args->env_count = 0u;
     free(args->exec_cmd);
     args->exec_cmd = NULL;
+    opslet_sec_wipe(args->host, sizeof(args->host));
     opslet_sec_wipe(args->token, sizeof(args->token));
     opslet_sec_wipe(args->mqtt_pass, sizeof(args->mqtt_pass));
 }
@@ -934,10 +1081,18 @@ int cli_args_parse(cli_args_t *args, int argc, char **argv, char *err_buf, size_
     }
 
     if (args->config_path[0] != '\0') {
-        if (opslet_conf_load_file(args->config_path, apply_cli_json_config,
-                                  apply_cli_config_kv, args, err_buf, err_cap) != 0) {
+        uint32_t cfg_mode = 0u;
+        if (opslet_conf_load_file_ex(args->config_path, apply_cli_json_config,
+                                     apply_cli_config_kv, args, &cfg_mode,
+                                     err_buf, err_cap) != 0) {
             return -1;
         }
+#ifndef _WIN32
+        args->config_mode = cfg_mode;
+        args->has_config_mode = true;
+#else
+        (void) cfg_mode;
+#endif
     }
 
     if (apply_cli_env_vars(args, err_buf, err_cap) != 0) {

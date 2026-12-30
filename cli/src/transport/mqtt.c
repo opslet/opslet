@@ -38,6 +38,7 @@ int cli_mqtt_configure(cli_client_t *cli, const cli_args_t *args, cli_err_t *err
     int rc = CLI_E_PROTO;
 
     memset(norm, 0, sizeof(norm));
+    memset(url_buf, 0, sizeof(url_buf));
     snprintf(norm, sizeof(norm), "%s", args->host);
     hlen = strlen(norm);
     while (hlen > 0u && norm[hlen - 1u] == '/') {
@@ -55,14 +56,18 @@ int cli_mqtt_configure(cli_client_t *cli, const cli_args_t *args, cli_err_t *err
     } else if (strncmp(norm, "mqtt://", 7) == 0 || strncmp(norm, "mqtts://", 8) == 0) {
         n = snprintf(url_buf, sizeof(url_buf), "%s", norm);
     } else {
+        opslet_sec_wipe(norm, sizeof(norm));
         set_cli_err(err, OPSLET_ERR_BAD_REQUEST, "unsupported MQTT host URL scheme");
         return CLI_E_PROTO;
     }
+    opslet_sec_wipe(norm, sizeof(norm));
     if (n <= 0 || (size_t) n >= sizeof(url_buf)) {
+        opslet_sec_wipe(url_buf, sizeof(url_buf));
         set_cli_err(err, OPSLET_ERR_BAD_REQUEST, "MQTT host URL is too long");
         return CLI_E_PROTO;
     }
     snprintf(cli->mqtt_url, sizeof(cli->mqtt_url), "%s", url_buf);
+    opslet_sec_wipe(url_buf, sizeof(url_buf));
 
     if (mg_url_host(cli->mqtt_url).len == 0u) {
         set_cli_err(err, OPSLET_ERR_BAD_REQUEST, "invalid --host URL: missing host");
@@ -275,16 +280,25 @@ int mqtt_send_frame(cli_client_t *cli, const opslet_frame_hdr_t *hdr,
         return -1;
     }
     if (opslet_frame_encode(hdr, payload, inner_buf, inner_len, &inner_written) != OPSLET_OK) {
+        if (cli->mqtt_sec.encrypt) {
+            opslet_sec_wipe(inner_buf, inner_len);
+        }
         free(inner_buf);
         return -1;
     }
     if (!cli->mqtt_sec_ready) {
+        if (cli->mqtt_sec.encrypt) {
+            opslet_sec_wipe(inner_buf, inner_len);
+        }
         free(inner_buf);
         return -1;
     }
     out_cap = inner_written + OPSLET_SEC_OVERHEAD;
     out_buf = (uint8_t *) malloc(out_cap);
     if (out_buf == NULL) {
+        if (cli->mqtt_sec.encrypt) {
+            opslet_sec_wipe(inner_buf, inner_len);
+        }
         free(inner_buf);
         return -1;
     }
@@ -297,6 +311,9 @@ int mqtt_send_frame(cli_client_t *cli, const opslet_frame_hdr_t *hdr,
         cli_mqtt_publish(cli, cli->mqtt_topic_stream_down,
                          out_buf, out_len, 1u, false)) {
         rc = 0;
+    }
+    if (cli->mqtt_sec.encrypt) {
+        opslet_sec_wipe(inner_buf, inner_len);
     }
     free(inner_buf);
     free(out_buf);
@@ -513,6 +530,7 @@ static void mqtt_ev_handler(struct mg_connection *c, int ev, void *ev_data) {
                 uint8_t stack_pt[2048];
                 uint8_t *pt_buf = NULL;
                 size_t pt_cap = 0u;
+                size_t pt_wipe_len = 0u;
 
                 if (cli->mqtt_sec.encrypt && pkt_len > OPSLET_SEC_OVERHEAD) {
                     size_t need = pkt_len - OPSLET_SEC_OVERHEAD;
@@ -526,6 +544,7 @@ static void mqtt_ev_handler(struct mg_connection *c, int ev, void *ev_data) {
                         }
                         pt_cap = need;
                     }
+                    pt_wipe_len = need;
                 }
                 if (opslet_sec_session_unwrap_data_ex(&cli->mqtt_sec,
                                                       cli->mqtt_aad_ctrl_up,
@@ -543,8 +562,11 @@ static void mqtt_ev_handler(struct mg_connection *c, int ev, void *ev_data) {
                         cli->ws_msg_cb(cli, &wm, cli->ws_cb_ctx);
                     }
                 }
-                if (pt_buf != NULL && pt_buf != stack_pt) {
-                    free(pt_buf);
+                if (pt_buf != NULL) {
+                    opslet_sec_wipe(pt_buf, pt_wipe_len);
+                    if (pt_buf != stack_pt) {
+                        free(pt_buf);
+                    }
                 }
                 return;
             }
@@ -555,6 +577,7 @@ static void mqtt_ev_handler(struct mg_connection *c, int ev, void *ev_data) {
             uint8_t stack_pt[2048];
             uint8_t *pt_buf = NULL;
             size_t pt_cap = 0u;
+            size_t pt_wipe_len = 0u;
 
             if (cli->mqtt_sec.encrypt && pkt_len > OPSLET_SEC_OVERHEAD) {
                 size_t need = pkt_len - OPSLET_SEC_OVERHEAD;
@@ -568,6 +591,7 @@ static void mqtt_ev_handler(struct mg_connection *c, int ev, void *ev_data) {
                     }
                     pt_cap = need;
                 }
+                pt_wipe_len = need;
             }
             if (opslet_sec_session_unwrap_data_ex(&cli->mqtt_sec,
                                                   cli->mqtt_aad_stream_up,
@@ -585,8 +609,11 @@ static void mqtt_ev_handler(struct mg_connection *c, int ev, void *ev_data) {
                     cli->ws_msg_cb(cli, &wm, cli->ws_cb_ctx);
                 }
             }
-            if (pt_buf != NULL && pt_buf != stack_pt) {
-                free(pt_buf);
+            if (pt_buf != NULL) {
+                opslet_sec_wipe(pt_buf, pt_wipe_len);
+                if (pt_buf != stack_pt) {
+                    free(pt_buf);
+                }
             }
         }
     } else if (ev == MG_EV_ERROR) {
