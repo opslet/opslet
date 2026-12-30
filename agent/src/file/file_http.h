@@ -4,7 +4,7 @@
 #ifndef OPSLET_AGENT_FILE_HTTP_H
 #define OPSLET_AGENT_FILE_HTTP_H
 
-#include "mongoose.h"
+#include "opslet/mg.h"
 #include "opslet/sec.h"
 
 #include <stdbool.h>

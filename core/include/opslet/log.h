@@ -5,6 +5,7 @@
 #define OPSLET_LOG_H
 
 #include "opslet/config_defs.h"
+#include "opslet/util.h"
 
 #include <stdbool.h>
 #include <stddef.h>
@@ -27,16 +28,7 @@ typedef enum {
 #define OPSLET_LOG_MAX_LEVEL OPSLET_LOG_DEBUG
 #endif
 
-#if defined(__MINGW32__) && !defined(__clang__) && \
-    defined(__USE_MINGW_ANSI_STDIO) && (__USE_MINGW_ANSI_STDIO + 0)
-#define OPSLET_LOG_PRINTF_ATTR(fmt_idx, arg_idx) \
-    __attribute__((format(gnu_printf, fmt_idx, arg_idx)))
-#elif defined(__GNUC__) || defined(__clang__)
-#define OPSLET_LOG_PRINTF_ATTR(fmt_idx, arg_idx) \
-    __attribute__((format(printf, fmt_idx, arg_idx)))
-#else
-#define OPSLET_LOG_PRINTF_ATTR(fmt_idx, arg_idx)
-#endif
+#define OPSLET_LOG_PRINTF_ATTR(fmt_idx, arg_idx) OPSLET_PRINTF_ATTR(fmt_idx, arg_idx)
 
 /* Lifecycle: init while single-threaded and before any worker starts;
  * shutdown only after every worker thread has been joined. Both are idempotent.

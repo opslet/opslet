@@ -12,6 +12,17 @@
 extern "C" {
 #endif
 
+#if defined(__MINGW32__) && !defined(__clang__) && \
+    defined(__USE_MINGW_ANSI_STDIO) && (__USE_MINGW_ANSI_STDIO + 0)
+#define OPSLET_PRINTF_ATTR(fmt_idx, arg_idx) \
+    __attribute__((format(gnu_printf, fmt_idx, arg_idx)))
+#elif defined(__GNUC__) || defined(__clang__)
+#define OPSLET_PRINTF_ATTR(fmt_idx, arg_idx) \
+    __attribute__((format(printf, fmt_idx, arg_idx)))
+#else
+#define OPSLET_PRINTF_ATTR(fmt_idx, arg_idx)
+#endif
+
 /* Copy NUL-terminated src into dst[0..cap-1].
  * NULL src writes an empty string. Returns 0 on success, -1 on invalid args or truncation. */
 int opslet_str_copy(char *dst, size_t cap, const char *src);

@@ -4,7 +4,8 @@
 #ifndef OPSLET_DNS_H
 #define OPSLET_DNS_H
 
-#include "mongoose.h"
+#include "opslet/mg.h"
+#include "opslet/util.h"
 
 #include <stdbool.h>
 #include <stddef.h>
@@ -78,15 +79,12 @@ void opslet_dns_cancel(opslet_dns_req_t *req);
  * to orig_host (or connect_url's host[:non-default-port] when orig_host is
  * NULL/empty) before any bytes are sent, preserving virtual-host routing and
  * non-default ports. */
-#if defined(__GNUC__) || defined(__clang__)
-__attribute__((format(printf, 6, 7)))
-#endif
 struct mg_connection *opslet_ws_connect(struct mg_mgr *mgr,
                                         const char *connect_url,
                                         const char *orig_host,
                                         mg_event_handler_t fn,
                                         void *fn_data,
-                                        const char *fmt, ...);
+                                        const char *fmt, ...) OPSLET_PRINTF_ATTR(6, 7);
 
 #ifdef __cplusplus
 }

@@ -5,10 +5,11 @@
 #define OPSCTL_CLIENT_H
 
 #include "args.h"
-#include "mongoose.h"
 #include "opslet/config_defs.h"
+#include "opslet/mg.h"
 #include "opslet/protocol.h"
 #include "opslet/sec.h"
+#include "opslet/util.h"
 
 #include <stdbool.h>
 #include <stddef.h>
@@ -169,11 +170,7 @@ void cli_write_stdout(const uint8_t *buf, size_t len);
 void cli_write_stderr(const uint8_t *buf, size_t len);
 void cli_fputs_stdout(const char *s);
 void cli_fputs_stderr(const char *s);
-#if defined(__GNUC__) || defined(__clang__)
-#define CLI_PRINTF_ATTR(fmt_idx, arg_idx) __attribute__((format(printf, fmt_idx, arg_idx)))
-#else
-#define CLI_PRINTF_ATTR(fmt_idx, arg_idx)
-#endif
+#define CLI_PRINTF_ATTR(fmt_idx, arg_idx) OPSLET_PRINTF_ATTR(fmt_idx, arg_idx)
 void cli_printf_stdout(const char *fmt, ...) CLI_PRINTF_ATTR(1, 2);
 void cli_printf_stderr(const char *fmt, ...) CLI_PRINTF_ATTR(1, 2);
 

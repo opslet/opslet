@@ -4,7 +4,7 @@
 #ifndef OPSLET_WS_IO_H
 #define OPSLET_WS_IO_H
 
-#include "mongoose.h"
+#include "opslet/mg.h"
 #include "opslet/protocol.h"
 #include "opslet/sec.h"
 

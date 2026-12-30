@@ -7,7 +7,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#include "mongoose.h"
+#include "opslet/mg.h"
 
 typedef enum {
     WAKEUP_EV_EXEC_OUTPUT = 1,

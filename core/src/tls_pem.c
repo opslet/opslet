@@ -5,7 +5,7 @@
 
 #if !OPSLET_TLS_NONE
 
-#include "mongoose.h"
+#include "opslet/mg.h"
 #include "opslet/pal.h"
 #include "opslet/sec.h"
 

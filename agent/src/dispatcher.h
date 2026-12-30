@@ -8,7 +8,7 @@
 #include "opslet/protocol.h"
 #include "opslet/sec.h"
 
-#include "mongoose.h"
+#include "opslet/mg.h"
 
 #include <stdbool.h>
 #include <stddef.h>

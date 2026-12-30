@@ -6,6 +6,7 @@
 #include "opslet/pal.h"
 #include "opslet/protocol.h"
 #include "opslet/sec.h"
+#include "opslet/util.h"
 
 #include <ctype.h>
 #include <errno.h>
@@ -16,9 +17,7 @@
 
 #define OPSLET_CONF_MAX_FILE_SIZE (1024ULL * 1024ULL)
 
-#if defined(__GNUC__) || defined(__clang__)
-__attribute__((format(printf, 3, 4)))
-#endif
+OPSLET_PRINTF_ATTR(3, 4)
 static void conf_set_errf(char *err_buf, size_t err_cap, const char *fmt, ...) {
     va_list ap;
     if (err_buf == NULL || err_cap == 0u) {

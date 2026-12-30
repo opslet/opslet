@@ -35,7 +35,7 @@
 #endif
 #endif
 
-#include "mongoose.h"
+#include "opslet/mg.h"
 
 #ifdef _WIN32
 #include "win_service.h"

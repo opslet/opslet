@@ -8,7 +8,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#include "mongoose.h"
+#include "opslet/mg.h"
 
 #ifdef __cplusplus
 extern "C" {

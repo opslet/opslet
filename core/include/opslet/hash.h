@@ -9,7 +9,7 @@
 #include <stdint.h>
 #include <stdio.h>
 
-#include "mongoose.h"
+#include "opslet/mg.h"
 
 #ifdef __cplusplus
 extern "C" {

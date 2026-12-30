@@ -9,7 +9,7 @@
 #include "opslet/sec.h"
 #include "transport/transport.h"
 
-#include "mongoose.h"
+#include "opslet/mg.h"
 
 #include <stdbool.h>
 #include <stddef.h>

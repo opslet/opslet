@@ -809,28 +809,6 @@ struct mg_connection *opslet_ws_connect(struct mg_mgr *mgr,
 
         va_start(ap, fmt);
         va_copy(ap2, ap);
-#ifdef _WIN32
-        need = _vscprintf(fmt, ap);
-        va_end(ap);
-        if (need < 0) {
-            va_end(ap2);
-            return NULL;
-        }
-        if ((size_t) need < sizeof(stack_hdrs)) {
-            (void) _vsnprintf(stack_hdrs, sizeof(stack_hdrs), fmt, ap2);
-            stack_hdrs[need] = '\0';
-            extra = stack_hdrs;
-        } else {
-            heap_hdrs = (char *) malloc((size_t) need + 1u);
-            if (heap_hdrs == NULL) {
-                va_end(ap2);
-                return NULL;
-            }
-            (void) _vsnprintf(heap_hdrs, (size_t) need + 1u, fmt, ap2);
-            heap_hdrs[need] = '\0';
-            extra = heap_hdrs;
-        }
-#else
         need = vsnprintf(stack_hdrs, sizeof(stack_hdrs), fmt, ap);
         va_end(ap);
 
@@ -841,15 +819,20 @@ struct mg_connection *opslet_ws_connect(struct mg_mgr *mgr,
         if ((size_t) need < sizeof(stack_hdrs)) {
             extra = stack_hdrs;
         } else {
+            int written;
             heap_hdrs = (char *) malloc((size_t) need + 1u);
             if (heap_hdrs == NULL) {
                 va_end(ap2);
                 return NULL;
             }
-            vsnprintf(heap_hdrs, (size_t) need + 1u, fmt, ap2);
+            written = vsnprintf(heap_hdrs, (size_t) need + 1u, fmt, ap2);
+            if (written < 0) {
+                free(heap_hdrs);
+                va_end(ap2);
+                return NULL;
+            }
             extra = heap_hdrs;
         }
-#endif
         va_end(ap2);
     }
 
