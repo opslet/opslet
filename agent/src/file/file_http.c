@@ -123,12 +123,13 @@ static void send_err_reply_close(struct mg_connection *c, int http_status,
 
 static int map_xfer_err_to_http(int rc) {
     switch (rc) {
-        case OPSLET_ERR_CONFLICT:    return 409;
-        case OPSLET_ERR_FORBIDDEN:   return 403;
-        case OPSLET_ERR_NOT_FOUND:   return 404;
-        case OPSLET_ERR_BUSY:        return 429;
-        case OPSLET_ERR_BAD_REQUEST: return 400;
-        default:                     return 500;
+        case OPSLET_ERR_CONFLICT:          return 409;
+        case OPSLET_ERR_FORBIDDEN:         return 403;
+        case OPSLET_ERR_NOT_FOUND:         return 404;
+        case OPSLET_ERR_BUSY:              return 429;
+        case OPSLET_ERR_BAD_REQUEST:       return 400;
+        case OPSLET_ERR_CHECKSUM_MISMATCH: return 422;
+        default:                           return 500;
     }
 }
 
