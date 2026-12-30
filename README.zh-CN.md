@@ -207,6 +207,12 @@ irm https://github.com/opslet/opslet/releases/latest/download/install.ps1 | iex
 
 如需同时安装 `opsctl`、切换 TLS 变体（`none` / `mbedtls`）、通过环境变量自定义接入配置或卸载，见 [docs/guides/installation.zh-CN.md](docs/guides/installation.zh-CN.md)。
 
+**AI Agent Skill**：如需让 AI Agent 自动完成已发布版本 `opslet` / `opsctl` 的部署、使用与清理，可安装内置 skill（`skills/opslet/SKILL.md`）：
+
+```sh
+npx skills add opslet/opslet
+```
+
 ## 快速开始
 
 ### 1. 正向直连（`opsctl` 访问 `opslet`）
@@ -314,6 +320,7 @@ opsctl \
 ├── cli/                   # opsctl 命令行控制端（多协议自适应、断点文件传输、模拟 shell）
 ├── cmake/                 # CMake 编译选项、编译器标志与 Linux musl / Windows MinGW / macOS 工具链
 ├── scripts/               # 一键安装脚本（Linux/OpenWrt/macOS POSIX sh 与 Windows PowerShell）
+├── skills/                # Agent Skill（基于已发布版本的部署、使用与清理）
 ├── tests/                 # C 单元测试（安全层、日志、Windows UTF-8 归一化、配置解析）
 ├── third_party/           # 第三方依赖（Mongoose）
 ├── docs/                  # 使用指南、模块说明、协议与 API 参考文档

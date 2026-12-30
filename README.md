@@ -207,6 +207,12 @@ irm https://github.com/opslet/opslet/releases/latest/download/install.ps1 | iex
 
 To also install `opsctl`, choose another TLS variant (`none` / `mbedtls`), pass `OPSLET_*` config options, or uninstall, see [docs/guides/installation.md](docs/guides/installation.md).
 
+**AI Agent Skill**: To let coding agents deploy, operate, and clean up released `opslet` / `opsctl` instances, install the bundled skill (`skills/opslet/SKILL.md`):
+
+```sh
+npx skills add opslet/opslet
+```
+
 ## Quick Start
 
 ### 1. Direct Connection (`opsctl` -> `opslet`)
@@ -314,6 +320,7 @@ Companion clients and SDKs for `opslet` are maintained in separate repositories 
 ├── cli/                   # opsctl CLI control client (adaptive multi-protocol, resumable transfer, simulated shell)
 ├── cmake/                 # CMake build options, compiler flags, and Linux musl / Windows MinGW / macOS toolchains
 ├── scripts/               # One-click install scripts (POSIX sh for Linux/OpenWrt/macOS, PowerShell for Windows)
+├── skills/                # Agent Skill for deploying, operating, and cleaning up released binaries
 ├── tests/                 # C unit tests (security layer, logging, Windows UTF-8 normalization, config parsing)
 ├── third_party/           # Third-party dependencies (Mongoose)
 ├── docs/                  # User guides, module internals, protocol and API reference docs
