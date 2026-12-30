@@ -24,6 +24,12 @@ if(OPSLET_ENABLE_FILE_XFER)
     endif()
 endif()
 
+if(OPSLET_ENABLE_HTTP_SERVER OR OPSLET_ENABLE_WS_SERVER)
+    list(APPEND _OPSLET_AGENT_SOURCES
+        src/transport/http_ingress.c
+    )
+endif()
+
 if(OPSLET_ENABLE_HTTP_SERVER)
     list(APPEND _OPSLET_AGENT_SOURCES
         src/transport/http_server.c

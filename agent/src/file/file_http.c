@@ -23,6 +23,7 @@
 #include "opslet/protocol.h"
 #include "opslet/sec.h"
 #include "opslet/util.h"
+#include "transport/http_ingress.h"
 #include "transport/transport_mgr.h"
 
 #include <ctype.h>
@@ -96,7 +97,7 @@ static void send_json_reply_close(struct mg_connection *c, int http_status,
                                   const char *json_body) {
     http_server_reply_json_signed(c, http_status, req_ctx, include_server_ts,
                                   json_body, strlen(json_body), true);
-    c->pfn = NULL;
+    http_ingress_drain_and_detach(c);
 }
 
 static void send_err_reply(struct mg_connection *c, int http_status,
@@ -110,7 +111,7 @@ static void send_err_reply(struct mg_connection *c, int http_status,
     http_server_reply_json_signed(c, http_status, req_ctx, include_server_ts,
                                   body, strlen(body), close_conn);
     if (close_conn) {
-        c->pfn = NULL;
+        http_ingress_drain_and_detach(c);
     }
 }
 
@@ -548,6 +549,7 @@ bool file_http_try_start_put(struct mg_connection *c, struct mg_http_message *hm
     del_len = head_ofs + hm->head.len;
 
     if (c->is_draining || c->is_closing) {
+        c->pfn = NULL;
         c->recv.len = 0u;
         return true;
     }
@@ -761,20 +763,26 @@ static void pump_get_send(struct mg_connection *c, file_http_conn_t **slot) {
         nread = fread(s_io_buf, 1, want, st->fp);
         if (nread != want) {
             free_http_conn(slot);
+            c->pfn = NULL;
             c->pfn_data = NULL;
+            c->recv.len = 0u;
             c->is_closing = 1;
             return;
         }
         if (st->crypto_active &&
             opslet_chacha20_update(&st->chacha, s_io_buf, s_io_buf, nread) != 0) {
             free_http_conn(slot);
+            c->pfn = NULL;
             c->pfn_data = NULL;
+            c->recv.len = 0u;
             c->is_closing = 1;
             return;
         }
         if (!mg_send(c, s_io_buf, nread)) {
             free_http_conn(slot);
+            c->pfn = NULL;
             c->pfn_data = NULL;
+            c->recv.len = 0u;
             c->is_closing = 1;
             return;
         }
@@ -784,8 +792,7 @@ static void pump_get_send(struct mg_connection *c, file_http_conn_t **slot) {
 
     if (st->get_remaining == 0u) {
         free_http_conn(slot);
-        c->pfn_data = NULL;
-        c->is_draining = 1;
+        http_ingress_drain_and_detach(c);
     }
 }
 
@@ -806,9 +813,7 @@ static void send_get_headers_and_start(struct mg_connection *c, file_http_conn_t
                                      false, st->crypto_active ? st->get_resp_nonce : NULL,
                                      NULL, sig_hdrs, sizeof(sig_hdrs)) <= 0) {
         free_http_conn(slot);
-        c->pfn_data = NULL;
-        mg_http_reply(c, 500, "Connection: close\r\n", "internal error\n");
-        c->is_draining = 1;
+        http_ingress_reply_close(c, 500, NULL, "internal error\n");
         return;
     }
 
@@ -848,8 +853,7 @@ static void send_get_headers_and_start(struct mg_connection *c, file_http_conn_t
 
     if (st->get_send_len == 0u) {
         free_http_conn(slot);
-        c->pfn_data = NULL;
-        c->is_draining = 1;
+        http_ingress_drain_and_detach(c);
         return;
     }
 
@@ -998,18 +1002,16 @@ void file_http_start_get(struct mg_connection *c, struct mg_http_message *hm,
                 if (dispatcher_sign_http_resp(416, req_ctx, NULL, 0u,
                                               OPSLET_SEC_EMPTY_SHA256_HEX, false,
                                               sig_hdrs, sizeof(sig_hdrs)) <= 0) {
-                    mg_http_reply(c, 500, "Connection: close\r\n", "internal error\n");
-                    c->is_draining = 1;
+                    http_ingress_reply_close(c, 500, NULL, "internal error\n");
                     return;
                 }
             }
             opslet_snprintf(hdrs, sizeof(hdrs),
-                     "%s%sX-File-Mtime: %llu\r\nContent-Range: bytes */%llu\r\nConnection: close\r\n",
+                     "%s%sX-File-Mtime: %llu\r\nContent-Range: bytes */%llu\r\n",
                      cors, sig_hdrs,
                      (unsigned long long) fmtime_ms,
                      (unsigned long long) fsize);
-            mg_http_reply(c, 416, hdrs, "%s", "");
-            c->is_draining = 1;
+            http_ingress_reply_close(c, 416, hdrs, "");
             return;
         }
         is_partial = true;
@@ -1061,6 +1063,11 @@ void file_http_start_get(struct mg_connection *c, struct mg_http_message *hm,
     st->get_fmtime_ms = fmtime_ms;
     st->get_send_len = send_len;
     *slot = st;
+
+    /* Detach HTTP parser immediately so pipelined requests after GET /v1/file
+     * cannot execute; keep is_draining=0 until response transfer completes. */
+    c->pfn = NULL;
+    c->recv.len = 0u;
 
     OPSLET_LOGI("file", "get started proto=http conn=%llu size=%llu partial=%d",
                 (unsigned long long) c->id, (unsigned long long) send_len,
@@ -1121,7 +1128,9 @@ void file_http_handle_event(struct mg_connection *c, int ev, file_http_conn_t **
             uint64_t now_ms = pal_time_ms();
             if (now_ms >= st->last_active_ms && (now_ms - st->last_active_ms) > FILE_HTTP_IDLE_MS) {
                 free_http_conn(slot);
+                c->pfn = NULL;
                 c->pfn_data = NULL;
+                c->recv.len = 0u;
                 c->is_closing = 1;
             }
         }

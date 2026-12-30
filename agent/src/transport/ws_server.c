@@ -7,6 +7,7 @@
 #include "opslet/pal.h"
 #include "opslet/protocol.h"
 #include "opslet/sec.h"
+#include "transport/http_ingress.h"
 #include "transport/transport_mgr.h"
 #include "transport/ws_common.h"
 
@@ -32,8 +33,16 @@
 typedef struct {
     uint64_t accept_ms;
     uint64_t last_active_ms;
-    bool     counted;
+    uint64_t req_expected_cl;
+    uint8_t  counted;
+    uint8_t  req_hdr_done;
+    uint8_t  req_has_cl;
+    uint8_t  req_has_te;
+    uint8_t  req_is_chunked;
 } ws_only_conn_meta_t;
+
+_Static_assert(sizeof(ws_only_conn_meta_t) <= MG_DATA_SIZE,
+               "ws_only_conn_meta_t must fit in struct mg_connection::data");
 
 typedef struct {
     bool                  in_use;
@@ -130,28 +139,48 @@ void ws_server_handle_upgrade(struct mg_connection *c, struct mg_http_message *h
     struct mg_str *upgrade;
     ws_srv_slot_t *slot;
 
+    if (c == NULL || hm == NULL ||
+        c->is_websocket || c->is_draining || c->is_closing ||
+        find_slot_by_mg_id(c->id) != NULL) {
+        return;
+    }
+
+    if (c->recv.buf != NULL && hm->message.buf != NULL &&
+        (const unsigned char *) hm->message.buf >= c->recv.buf) {
+        size_t msg_ofs = (size_t) ((const unsigned char *) hm->message.buf - c->recv.buf);
+        if (msg_ofs <= c->recv.len && hm->message.len <= c->recv.len - msg_ofs) {
+            size_t msg_end = msg_ofs + hm->message.len;
+            if (msg_end < c->recv.len) {
+                http_ingress_reply_close(c, 400, NULL, "Bad Request\n");
+                return;
+            }
+        }
+    }
+
+    if (mg_strcasecmp(hm->proto, mg_str("HTTP/1.1")) != 0) {
+        http_ingress_reply_close(c, 400, NULL, "Bad Request\n");
+        return;
+    }
+
     if (mg_strcasecmp(hm->method, mg_str("GET")) != 0) {
-        mg_http_reply(c, 426, "Upgrade: websocket\r\nConnection: close\r\n",
-                      "WebSocket upgrade required\n");
-        c->is_draining = 1;
+        http_ingress_reply_close(c, 426, "Upgrade: websocket\r\n",
+                                 "WebSocket upgrade required\n");
         return;
     }
 
     upgrade = mg_http_get_header(hm, "Upgrade");
     wskey = mg_http_get_header(hm, "Sec-WebSocket-Key");
     if (wskey == NULL || upgrade == NULL || mg_strcasecmp(*upgrade, mg_str("websocket")) != 0) {
-        mg_http_reply(c, 426, "Upgrade: websocket\r\nConnection: close\r\n",
-                      "WebSocket upgrade required\n");
-        c->is_draining = 1;
+        http_ingress_reply_close(c, 426, "Upgrade: websocket\r\n",
+                                 "WebSocket upgrade required\n");
         return;
     }
 
     if (count_unauth_ws_slots() >= WS_SRV_MAX_UNAUTH_CONNS) {
         OPSLET_LOGW("ws-srv", "unauthenticated connection limit reached conn=%llu max=%u",
                     (unsigned long long) c->id, (unsigned) WS_SRV_MAX_UNAUTH_CONNS);
-        mg_http_reply(c, 503, "Connection: close\r\n",
-                      "too many unauthenticated websocket connections\n");
-        c->is_draining = 1;
+        http_ingress_reply_close(c, 503, NULL,
+                                 "too many unauthenticated websocket connections\n");
         return;
     }
 
@@ -159,8 +188,7 @@ void ws_server_handle_upgrade(struct mg_connection *c, struct mg_http_message *h
     if (slot == NULL) {
         OPSLET_LOGW("ws-srv", "session slot limit reached conn=%llu max=%u",
                     (unsigned long long) c->id, (unsigned) WS_SRV_MAX_CONNS);
-        mg_http_reply(c, 503, "Connection: close\r\n", "too many websocket connections\n");
-        c->is_draining = 1;
+        http_ingress_reply_close(c, 503, NULL, "too many websocket connections\n");
         return;
     }
 
@@ -185,6 +213,7 @@ void ws_server_handle_upgrade(struct mg_connection *c, struct mg_http_message *h
     slot->sec_authed = false;
 
     mg_ws_upgrade(c, hm, NULL);
+    c->recv.len = 0u;
 }
 
 static void ws_srv_fail_auth(ws_srv_slot_t *slot) {
@@ -425,6 +454,33 @@ void ws_server_handle_event(struct mg_connection *c, int ev, void *ev_data) {
     }
 }
 
+static void ws_only_meta_to_req(const ws_only_conn_meta_t *meta, http_ingress_req_t *req) {
+    memset(req, 0, sizeof(*req));
+    req->hdr_done = (meta->req_hdr_done != 0u);
+    req->has_cl = (meta->req_has_cl != 0u);
+    req->has_te = (meta->req_has_te != 0u);
+    req->is_chunked = (meta->req_is_chunked != 0u);
+    req->expected_cl = meta->req_expected_cl;
+}
+
+static void ws_only_req_to_meta(const http_ingress_req_t *req, ws_only_conn_meta_t *meta) {
+    meta->req_hdr_done = req->hdr_done ? 1u : 0u;
+    meta->req_has_cl = req->has_cl ? 1u : 0u;
+    meta->req_has_te = req->has_te ? 1u : 0u;
+    meta->req_is_chunked = req->is_chunked ? 1u : 0u;
+    meta->req_expected_cl = req->expected_cl;
+}
+
+static http_ingress_policy_t ws_only_ingress_policy(void) {
+    http_ingress_policy_t policy;
+    policy.ws_only = true;
+    policy.draining = g_wss.draining;
+    policy.allow_file_put = false;
+    policy.allow_cors = false;
+    policy.max_body_size = 0u;
+    return policy;
+}
+
 static void ws_only_ev_handler(struct mg_connection *c, int ev, void *ev_data) {
     ws_only_conn_meta_t meta;
 
@@ -443,7 +499,7 @@ static void ws_only_ev_handler(struct mg_connection *c, int ev, void *ev_data) {
         memset(&meta, 0, sizeof(meta));
         meta.accept_ms = pal_time_ms();
         meta.last_active_ms = meta.accept_ms;
-        meta.counted = true;
+        meta.counted = 1u;
         memcpy(c->data, &meta, sizeof(meta));
         g_wss.raw_conns++;
         if (g_wss.cfg != NULL && mg_url_is_ssl(g_wss.cfg->listen_addr)) {
@@ -454,21 +510,18 @@ static void ws_only_ev_handler(struct mg_connection *c, int ev, void *ev_data) {
         }
     } else if (ev == MG_EV_READ || ev == MG_EV_WRITE) {
         if (!c->is_websocket) {
-            if (ev == MG_EV_READ && c->is_draining) {
+            if (ev == MG_EV_READ && (c->is_draining || c->is_closing)) {
                 c->recv.len = 0u;
                 return;
             }
             memcpy(&meta, c->data, sizeof(meta));
-            if (meta.counted) {
+            if (meta.counted != 0u) {
                 meta.last_active_ms = pal_time_ms();
                 memcpy(c->data, &meta, sizeof(meta));
             }
             if (ev == MG_EV_READ) {
                 if (c->recv.len > WS_ONLY_MAX_HDR_BUF) {
-                    mg_http_reply(c, 413, "Connection: close\r\n", "Payload Too Large\n");
-                    c->is_draining = 1;
-                    c->pfn = NULL;
-                    c->recv.len = 0u;
+                    http_ingress_reply_close(c, 413, NULL, "Payload Too Large\n");
                     return;
                 }
             }
@@ -477,65 +530,43 @@ static void ws_only_ev_handler(struct mg_connection *c, int ev, void *ev_data) {
         }
     } else if (ev == MG_EV_HTTP_HDRS) {
         struct mg_http_message *hm = (struct mg_http_message *) ev_data;
-        bool has_cl = false;
-        uint64_t cl_val = 0u;
-        bool has_te = false;
-        int hdr_rc;
-        if (hm->method.buf != NULL && hm->method.len >= 5u &&
-            mg_strcasecmp(mg_str_n(hm->method.buf, 5u), mg_str("HTTP/")) == 0) {
-            mg_http_reply(c, 400, "Connection: close\r\n", "Bad Request\n");
-            c->is_draining = 1;
-            c->pfn = NULL;
-            c->recv.len = 0u;
-            return;
-        }
-        hdr_rc = dispatcher_validate_http_headers(hm, &has_cl, &cl_val, &has_te, NULL);
-        if (hdr_rc != 0 || has_te) {
-            int st_code = (hdr_rc != 0) ? hdr_rc : 400;
-            mg_http_reply(c, st_code, "Connection: close\r\n", "%s\n",
-                          st_code == 431 ? "Request Header Fields Too Large" : "Bad Request");
-            c->is_draining = 1;
-            c->pfn = NULL;
-            c->recv.len = 0u;
-            return;
-        }
-        if (has_cl && cl_val > WS_ONLY_MAX_HDR_BUF) {
-            mg_http_reply(c, 413, "Connection: close\r\n", "Payload Too Large\n");
-            c->is_draining = 1;
-            c->pfn = NULL;
-            c->recv.len = 0u;
-            return;
-        }
-        if (!has_cl && !has_te &&
-            (mg_strcasecmp(hm->method, mg_str("POST")) == 0 ||
-             mg_strcasecmp(hm->method, mg_str("PUT")) == 0)) {
-            mg_http_reply(c, 411, "Connection: close\r\n", "Length Required\n");
-            c->is_draining = 1;
-            c->pfn = NULL;
-            c->recv.len = 0u;
+        http_ingress_policy_t policy = ws_only_ingress_policy();
+        http_ingress_req_t req;
+        http_ingress_action_t act;
+
+        memcpy(&meta, c->data, sizeof(meta));
+        ws_only_meta_to_req(&meta, &req);
+        act = http_ingress_on_hdrs(c, hm, &policy, &req, NULL);
+        ws_only_req_to_meta(&req, &meta);
+        memcpy(c->data, &meta, sizeof(meta));
+        if (act != HTTP_INGRESS_PASS) {
             return;
         }
     } else if (ev == MG_EV_HTTP_MSG) {
         struct mg_http_message *hm = (struct mg_http_message *) ev_data;
-        if (g_wss.draining) {
-            mg_http_reply(c, 503, "Connection: close\r\n", "%s\n", dispatcher_draining_reason());
-            c->is_draining = 1;
-            c->pfn = NULL;
+        http_ingress_policy_t policy = ws_only_ingress_policy();
+        http_ingress_req_t req;
+        http_ingress_action_t act;
+
+        memcpy(&meta, c->data, sizeof(meta));
+        ws_only_meta_to_req(&meta, &req);
+        act = http_ingress_on_msg(c, hm, &policy, &req);
+        ws_only_req_to_meta(&req, &meta);
+        memcpy(c->data, &meta, sizeof(meta));
+        if (act != HTTP_INGRESS_PASS) {
             return;
         }
         if (mg_strcmp(hm->uri, mg_str("/v1/ws")) == 0) {
             ws_server_handle_upgrade(c, hm);
         } else {
-            mg_http_reply(c, 426, "Upgrade: websocket\r\nConnection: close\r\n",
-                          "Upgrade Required\n");
-            c->is_draining = 1;
-            c->pfn = NULL;
+            http_ingress_reply_close(c, 426, "Upgrade: websocket\r\n",
+                                     "Upgrade Required\n");
         }
     } else if (ev == MG_EV_POLL) {
         if (!c->is_websocket && !c->is_closing) {
             uint64_t now_ms = pal_time_ms();
             memcpy(&meta, c->data, sizeof(meta));
-            if (meta.counted) {
+            if (meta.counted != 0u) {
                 if (c->is_draining) {
                     if (now_ms >= meta.last_active_ms &&
                         (now_ms - meta.last_active_ms) >= WS_ONLY_DRAIN_TIMEOUT_MS) {
@@ -551,7 +582,7 @@ static void ws_only_ev_handler(struct mg_connection *c, int ev, void *ev_data) {
         ws_server_handle_event(c, ev, ev_data);
     } else if (ev == MG_EV_CLOSE) {
         memcpy(&meta, c->data, sizeof(meta));
-        if (meta.counted) {
+        if (meta.counted != 0u) {
             if (g_wss.raw_conns > 0u) {
                 g_wss.raw_conns--;
             }

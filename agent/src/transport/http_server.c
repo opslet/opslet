@@ -9,6 +9,7 @@
 #include "opslet/protocol.h"
 #include "opslet/sec.h"
 #include "opslet/util.h"
+#include "transport/http_ingress.h"
 #include "transport/transport_mgr.h"
 
 #if OPSLET_ENABLE_EXEC
@@ -41,7 +42,7 @@ typedef struct {
     uint64_t                  hdr_start_ms;
     uint64_t                  body_start_ms;
     bool                      got_hdrs;
-    bool                      hdr_done;
+    http_ingress_req_t        ingress_req;
     bool                      preauth_ok;
 #if OPSLET_ENABLE_FILE_XFER
     file_http_conn_t         *file_ctx;
@@ -141,8 +142,7 @@ void http_server_reply_json_signed(struct mg_connection *c, int http_status,
         uint8_t *ct_buf = NULL;
 
         if (cfg == NULL || opslet_sec_gen_nonce_hex(resp_nonce) != 0) {
-            mg_http_reply(c, 500, "Connection: close\r\n", "internal error\n");
-            c->is_draining = 1;
+            http_ingress_reply_close(c, 500, NULL, "internal error\n");
             return;
         }
         if (len > 0u) {
@@ -154,8 +154,7 @@ void http_server_reply_json_signed(struct mg_connection *c, int http_status,
                     cfg->token, strlen(cfg->token),
                     req_ctx->node_id, strlen(req_ctx->node_id),
                     req_ctx->req_nonce, resp_nonce, key, nonce) != 0) {
-                mg_http_reply(c, 500, "Connection: close\r\n", "internal error\n");
-                c->is_draining = 1;
+                http_ingress_reply_close(c, 500, NULL, "internal error\n");
                 return;
             }
             if (len <= sizeof(stack_ct)) {
@@ -165,8 +164,7 @@ void http_server_reply_json_signed(struct mg_connection *c, int http_status,
                 if (ct_buf == NULL) {
                     opslet_sec_wipe(key, sizeof(key));
                     opslet_sec_wipe(nonce, sizeof(nonce));
-                    mg_http_reply(c, 500, "Connection: close\r\n", "internal error\n");
-                    c->is_draining = 1;
+                    http_ingress_reply_close(c, 500, NULL, "internal error\n");
                     return;
                 }
             }
@@ -176,8 +174,7 @@ void http_server_reply_json_signed(struct mg_connection *c, int http_status,
             if (opslet_chacha20_update(&chacha, (const uint8_t *) json, ct_buf, len) != 0) {
                 opslet_chacha20_wipe(&chacha);
                 if (ct_buf != stack_ct) free(ct_buf);
-                mg_http_reply(c, 500, "Connection: close\r\n", "internal error\n");
-                c->is_draining = 1;
+                http_ingress_reply_close(c, 500, NULL, "internal error\n");
                 return;
             }
             opslet_chacha20_wipe(&chacha);
@@ -188,8 +185,7 @@ void http_server_reply_json_signed(struct mg_connection *c, int http_status,
                                          include_server_ts, resp_nonce, NULL,
                                          sig_hdrs, sizeof(sig_hdrs)) <= 0) {
             if (ct_buf != NULL && ct_buf != stack_ct) free(ct_buf);
-            mg_http_reply(c, 500, "Connection: close\r\n", "internal error\n");
-            c->is_draining = 1;
+            http_ingress_reply_close(c, 500, NULL, "internal error\n");
             return;
         }
         mg_printf(c,
@@ -211,15 +207,14 @@ void http_server_reply_json_signed(struct mg_connection *c, int http_status,
         }
         c->pfn_data = NULL;
         if (close_conn) {
-            c->is_draining = 1;
+            http_ingress_drain_and_detach(c);
         }
         return;
     }
     if (req_ctx != NULL) {
         if (dispatcher_sign_http_resp(http_status, req_ctx, json, len, NULL,
                                       include_server_ts, sig_hdrs, sizeof(sig_hdrs)) <= 0) {
-            mg_http_reply(c, 500, "Connection: close\r\n", "internal error\n");
-            c->is_draining = 1;
+            http_ingress_reply_close(c, 500, NULL, "internal error\n");
             return;
         }
     }
@@ -228,7 +223,7 @@ void http_server_reply_json_signed(struct mg_connection *c, int http_status,
              cors, sig_hdrs, close_conn ? "Connection: close\r\n" : "");
     mg_http_reply(c, http_status, hdrs, "%.*s", (int) len, json);
     if (close_conn) {
-        c->is_draining = 1;
+        http_ingress_drain_and_detach(c);
     }
 }
 
@@ -314,7 +309,7 @@ static int http_rpc_send_ctrl(transport_channel_t *ch, const char *json_str, siz
                                   false, json_str, len, close_conn);
     st->has_rpc_req_ctx = false;
     if (close_conn) {
-        st->conn->is_draining = 1;
+        http_ingress_drain_and_detach(st->conn);
         st->rpc_close_after_reply = false;
     }
     transport_mgr_unregister_channel(id, false);
@@ -423,11 +418,10 @@ static void reply_http_auth_error(struct mg_connection *c,
         http_server_reply_json_signed(c, 401, sign_401 ? req_ctx : NULL, include_ts,
                                       err, elen, close_conn);
         free(err);
+    } else if (close_conn) {
+        http_ingress_reply_close(c, 401, NULL, "unauthorized\n");
     } else {
-        mg_http_reply(c, 401, close_conn ? "Connection: close\r\n" : "", "unauthorized\n");
-        if (close_conn) {
-            c->is_draining = 1;
-        }
+        mg_http_reply(c, 401, "", "unauthorized\n");
     }
 }
 
@@ -459,9 +453,8 @@ static void handle_http_msg(struct mg_connection *c, http_conn_state_t *st,
         {
             struct mg_str *upgrade = mg_http_get_header(hm, "Upgrade");
             if (upgrade != NULL && mg_strcasecmp(*upgrade, mg_str("websocket")) == 0) {
-                mg_http_reply(c, 501, "Connection: close\r\n",
-                              "WebSocket transport is disabled on this node\n");
-                c->is_draining = 1;
+                http_ingress_reply_close(c, 501, NULL,
+                                         "WebSocket transport is disabled on this node\n");
                 return;
             }
         }
@@ -526,8 +519,7 @@ static void handle_http_msg(struct mg_connection *c, http_conn_state_t *st,
             if (!http_srv_decrypt_req_body(req_ctx, hm->body, &dec_alloc, &body_ptr, &body_len)) {
                 st->has_rpc_req_ctx = false;
                 transport_mgr_unregister_channel(ch_id, false);
-                mg_http_reply(c, 500, "Connection: close\r\n", "internal error\n");
-                c->is_draining = 1;
+                http_ingress_reply_close(c, 500, NULL, "internal error\n");
                 return;
             }
             dispatcher_handle_ctrl(ch_id, body_ptr, body_len);
@@ -596,8 +588,7 @@ static void handle_http_msg(struct mg_connection *c, http_conn_state_t *st,
         const char *body_ptr = NULL;
         size_t body_len = 0u;
         if (!http_srv_decrypt_req_body(req_ctx, hm->body, &dec_alloc, &body_ptr, &body_len)) {
-            mg_http_reply(c, 500, "Connection: close\r\n", "internal error\n");
-            c->is_draining = 1;
+            http_ingress_reply_close(c, 500, NULL, "internal error\n");
             return;
         }
         file_http_handle_upload_init(c, body_ptr, body_len, req_ctx);
@@ -626,8 +617,7 @@ static void handle_http_msg(struct mg_connection *c, http_conn_state_t *st,
             const char *body_ptr = NULL;
             size_t body_len = 0u;
             if (!http_srv_decrypt_req_body(req_ctx, hm->body, &dec_alloc, &body_ptr, &body_len)) {
-                mg_http_reply(c, 500, "Connection: close\r\n", "internal error\n");
-                c->is_draining = 1;
+                http_ingress_reply_close(c, 500, NULL, "internal error\n");
                 return;
             }
             file_http_handle_upload_commit(c, body_ptr, body_len, req_ctx, upload_id);
@@ -674,8 +664,7 @@ static void handle_http_msg(struct mg_connection *c, http_conn_state_t *st,
                 http_server_reply_json_signed(c, 400, req_ctx, false, err, elen, true);
                 free(err);
             } else {
-                mg_http_reply(c, 400, "Connection: close\r\n", "bad request\n");
-                c->is_draining = 1;
+                http_ingress_reply_close(c, 400, NULL, "bad request\n");
             }
             return;
         }
@@ -693,6 +682,24 @@ static void handle_http_msg(struct mg_connection *c, http_conn_state_t *st,
             mg_http_reply(c, 404, "", "not found\n");
         }
     }
+}
+
+static http_ingress_policy_t http_server_ingress_policy(void) {
+    http_ingress_policy_t policy;
+    policy.ws_only = false;
+    policy.draining = g_hs.draining;
+#if OPSLET_ENABLE_FILE_XFER
+    policy.allow_file_put = true;
+#else
+    policy.allow_file_put = false;
+#endif
+#if OPSLET_ENABLE_CORS
+    policy.allow_cors = true;
+#else
+    policy.allow_cors = false;
+#endif
+    policy.max_body_size = HTTP_SRV_MAX_BODY_SIZE;
+    return policy;
 }
 
 static void http_server_ev_handler(struct mg_connection *c, int ev, void *ev_data) {
@@ -755,26 +762,13 @@ static void http_server_ev_handler(struct mg_connection *c, int ev, void *ev_dat
 
     if (ev == MG_EV_HTTP_HDRS) {
         struct mg_http_message *hm = (struct mg_http_message *) ev_data;
-        bool has_cl = false;
-        uint64_t cl_val = 0u;
-        bool has_te = false;
-        bool is_chunked = false;
-        int hdr_rc;
-        bool is_file_put;
-        bool has_body;
+        http_ingress_policy_t policy = http_server_ingress_policy();
+        bool is_file_put = false;
+        http_ingress_action_t act;
         uint64_t now_ms;
 
-        if (g_hs.draining) {
-            mg_http_reply(c, 503, "Connection: close\r\n", "%s\n", dispatcher_draining_reason());
-            c->is_draining = 1;
-            c->pfn = NULL;
-            c->recv.len = 0u;
-            return;
-        }
-
-        /* Mongoose re-fires MG_EV_HTTP_HDRS on every MG_EV_READ and MG_EV_POLL
-         * while waiting for the body; run header validation & pre-auth once. */
-        if (st->hdr_done) {
+        act = http_ingress_on_hdrs(c, hm, &policy, &st->ingress_req, &is_file_put);
+        if (act != HTTP_INGRESS_PASS) {
             return;
         }
 
@@ -782,43 +776,8 @@ static void http_server_ev_handler(struct mg_connection *c, int ev, void *ev_dat
         st->last_active_ms = now_ms;
         st->body_start_ms = now_ms;
         st->got_hdrs = true;
-        st->hdr_done = true;
         st->preauth_ok = false;
 
-        if (hm->method.buf != NULL && hm->method.len >= 5u &&
-            mg_strcasecmp(mg_str_n(hm->method.buf, 5u), mg_str("HTTP/")) == 0) {
-            mg_http_reply(c, 400, "Connection: close\r\n", "Bad Request\n");
-            c->is_draining = 1;
-            c->pfn = NULL;
-            c->recv.len = 0u;
-            return;
-        }
-
-        hdr_rc = dispatcher_validate_http_headers(hm, &has_cl, &cl_val, &has_te, &is_chunked);
-        if (hdr_rc != 0) {
-            mg_http_reply(c, hdr_rc, "Connection: close\r\n", "%s\n",
-                          hdr_rc == 431 ? "Request Header Fields Too Large" : "Bad Request");
-            c->is_draining = 1;
-            c->pfn = NULL;
-            c->recv.len = 0u;
-            return;
-        }
-
-#if OPSLET_ENABLE_FILE_XFER
-        is_file_put = (mg_strcasecmp(hm->method, mg_str("PUT")) == 0 &&
-                       file_http_is_upload_seg_uri(hm->uri, NULL, 0u));
-#else
-        is_file_put = false;
-#endif
-        if (!is_file_put && has_cl && cl_val > HTTP_SRV_MAX_BODY_SIZE) {
-            OPSLET_LOGD("http-srv", "request body too large conn=%llu status=413",
-                        (unsigned long long) c->id);
-            mg_http_reply(c, 413, "Connection: close\r\n", "Payload Too Large\n");
-            c->is_draining = 1;
-            c->pfn = NULL;
-            c->recv.len = 0u;
-            return;
-        }
 #if OPSLET_ENABLE_FILE_XFER
         if (is_file_put && st->file_ctx == NULL) {
             if (file_http_try_start_put(c, hm, &st->file_ctx)) {
@@ -826,106 +785,61 @@ static void http_server_ev_handler(struct mg_connection *c, int ev, void *ev_dat
             }
         }
 #endif
-        if (!has_cl && !has_te &&
-            (mg_strcasecmp(hm->method, mg_str("POST")) == 0 ||
-             mg_strcasecmp(hm->method, mg_str("PUT")) == 0)) {
-            mg_http_reply(c, 411, "Connection: close\r\n", "Length Required\n");
-            c->is_draining = 1;
-            c->pfn = NULL;
-            c->recv.len = 0u;
-            return;
-        }
-        has_body = is_chunked || (has_cl && cl_val > 0u);
-        if (has_body) {
-            bool is_cors_options = false;
-            bool is_ws_uri = (mg_strcmp(hm->uri, mg_str("/v1/ws")) == 0);
-#if OPSLET_ENABLE_CORS
-            is_cors_options = (mg_strcasecmp(hm->method, mg_str("OPTIONS")) == 0);
-#endif
-            if (is_cors_options || is_ws_uri) {
-                mg_http_reply(c, 400, "Connection: close\r\n", "Bad Request\n");
-                c->is_draining = 1;
-                c->pfn = NULL;
-                c->recv.len = 0u;
+
+        if (st->ingress_req.is_chunked ||
+            (st->ingress_req.has_cl && st->ingress_req.expected_cl > 0u)) {
+            opslet_sec_http_rc_t auth_rc =
+                dispatcher_verify_http_req(hm, false, &st->rpc_req_ctx);
+            if (auth_rc != OPSLET_SEC_HTTP_OK) {
+                reply_http_auth_error(c, hm, auth_rc, &st->rpc_req_ctx, true);
                 return;
             }
-            {
-                opslet_sec_http_rc_t auth_rc =
-                    dispatcher_verify_http_req(hm, false, &st->rpc_req_ctx);
-                if (auth_rc != OPSLET_SEC_HTTP_OK) {
-                    reply_http_auth_error(c, hm, auth_rc, &st->rpc_req_ctx, true);
-                    c->is_draining = 1;
-                    c->pfn = NULL;
-                    c->recv.len = 0u;
-                    return;
-                }
-                st->preauth_ok = true;
-            }
+            st->preauth_ok = true;
         }
     } else if (ev == MG_EV_HTTP_MSG) {
         struct mg_http_message *hm = (struct mg_http_message *) ev_data;
+        http_ingress_policy_t policy = http_server_ingress_policy();
         bool preauthed = st->preauth_ok;
         st->preauth_ok = false;
-        st->hdr_done = false;
         st->hdr_start_ms = 0u;
         st->body_start_ms = 0u;
-        if (g_hs.draining) {
-            mg_http_reply(c, 503, "Connection: close\r\n", "%s\n", dispatcher_draining_reason());
-            c->is_draining = 1;
-            c->pfn = NULL;
-            c->recv.len = 0u;
+        if (http_ingress_on_msg(c, hm, &policy, &st->ingress_req) != HTTP_INGRESS_PASS) {
             return;
         }
         st->last_active_ms = pal_time_ms();
-        if (hm != NULL && hm->body.len > HTTP_SRV_MAX_BODY_SIZE) {
-            OPSLET_LOGD("http-srv", "request body too large conn=%llu status=413",
-                        (unsigned long long) c->id);
-            mg_http_reply(c, 413, "Connection: close\r\n", "Payload Too Large\n");
-            c->is_draining = 1;
-            return;
-        }
         handle_http_msg(c, st, hm, preauthed);
     } else if (ev == MG_EV_READ || ev == MG_EV_WRITE || ev == MG_EV_POLL || ev == MG_EV_ERROR) {
         if (ev == MG_EV_READ || ev == MG_EV_WRITE) {
-            if (ev == MG_EV_READ && !c->is_websocket && c->is_draining) {
+            if (ev == MG_EV_READ && !c->is_websocket && (c->is_draining || c->is_closing)) {
                 c->recv.len = 0u;
                 return;
             }
             st->last_active_ms = pal_time_ms();
             if (ev == MG_EV_READ && !c->is_websocket) {
-                if (!st->hdr_done && st->hdr_start_ms == 0u && c->recv.len > 0u) {
+                if (!st->ingress_req.hdr_done && st->hdr_start_ms == 0u && c->recv.len > 0u) {
                     st->hdr_start_ms = st->last_active_ms;
                 }
-                if (!st->hdr_done && st->rpc_ch.id == 0u &&
+                if (!st->ingress_req.hdr_done && st->rpc_ch.id == 0u &&
 #if OPSLET_ENABLE_FILE_XFER
                     st->file_ctx == NULL &&
 #endif
                     c->recv.len > HTTP_SRV_MAX_HDR_BUF) {
                     OPSLET_LOGD("http-srv", "request headers too large conn=%llu status=431",
                                 (unsigned long long) c->id);
-                    mg_http_reply(c, 431, "Connection: close\r\n",
-                                  "Request Header Fields Too Large\n");
-                    c->is_draining = 1;
-                    c->pfn = NULL;
-                    c->recv.len = 0u;
+                    http_ingress_reply_close(c, 431, NULL,
+                                             "Request Header Fields Too Large\n");
                     return;
                 }
 #if OPSLET_ENABLE_FILE_XFER
                 if (st->file_ctx == NULL && c->recv.len > HTTP_SRV_MAX_BODY_SIZE + 16384u) {
                     OPSLET_LOGD("http-srv", "buffered request too large conn=%llu status=413",
                                 (unsigned long long) c->id);
-                    mg_http_reply(c, 413, "Connection: close\r\n", "Payload Too Large\n");
-                    c->is_draining = 1;
-                    c->pfn = NULL;
-                    c->recv.len = 0u;
+                    http_ingress_reply_close(c, 413, NULL, "Payload Too Large\n");
                     return;
                 }
 #else
                 if (c->recv.len > HTTP_SRV_MAX_BODY_SIZE + 16384u) {
-                    mg_http_reply(c, 413, "Connection: close\r\n", "Payload Too Large\n");
-                    c->is_draining = 1;
-                    c->pfn = NULL;
-                    c->recv.len = 0u;
+                    http_ingress_reply_close(c, 413, NULL, "Payload Too Large\n");
                     return;
                 }
 #endif
@@ -953,14 +867,14 @@ static void http_server_ev_handler(struct mg_connection *c, int ev, void *ev_dat
                                     (unsigned long long) c->id);
                         c->is_closing = 1;
                     }
-                } else if (!st->hdr_done && st->hdr_start_ms != 0u) {
+                } else if (!st->ingress_req.hdr_done && st->hdr_start_ms != 0u) {
                     if (now_ms >= st->hdr_start_ms &&
                         (now_ms - st->hdr_start_ms) >= HTTP_SRV_HDR_TIMEOUT_MS) {
                         OPSLET_LOGD("http-srv", "header timeout conn=%llu",
                                     (unsigned long long) c->id);
                         c->is_closing = 1;
                     }
-                } else if (st->hdr_done) {
+                } else if (st->ingress_req.hdr_done) {
                     if ((now_ms >= st->last_active_ms &&
                          (now_ms - st->last_active_ms) >= HTTP_SRV_HDR_TIMEOUT_MS) ||
                         (st->body_start_ms != 0u && now_ms >= st->body_start_ms &&

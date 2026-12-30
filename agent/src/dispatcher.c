@@ -242,6 +242,12 @@ int dispatcher_validate_http_headers(const struct mg_http_message *hm,
         return 400;
     }
     if (te_count == 1u) {
+        bool is_response = (hm->method.buf != NULL && hm->method.len >= 5u &&
+                            mg_strcasecmp(mg_str_n(hm->method.buf, 5u), mg_str("HTTP/")) == 0);
+        struct mg_str http_ver = is_response ? hm->method : hm->proto;
+        if (mg_strcasecmp(http_ver, mg_str("HTTP/1.1")) != 0) {
+            return 400;
+        }
         if (mg_strcasecmp(te_val, mg_str("chunked")) != 0) {
             return 400;
         }
