@@ -2,49 +2,40 @@
 /* Copyright (C) 2026 ZhangTianJie <ztj1993@gmail.com> */
 
 #include "opslet/pal.h"
+#include "test_util.h"
 
-#include <stdio.h>
 #include <stdlib.h>
-#include <string.h>
 
 #ifndef _WIN32
 #include <sys/stat.h>
 #include <unistd.h>
 #endif
 
-static int g_failures = 0;
-
-#define CHECK(cond, msg)                                                      \
-    do {                                                                      \
-        if (!(cond)) {                                                        \
-            fprintf(stderr, "FAIL: %s (line %d)\n", (msg), __LINE__);         \
-            g_failures++;                                                     \
-        }                                                                     \
-    } while (0)
-
 static void test_self_exe_path(const char *argv0) {
     char exe_path[1024];
     int rc = pal_self_exe_path(argv0, exe_path, sizeof(exe_path));
-    CHECK(rc == 0, "pal_self_exe_path should succeed");
-    CHECK(exe_path[0] != '\0', "pal_self_exe_path should be non-empty");
-    CHECK(pal_path_is_executable(exe_path) == 0, "resolved self exe should be executable");
+    CHECK_MSG(rc == 0, "pal_self_exe_path should succeed");
+    CHECK_MSG(exe_path[0] != '\0', "pal_self_exe_path should be non-empty");
+    CHECK_MSG(pal_path_is_executable(exe_path) == 0, "resolved self exe should be executable");
 }
 
 #ifndef _WIN32
 static void test_symlink_logical_exe_path(const char *real_self) {
-    char tmp_dir[256];
-    char link_path[512];
+    char tmp_base[256];
+    char tmp_dir[320];
+    char link_path[384];
     char resolved[1024];
 
-    snprintf(tmp_dir, sizeof(tmp_dir), "/tmp/opslet-pal-test-%lu", pal_getpid());
+    CHECK_INT_EQ(pal_temp_dir(tmp_base, sizeof(tmp_base)), 0);
+    snprintf(tmp_dir, sizeof(tmp_dir), "%s/opslet-pal-test-%lu", tmp_base, pal_getpid());
     (void) mkdir(tmp_dir, 0700);
     snprintf(link_path, sizeof(link_path), "%s/opslet-link", tmp_dir);
     (void) unlink(link_path);
     if (symlink(real_self, link_path) == 0) {
         int rc = pal_self_exe_path(link_path, resolved, sizeof(resolved));
-        CHECK(rc == 0, "pal_self_exe_path with symlink argv0 should succeed");
-        CHECK(strcmp(resolved, link_path) == 0,
-              "pal_self_exe_path should preserve validated final symlink path");
+        CHECK_MSG(rc == 0, "pal_self_exe_path with symlink argv0 should succeed");
+        CHECK_MSG(strcmp(resolved, link_path) == 0,
+                  "pal_self_exe_path should preserve validated final symlink path");
         (void) unlink(link_path);
     }
     (void) rmdir(tmp_dir);
@@ -64,10 +55,10 @@ static void test_probe_posix(void) {
         rc = pal_run_probe("/bin/sh", argv_ok, 5000u, &cancel_flag,
                            out_buf, sizeof(out_buf), err_buf, sizeof(err_buf),
                            &exit_code, probe_err, sizeof(probe_err));
-        CHECK(rc == PAL_PROBE_OK, "probe ok rc");
-        CHECK(exit_code == 0, "probe ok exit_code == 0");
-        CHECK(strcmp(out_buf, "hello-out") == 0, "probe captured stdout");
-        CHECK(strcmp(err_buf, "hello-err") == 0, "probe captured stderr");
+        CHECK_MSG(rc == PAL_PROBE_OK, "probe ok rc");
+        CHECK_MSG(exit_code == 0, "probe ok exit_code == 0");
+        CHECK_MSG(strcmp(out_buf, "hello-out") == 0, "probe captured stdout");
+        CHECK_MSG(strcmp(err_buf, "hello-err") == 0, "probe captured stderr");
     }
 
     /* 2. Non-zero exit code */
@@ -76,9 +67,9 @@ static void test_probe_posix(void) {
         rc = pal_run_probe("/bin/sh", argv_fail, 5000u, &cancel_flag,
                            out_buf, sizeof(out_buf), err_buf, sizeof(err_buf),
                            &exit_code, probe_err, sizeof(probe_err));
-        CHECK(rc == PAL_PROBE_OK, "probe non-zero exit returns PAL_PROBE_OK");
-        CHECK(exit_code == 2, "probe non-zero exit_code == 2");
-        CHECK(strstr(err_buf, "bad config") != NULL, "probe captured stderr message");
+        CHECK_MSG(rc == PAL_PROBE_OK, "probe non-zero exit returns PAL_PROBE_OK");
+        CHECK_MSG(exit_code == 2, "probe non-zero exit_code == 2");
+        CHECK_MSG(strstr(err_buf, "bad config") != NULL, "probe captured stderr message");
     }
 
     /* 3. Timeout kills slow child process group */
@@ -89,8 +80,8 @@ static void test_probe_posix(void) {
                            out_buf, sizeof(out_buf), err_buf, sizeof(err_buf),
                            &exit_code, probe_err, sizeof(probe_err));
         uint64_t elapsed = pal_time_ms() - t0;
-        CHECK(rc == PAL_PROBE_TIMEOUT, "probe slow command times out");
-        CHECK(elapsed < 2000u, "probe timeout returns promptly");
+        CHECK_MSG(rc == PAL_PROBE_TIMEOUT, "probe slow command times out");
+        CHECK_MSG(elapsed < 2000u, "probe timeout returns promptly");
     }
 
     /* 4. Continuous high-throughput output must NOT starve timeout deadline */
@@ -105,8 +96,8 @@ static void test_probe_posix(void) {
                            out_buf, sizeof(out_buf), err_buf, sizeof(err_buf),
                            &exit_code, probe_err, sizeof(probe_err));
         uint64_t elapsed = pal_time_ms() - t0;
-        CHECK(rc == PAL_PROBE_TIMEOUT, "probe flood writer still hits timeout");
-        CHECK(elapsed < 2000u, "probe flood writer returns promptly");
+        CHECK_MSG(rc == PAL_PROBE_TIMEOUT, "probe flood writer still hits timeout");
+        CHECK_MSG(elapsed < 2000u, "probe flood writer returns promptly");
     }
 
     /* 5. Escaped grandchild holding pipe open after direct child exits is cleaned on timeout */
@@ -117,19 +108,19 @@ static void test_probe_posix(void) {
                            out_buf, sizeof(out_buf), err_buf, sizeof(err_buf),
                            &exit_code, probe_err, sizeof(probe_err));
         uint64_t elapsed = pal_time_ms() - t0;
-        CHECK(rc == PAL_PROBE_TIMEOUT, "probe with pipe-holding grandchild times out cleanly");
-        CHECK(elapsed < 2000u, "probe grandchild timeout returns promptly");
+        CHECK_MSG(rc == PAL_PROBE_TIMEOUT, "probe with pipe-holding grandchild times out cleanly");
+        CHECK_MSG(elapsed < 2000u, "probe grandchild timeout returns promptly");
     }
 
     /* 6. Immediate pre-fork cancel via atomic cancel_flag */
     {
         const char *argv_cancel[] = { "/bin/sh", "-c", "sleep 5", NULL };
         pal_flag_set(&cancel_flag);
-        CHECK(pal_flag_get(&cancel_flag), "pal_flag_get sees set flag");
+        CHECK_MSG(pal_flag_get(&cancel_flag), "pal_flag_get sees set flag");
         rc = pal_run_probe("/bin/sh", argv_cancel, 5000u, &cancel_flag,
                            out_buf, sizeof(out_buf), err_buf, sizeof(err_buf),
                            &exit_code, probe_err, sizeof(probe_err));
-        CHECK(rc == PAL_PROBE_CANCELED, "probe respects cancel_flag");
+        CHECK_MSG(rc == PAL_PROBE_CANCELED, "probe respects cancel_flag");
         cancel_flag = 0;
     }
 
@@ -139,7 +130,7 @@ static void test_probe_posix(void) {
         rc = pal_run_probe("/nonexistent/opslet-probe-missing", argv_missing, 2000u, &cancel_flag,
                            out_buf, sizeof(out_buf), err_buf, sizeof(err_buf),
                            &exit_code, probe_err, sizeof(probe_err));
-        CHECK(rc == PAL_PROBE_ERR, "probe missing binary returns PAL_PROBE_ERR");
+        CHECK_MSG(rc == PAL_PROBE_ERR, "probe missing binary returns PAL_PROBE_ERR");
     }
 }
 #else
@@ -165,9 +156,9 @@ static void test_probe_win32(const char *self_path) {
         rc = pal_run_probe(self_path, argv_echo, 5000u, &cancel_flag,
                            out_buf, sizeof(out_buf), err_buf, sizeof(err_buf),
                            &exit_code, probe_err, sizeof(probe_err));
-        CHECK(rc == PAL_PROBE_OK, "win32 probe echo rc");
-        CHECK(exit_code == 0, "win32 probe echo exit 0");
-        CHECK(strcmp(out_buf, "[hello world][a\"b\\c\\][][-V]") == 0,
+        CHECK_MSG(rc == PAL_PROBE_OK, "win32 probe echo rc");
+        CHECK_MSG(exit_code == 0, "win32 probe echo exit 0");
+        CHECK_MSG(strcmp(out_buf, "[hello world][a\"b\\c\\][][-V]") == 0,
               "win32 probe preserves spaces, quotes, backslashes, and empty arg");
     }
 
@@ -178,7 +169,7 @@ static void test_probe_win32(const char *self_path) {
         rc = pal_run_probe(self_path, argv_cancel, 5000u, &cancel_flag,
                            out_buf, sizeof(out_buf), err_buf, sizeof(err_buf),
                            &exit_code, probe_err, sizeof(probe_err));
-        CHECK(rc == PAL_PROBE_CANCELED, "win32 probe respects cancel_flag");
+        CHECK_MSG(rc == PAL_PROBE_CANCELED, "win32 probe respects cancel_flag");
         cancel_flag = 0;
     }
 }
@@ -196,31 +187,31 @@ static void test_probe_large_output(const char *self_path) {
         "/bin/sh",
         "-c",
         "i=0; while [ \"$i\" -lt 80 ]; do "
-        "printf '  --option-%02d <val>             Sample help line padding for truncation test\\n' \"$i\"; "
+        "printf '  line-%02d: 0123456789abcdefghijklmnopqrstuvwxyz0123456789abcdef\\n' \"$i\"; "
         "i=$((i + 1)); "
         "done; "
-        "printf '  --win-service                 Run as a Windows Service via SCM (Windows only)\\n'",
+        "printf 'OPSLET_PROBE_TAIL_MARKER\\n'",
         NULL
     };
     (void) self_path;
 #else
     const char *probe_exe = self_path;
-    const char *argv_large[] = { self_path, "--probe-large-help", NULL };
+    const char *argv_large[] = { self_path, "--probe-large-output", NULL };
 #endif
     int rc;
 
-    CHECK(large_buf != NULL, "allocate 16 KiB probe capture buffer");
+    CHECK_MSG(large_buf != NULL, "allocate 16 KiB probe capture buffer");
     if (large_buf == NULL) {
         return;
     }
     rc = pal_run_probe(probe_exe, argv_large, 5000u, &cancel_flag,
                        large_buf, 16384u, err_buf, sizeof(err_buf),
                        &exit_code, probe_err, sizeof(probe_err));
-    CHECK(rc == PAL_PROBE_OK, "large help probe rc == PAL_PROBE_OK");
-    CHECK(exit_code == 0, "large help probe exit_code == 0");
-    CHECK(strlen(large_buf) > 4096u, "large help probe captures >4 KiB stdout");
-    CHECK(strstr(large_buf, "--win-service") != NULL,
-          "large help probe preserves trailing --win-service marker beyond 2 KiB");
+    CHECK_MSG(rc == PAL_PROBE_OK, "large output probe rc == PAL_PROBE_OK");
+    CHECK_MSG(exit_code == 0, "large output probe exit_code == 0");
+    CHECK_MSG(strlen(large_buf) > 4096u, "large output probe captures >4 KiB stdout");
+    CHECK_MSG(strstr(large_buf, "OPSLET_PROBE_TAIL_MARKER") != NULL,
+              "large output probe preserves trailing marker without truncation");
     free(large_buf);
 }
 
@@ -235,12 +226,12 @@ int main(int argc, char **argv) {
         return 0;
     }
 #ifdef _WIN32
-    if (argc >= 2 && strcmp(argv[1], "--probe-large-help") == 0) {
+    if (argc >= 2 && strcmp(argv[1], "--probe-large-output") == 0) {
         int i;
         for (i = 0; i < 80; i++) {
-            printf("  --option-%02d <val>             Sample help line padding for truncation test\n", i);
+            printf("  line-%02d: 0123456789abcdefghijklmnopqrstuvwxyz0123456789abcdef\n", i);
         }
-        printf("  --win-service                 Run as a Windows Service via SCM (Windows only)\n");
+        printf("OPSLET_PROBE_TAIL_MARKER\n");
         return 0;
     }
 #endif
@@ -260,10 +251,5 @@ int main(int argc, char **argv) {
     }
 #endif
 
-    if (g_failures > 0) {
-        fprintf(stderr, "test_pal_restart: %d failure(s)\n", g_failures);
-        return 1;
-    }
-    printf("test_pal_restart: all checks passed\n");
-    return 0;
+    OPSLET_TEST_SUMMARY();
 }

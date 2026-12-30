@@ -3,43 +3,13 @@
 
 #include "opslet/pal.h"
 #include "opslet/utf8_win.h"
+#include "test_util.h"
 
-#include <stdio.h>
 #include <stdlib.h>
-#include <string.h>
 
-static int g_failures = 0;
-static int g_checks = 0;
-
-#define CHECK(cond) do { \
-    g_checks++; \
-    if (!(cond)) { \
-        fprintf(stderr, "FAIL %s:%d: %s\n", __FILE__, __LINE__, #cond); \
-        g_failures++; \
-    } \
-} while (0)
-
-#define CHECK_INT_EQ(a, b) do { \
-    long long _a = (long long) (a); \
-    long long _b = (long long) (b); \
-    g_checks++; \
-    if (_a != _b) { \
-        fprintf(stderr, "FAIL %s:%d: %s (%lld) != %s (%lld)\n", \
-                __FILE__, __LINE__, #a, _a, #b, _b); \
-        g_failures++; \
-    } \
-} while (0)
-
-#define CHECK_STR_EQ(a, b) do { \
-    const char *_a = (a); \
-    const char *_b = (b); \
-    g_checks++; \
-    if (_a == NULL || _b == NULL || strcmp(_a, _b) != 0) { \
-        fprintf(stderr, "FAIL %s:%d: %s ('%s') != %s ('%s')\n", \
-                __FILE__, __LINE__, #a, _a ? _a : "(null)", #b, _b ? _b : "(null)"); \
-        g_failures++; \
-    } \
-} while (0)
+#ifdef _WIN32
+#include <windows.h>
+#endif
 
 /* Helper: append UTF-8 string to uint16_t buffer for building test UTF-16 command lines. */
 static size_t utf8_to_u16_helper(const char *u8, uint16_t *out, size_t cap) {
@@ -417,10 +387,11 @@ static void test_utf8_to_u16_stream(void) {
 }
 
 static void test_pal_args_and_getenv(void) {
+    static const char *env_name = "OPSLET_TEST_ENV_TRUNC_9F2A1B";
     char *fake_argv[3] = { "prog", "--flag", NULL };
     int out_argc = 0;
     char **out_argv = NULL;
-    char buf[8];
+    char buf[16];
 
     CHECK_INT_EQ(pal_args_utf8_init(2, fake_argv, &out_argc, &out_argv), 0);
     CHECK(out_argc >= 0 && out_argv != NULL);
@@ -431,14 +402,23 @@ static void test_pal_args_and_getenv(void) {
     CHECK_INT_EQ(pal_getenv_utf8(NULL, buf, sizeof(buf)), -1);
     CHECK_INT_EQ(pal_getenv_utf8("PATH", buf, 0u), -1);
 
-    /* PATH is normally set and longer than 4 bytes; verify -2 truncation contract if present */
-    {
-        int rc = pal_getenv_utf8("PATH", buf, 4u);
-        CHECK(rc == 0 || rc == 1 || rc == -2);
-        if (rc == -2) {
-            CHECK(buf[0] != '\0');
-        }
-    }
+    /* Deterministically verify normal read (1) and buffer truncation (-2) contracts. */
+#ifdef _WIN32
+    CHECK(SetEnvironmentVariableA(env_name, "abcdef") != 0);
+#else
+    CHECK_INT_EQ(setenv(env_name, "abcdef", 1), 0);
+#endif
+    CHECK_INT_EQ(pal_getenv_utf8(env_name, buf, sizeof(buf)), 1);
+    CHECK_STR_EQ(buf, "abcdef");
+    CHECK_INT_EQ(pal_getenv_utf8(env_name, buf, 4u), -2);
+    CHECK_STR_EQ(buf, "abc");
+#ifdef _WIN32
+    CHECK(SetEnvironmentVariableA(env_name, NULL) != 0);
+#else
+    CHECK_INT_EQ(unsetenv(env_name), 0);
+#endif
+    CHECK_INT_EQ(pal_getenv_utf8(env_name, buf, sizeof(buf)), 0);
+    CHECK_STR_EQ(buf, "");
 }
 
 int main(void) {
@@ -450,10 +430,5 @@ int main(void) {
     test_utf8_to_u16_stream();
     test_pal_args_and_getenv();
 
-    if (g_failures != 0) {
-        fprintf(stderr, "FAILED: %d/%d checks failed\n", g_failures, g_checks);
-        return 1;
-    }
-    printf("PASS: %d checks\n", g_checks);
-    return 0;
+    OPSLET_TEST_SUMMARY();
 }

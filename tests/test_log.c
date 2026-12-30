@@ -2,37 +2,13 @@
 /* Copyright (C) 2026 ZhangTianJie <ztj1993@gmail.com> */
 
 #include "opslet/log.h"
+#include "test_util.h"
 
-#include <stdio.h>
 #include <stdlib.h>
-#include <string.h>
 
 #ifndef _WIN32
 #include <unistd.h>
 #endif
-
-static int g_failures = 0;
-static int g_checks = 0;
-
-#define CHECK(cond) do { \
-    g_checks++; \
-    if (!(cond)) { \
-        fprintf(stderr, "FAIL %s:%d: %s\n", __FILE__, __LINE__, #cond); \
-        g_failures++; \
-    } \
-} while (0)
-
-#define CHECK_STR_EQ(a, b) do { \
-    const char *_a = (a); \
-    const char *_b = (b); \
-    g_checks++; \
-    if (_a == NULL || _b == NULL || strcmp(_a, _b) != 0) { \
-        fprintf(stderr, "FAIL %s:%d: %s (\"%s\") != %s (\"%s\")\n", \
-                __FILE__, __LINE__, #a, _a != NULL ? _a : "(null)", \
-                #b, _b != NULL ? _b : "(null)"); \
-        g_failures++; \
-    } \
-} while (0)
 
 static void test_parse_level(void) {
     opslet_log_level_t lv = OPSLET_LOG_INFO;
@@ -183,12 +159,12 @@ static void test_level_filter_and_clamp(void) {
 }
 
 #if !defined(_WIN32) && OPSLET_LOG_MAX_LEVEL >= 3
-/* Capture stderr into a temporary FILE and return the number of bytes read. */
-static size_t capture_log(size_t message_len, char *out, size_t out_cap) {
+/* Capture stderr of a single opslet_log_write() into a temporary FILE. */
+static size_t capture_log_msg(opslet_log_level_t level, const char *msg,
+                              char *out, size_t out_cap) {
     FILE *tmp = tmpfile();
     int saved_fd;
     size_t got = 0u;
-    char *msg;
 
     if (tmp == NULL) {
         return 0u;
@@ -204,13 +180,7 @@ static size_t capture_log(size_t message_len, char *out, size_t out_cap) {
         return 0u;
     }
 
-    msg = (char *) malloc(message_len + 1u);
-    if (msg != NULL) {
-        memset(msg, 'A', message_len);
-        msg[message_len] = '\0';
-        opslet_log_write(OPSLET_LOG_INFO, "unit-test", "%s", msg);
-        free(msg);
-    }
+    opslet_log_write(level, "unit-test", "%s", msg);
 
     (void) fflush(stderr);
     if (dup2(saved_fd, fileno(stderr)) < 0) {
@@ -223,6 +193,19 @@ static size_t capture_log(size_t message_len, char *out, size_t out_cap) {
         out[got] = '\0';
     }
     fclose(tmp);
+    return got;
+}
+
+static size_t capture_log(size_t message_len, char *out, size_t out_cap) {
+    char *msg = (char *) malloc(message_len + 1u);
+    size_t got = 0u;
+
+    if (msg != NULL) {
+        memset(msg, 'A', message_len);
+        msg[message_len] = '\0';
+        got = capture_log_msg(OPSLET_LOG_INFO, msg, out, out_cap);
+        free(msg);
+    }
     return got;
 }
 
@@ -241,7 +224,7 @@ static void test_write_truncation(void) {
     CHECK(strstr(buf, " INFO [unit-test] ") != NULL);
     CHECK(strstr(buf, "\r") == NULL && strstr(buf, "\n") != NULL);
 
-    /* Control characters in the message body are neutralised in-place. */
+    /* Short message passes without truncation. */
     n = capture_log(3u, buf, sizeof(buf));
     CHECK(n > 0u && n <= 1024u);
 }
@@ -263,33 +246,9 @@ static void test_write_respects_runtime_level(void) {
 static void test_write_sanitizes_body(void) {
     char buf[2048];
     size_t n;
-    FILE *tmp = tmpfile();
-    int saved_fd;
 
-    if (tmp == NULL) {
-        return;
-    }
-    saved_fd = dup(fileno(stderr));
-    if (saved_fd < 0) {
-        fclose(tmp);
-        return;
-    }
-    if (dup2(fileno(tmp), fileno(stderr)) < 0) {
-        (void) close(saved_fd);
-        fclose(tmp);
-        return;
-    }
     opslet_log_init(OPSLET_LOG_INFO);
-    opslet_log_write(OPSLET_LOG_WARN, "unit-test", "a\rb\nc%c", 0x1b);
-    (void) fflush(stderr);
-    if (dup2(saved_fd, fileno(stderr)) < 0) {
-        /* Ignore: descriptor still gets closed below. */
-    }
-    (void) close(saved_fd);
-    rewind(tmp);
-    n = fread(buf, 1u, sizeof(buf) - 1u, tmp);
-    buf[n] = '\0';
-    fclose(tmp);
+    n = capture_log_msg(OPSLET_LOG_WARN, "a\rb\nc\x1b", buf, sizeof(buf));
 
     CHECK(n > 0u);
     CHECK(strstr(buf, " WARN [unit-test] a b c \n") != NULL);
@@ -310,10 +269,5 @@ int main(void) {
 #endif
     opslet_log_shutdown();
 
-    if (g_failures != 0) {
-        fprintf(stderr, "FAILED: %d/%d checks failed\n", g_failures, g_checks);
-        return 1;
-    }
-    printf("PASS: %d checks\n", g_checks);
-    return 0;
+    OPSLET_TEST_SUMMARY();
 }

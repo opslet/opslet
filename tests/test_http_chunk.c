@@ -2,32 +2,9 @@
 /* Copyright (C) 2026 ZhangTianJie <ztj1993@gmail.com> */
 
 #include "opslet/http_chunk.h"
+#include "test_util.h"
 
-#include <stdio.h>
 #include <stdlib.h>
-#include <string.h>
-
-static int g_failures = 0;
-static int g_checks = 0;
-
-#define CHECK(cond) do { \
-    g_checks++; \
-    if (!(cond)) { \
-        fprintf(stderr, "FAIL %s:%d: %s\n", __FILE__, __LINE__, #cond); \
-        g_failures++; \
-    } \
-} while (0)
-
-#define CHECK_INT_EQ(a, b) do { \
-    long long _a = (long long) (a); \
-    long long _b = (long long) (b); \
-    g_checks++; \
-    if (_a != _b) { \
-        fprintf(stderr, "FAIL %s:%d: %s (%lld) != %s (%lld)\n", \
-                __FILE__, __LINE__, #a, _a, #b, _b); \
-        g_failures++; \
-    } \
-} while (0)
 
 typedef struct {
     char   buf[256];
@@ -308,10 +285,5 @@ int main(void) {
     test_smuggling_and_malformed();
     test_limits_overflow_and_callback_abort();
 
-    if (g_failures != 0) {
-        fprintf(stderr, "FAILED: %d/%d checks failed\n", g_failures, g_checks);
-        return 1;
-    }
-    printf("PASS: %d checks\n", g_checks);
-    return 0;
+    OPSLET_TEST_SUMMARY();
 }
