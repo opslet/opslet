@@ -189,6 +189,36 @@ function Test-NoCrLf {
     }
 }
 
+function Test-HttpUrl {
+    param(
+        [string]$Name,
+        [string]$Value
+    )
+    $uri = $null
+    if (-not [Uri]::TryCreate($Value, [UriKind]::Absolute, [ref]$uri)) {
+        Exit-WithError "invalid ${Name}: '${Value}' (must be a valid http:// or https:// URL)"
+    }
+    if ($uri.Scheme -notin @('http', 'https') -or [string]::IsNullOrWhiteSpace($uri.Host)) {
+        Exit-WithError "invalid ${Name}: '${Value}' (must start with http:// or https:// with a valid host)"
+    }
+    if (-not [string]::IsNullOrEmpty($uri.Query) -or -not [string]::IsNullOrEmpty($uri.Fragment) -or $Value -match '[\s\?#]') {
+        Exit-WithError "invalid ${Name}: '${Value}' (must not contain whitespace, query, or fragment)"
+    }
+}
+
+function Test-VersionTag {
+    param(
+        [string]$Name,
+        [string]$Value
+    )
+    if ([string]::IsNullOrWhiteSpace($Value)) {
+        Exit-WithError "$Name must not be empty"
+    }
+    if ($Value -notmatch '^[A-Za-z0-9][A-Za-z0-9._+-]*\z' -or $Value.Contains('..')) {
+        Exit-WithError "invalid ${Name}: '${Value}' (allowed: A-Za-z0-9._+-; must not start with '.' or '-' or contain '..')"
+    }
+}
+
 function Test-SafePathValue {
     param(
         [string]$Name,
@@ -444,7 +474,7 @@ function Test-ArchiveChecksum {
         [string]$SumsFile
     )
     $expected = $null
-    foreach ($line in (Get-Content -Path $SumsFile)) {
+    foreach ($line in (Get-Content -LiteralPath $SumsFile)) {
         if ($line -match '^\s*([0-9a-fA-F]{64})\s+\*?(\S+)\s*$') {
             if ($Matches[2] -eq $ArchiveName) {
                 $expected = $Matches[1].ToLowerInvariant()
@@ -456,7 +486,7 @@ function Test-ArchiveChecksum {
         Exit-WithError "checksum entry for '$ArchiveName' not found in SHA256SUMS.txt"
     }
 
-    $actual = (Get-FileHash -Path $ArchiveFile -Algorithm SHA256).Hash.ToLowerInvariant()
+    $actual = (Get-FileHash -LiteralPath $ArchiveFile -Algorithm SHA256).Hash.ToLowerInvariant()
     if ($actual -ne $expected) {
         Exit-WithError "SHA-256 checksum mismatch for $ArchiveName (expected $expected, got $actual)"
     }
@@ -490,7 +520,7 @@ function Format-ConfigValue {
 
 function Test-FileReadable {
     param([string]$Path)
-    if (-not (Test-Path -Path $Path -PathType Leaf)) {
+    if (-not (Test-Path -LiteralPath $Path -PathType Leaf)) {
         return $false
     }
     try {
@@ -504,7 +534,7 @@ function Test-FileReadable {
 
 function Test-FileReadWrite {
     param([string]$Path)
-    if (-not (Test-Path -Path $Path -PathType Leaf)) {
+    if (-not (Test-Path -LiteralPath $Path -PathType Leaf)) {
         return $false
     }
     try {
@@ -551,8 +581,193 @@ function Get-ConfigKvValue {
     return $found
 }
 
+function Test-IsDefaultConfigDir {
+    param([string]$DirPath)
+    if ([string]::IsNullOrWhiteSpace($DirPath) -or [string]::IsNullOrWhiteSpace($env:ProgramData)) {
+        return $false
+    }
+    $defaultDir = [System.IO.Path]::GetFullPath((Join-Path -Path $env:ProgramData -ChildPath 'opslet')).TrimEnd('\')
+    $normDir = [System.IO.Path]::GetFullPath($DirPath).TrimEnd('\')
+    return $normDir.Equals($defaultDir, [System.StringComparison]::OrdinalIgnoreCase)
+}
+
+function Get-ServiceAccountSid {
+    param([string]$ServiceName)
+    if ([string]::IsNullOrWhiteSpace($ServiceName)) {
+        return $null
+    }
+    $subKey = "SYSTEM\CurrentControlSet\Services\$ServiceName"
+    $regKey = $null
+    try {
+        $regKey = [Microsoft.Win32.Registry]::LocalMachine.OpenSubKey($subKey, $false)
+        if ($null -eq $regKey) {
+            return $null
+        }
+        $objName = [string]$regKey.GetValue('ObjectName', '')
+        if ([string]::IsNullOrWhiteSpace($objName)) {
+            return $null
+        }
+        $acct = $objName.Trim()
+        $acctLower = $acct.ToLowerInvariant()
+        if ($acctLower -in @('localsystem', 'nt authority\localsystem', 'nt authority\system')) {
+            return $null
+        }
+        if ($acctLower -in @('localservice', 'nt authority\localservice', 'nt authority\local service')) {
+            return (New-Object System.Security.Principal.SecurityIdentifier(
+                [System.Security.Principal.WellKnownSidType]::LocalServiceSid, $null
+            ))
+        }
+        if ($acctLower -in @('networkservice', 'nt authority\networkservice', 'nt authority\network service')) {
+            return (New-Object System.Security.Principal.SecurityIdentifier(
+                [System.Security.Principal.WellKnownSidType]::NetworkServiceSid, $null
+            ))
+        }
+        if ($acct.StartsWith('.\')) {
+            $acct = "$($env:COMPUTERNAME)\$($acct.Substring(2))"
+        }
+        $ntAccount = New-Object System.Security.Principal.NTAccount($acct)
+        return $ntAccount.Translate([System.Security.Principal.SecurityIdentifier])
+    } catch {
+        Write-InstallWarnLog "could not resolve service logon account SID for '$ServiceName': $($_.Exception.Message)"
+        return $null
+    } finally {
+        if ($null -ne $regKey) {
+            $regKey.Dispose()
+        }
+    }
+}
+
+function Get-RestrictedAdminSids {
+    $sids = New-Object System.Collections.Generic.List[System.Security.Principal.SecurityIdentifier]
+    $systemSid = New-Object System.Security.Principal.SecurityIdentifier(
+        [System.Security.Principal.WellKnownSidType]::LocalSystemSid, $null
+    )
+    $adminsSid = New-Object System.Security.Principal.SecurityIdentifier(
+        [System.Security.Principal.WellKnownSidType]::BuiltinAdministratorsSid, $null
+    )
+    $sids.Add($systemSid)
+    $sids.Add($adminsSid)
+    if (-not (Test-IsAdministrator)) {
+        $identity = [System.Security.Principal.WindowsIdentity]::GetCurrent()
+        try {
+            $currentSid = $identity.User
+            if ($null -ne $currentSid -and -not $sids.Contains($currentSid)) {
+                $sids.Add($currentSid)
+            }
+        } finally {
+            $identity.Dispose()
+        }
+    }
+    return ,$sids
+}
+
+function Protect-OpsletDirectoryAcl {
+    param(
+        [string]$Path,
+        [System.Security.Principal.SecurityIdentifier]$ServiceAccountSid = $null
+    )
+    if ([string]::IsNullOrWhiteSpace($Path) -or -not (Test-Path -LiteralPath $Path -PathType Container)) {
+        return
+    }
+    $item = Get-Item -LiteralPath $Path -Force
+    if (($item.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -ne 0) {
+        Write-InstallWarnLog "skipping ACL hardening on reparse point directory: $Path"
+        return
+    }
+
+    $acl = New-Object System.Security.AccessControl.DirectorySecurity
+    $acl.SetAccessRuleProtection($true, $false)
+
+    $inheritFlags = ([System.Security.AccessControl.InheritanceFlags]::ContainerInherit -bor [System.Security.AccessControl.InheritanceFlags]::ObjectInherit)
+    $adminSids = Get-RestrictedAdminSids
+    foreach ($sid in $adminSids) {
+        $rule = New-Object System.Security.AccessControl.FileSystemAccessRule(
+            $sid,
+            [System.Security.AccessControl.FileSystemRights]::FullControl,
+            $inheritFlags,
+            [System.Security.AccessControl.PropagationFlags]::None,
+            [System.Security.AccessControl.AccessControlType]::Allow
+        )
+        $acl.AddAccessRule($rule)
+    }
+
+    if ($null -ne $ServiceAccountSid -and -not $adminSids.Contains($ServiceAccountSid)) {
+        # Grant non-inheriting directory traversal/read so a custom service account
+        # can open opslet.conf without gaining read access to .bak.* backups.
+        $svcRule = New-Object System.Security.AccessControl.FileSystemAccessRule(
+            $ServiceAccountSid,
+            [System.Security.AccessControl.FileSystemRights]::ReadAndExecute,
+            [System.Security.AccessControl.InheritanceFlags]::None,
+            [System.Security.AccessControl.PropagationFlags]::None,
+            [System.Security.AccessControl.AccessControlType]::Allow
+        )
+        $acl.AddAccessRule($svcRule)
+    }
+
+    Set-Acl -LiteralPath $Path -AclObject $acl
+}
+
+function Protect-OpsletFileAcl {
+    param(
+        [string]$Path,
+        [System.Security.Principal.SecurityIdentifier]$ServiceAccountSid = $null
+    )
+    if ([string]::IsNullOrWhiteSpace($Path) -or -not (Test-Path -LiteralPath $Path -PathType Leaf)) {
+        return
+    }
+    $item = Get-Item -LiteralPath $Path -Force
+    if (($item.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -ne 0) {
+        Write-InstallWarnLog "skipping ACL hardening on reparse point file: $Path"
+        return
+    }
+
+    $acl = New-Object System.Security.AccessControl.FileSecurity
+    $acl.SetAccessRuleProtection($true, $false)
+
+    $adminSids = Get-RestrictedAdminSids
+    foreach ($sid in $adminSids) {
+        $rule = New-Object System.Security.AccessControl.FileSystemAccessRule(
+            $sid,
+            [System.Security.AccessControl.FileSystemRights]::FullControl,
+            [System.Security.AccessControl.InheritanceFlags]::None,
+            [System.Security.AccessControl.PropagationFlags]::None,
+            [System.Security.AccessControl.AccessControlType]::Allow
+        )
+        $acl.AddAccessRule($rule)
+    }
+
+    if ($null -ne $ServiceAccountSid -and -not $adminSids.Contains($ServiceAccountSid)) {
+        $svcRule = New-Object System.Security.AccessControl.FileSystemAccessRule(
+            $ServiceAccountSid,
+            [System.Security.AccessControl.FileSystemRights]::Read,
+            [System.Security.AccessControl.InheritanceFlags]::None,
+            [System.Security.AccessControl.PropagationFlags]::None,
+            [System.Security.AccessControl.AccessControlType]::Allow
+        )
+        $acl.AddAccessRule($svcRule)
+    }
+
+    Set-Acl -LiteralPath $Path -AclObject $acl
+}
+
+function Protect-ExistingConfigBackups {
+    param([string]$ConfigPath)
+    $cfgDir = Split-Path -Path $ConfigPath -Parent
+    $cfgName = Split-Path -Path $ConfigPath -Leaf
+    if ([string]::IsNullOrWhiteSpace($cfgDir) -or -not (Test-Path -LiteralPath $cfgDir -PathType Container)) {
+        return
+    }
+    $backups = Get-ChildItem -LiteralPath $cfgDir -Filter "${cfgName}.bak.*" -File -Force -ErrorAction SilentlyContinue
+    if ($null -ne $backups) {
+        foreach ($bak in $backups) {
+            Protect-OpsletFileAcl -Path $bak.FullName
+        }
+    }
+}
+
 function Invoke-BackupConfig {
     param([string]$Path)
+    $rawBytes = [System.IO.File]::ReadAllBytes($Path)
     $stamp = (Get-Date).ToString('yyyyMMddHHmmss')
     $base = "${Path}.bak.${stamp}"
     $backupPath = $base
@@ -562,20 +777,29 @@ function Invoke-BackupConfig {
         try {
             $fs = [System.IO.File]::Open($backupPath, [System.IO.FileMode]::CreateNew, [System.IO.FileAccess]::Write, [System.IO.FileShare]::None)
         } catch [System.IO.IOException] {
-            if (-not (Test-Path -Path $backupPath)) {
+            if (-not (Test-Path -LiteralPath $backupPath)) {
                 Exit-WithError "failed to create config backup ${backupPath}: $($_.Exception.Message)"
             }
             $idx++
             $backupPath = "${base}.${idx}"
         }
     }
-    $fs.Dispose()
 
     try {
-        $rawBytes = [System.IO.File]::ReadAllBytes($Path)
-        [System.IO.File]::WriteAllBytes($backupPath, $rawBytes)
+        try {
+            Protect-OpsletFileAcl -Path $backupPath
+            if ($rawBytes.Length -gt 0) {
+                $fs.Write($rawBytes, 0, $rawBytes.Length)
+            }
+            $fs.Flush()
+        } finally {
+            if ($null -ne $fs) {
+                $fs.Dispose()
+                $fs = $null
+            }
+        }
     } catch {
-        Remove-Item -Path $backupPath -Force -ErrorAction SilentlyContinue
+        Remove-Item -LiteralPath $backupPath -Force -ErrorAction SilentlyContinue
         throw
     }
 
@@ -586,27 +810,48 @@ function Invoke-BackupConfig {
 function Write-ConfigText {
     param(
         [string]$Path,
-        [string[]]$Lines
+        [string[]]$Lines,
+        [System.Security.Principal.SecurityIdentifier]$ServiceAccountSid = $null
     )
     $parent = Split-Path -Path $Path -Parent
-    if (-not [string]::IsNullOrEmpty($parent) -and -not (Test-Path -Path $parent)) {
-        New-Item -Path $parent -ItemType Directory -Force | Out-Null
+    if (-not [string]::IsNullOrEmpty($parent)) {
+        $createdParent = $false
+        if (-not (Test-Path -LiteralPath $parent)) {
+            [System.IO.Directory]::CreateDirectory($parent) | Out-Null
+            $createdParent = $true
+        }
+        if ($createdParent -or (Test-IsDefaultConfigDir -DirPath $parent)) {
+            Protect-OpsletDirectoryAcl -Path $parent -ServiceAccountSid $ServiceAccountSid
+        }
     }
     $content = ($Lines -join "`r`n") + "`r`n"
     $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
+    $contentBytes = $utf8NoBom.GetBytes($content)
 
     $tmpPath = "${Path}.tmp." + [Guid]::NewGuid().ToString('N')
     $fs = [System.IO.File]::Open($tmpPath, [System.IO.FileMode]::CreateNew, [System.IO.FileAccess]::Write, [System.IO.FileShare]::None)
-    $fs.Dispose()
     try {
-        [System.IO.File]::WriteAllText($tmpPath, $content, $utf8NoBom)
-        if (Test-Path -Path $Path -PathType Leaf) {
+        try {
+            Protect-OpsletFileAcl -Path $tmpPath -ServiceAccountSid $ServiceAccountSid
+            if ($contentBytes.Length -gt 0) {
+                $fs.Write($contentBytes, 0, $contentBytes.Length)
+            }
+            $fs.Flush()
+        } finally {
+            if ($null -ne $fs) {
+                $fs.Dispose()
+                $fs = $null
+            }
+        }
+        if (Test-Path -LiteralPath $Path -PathType Leaf) {
+            Protect-OpsletFileAcl -Path $Path -ServiceAccountSid $ServiceAccountSid
             [System.IO.File]::Replace($tmpPath, $Path, [NullString]::Value)
         } else {
             [System.IO.File]::Move($tmpPath, $Path)
         }
+        Protect-OpsletFileAcl -Path $Path -ServiceAccountSid $ServiceAccountSid
     } catch {
-        Remove-Item -Path $tmpPath -Force -ErrorAction SilentlyContinue
+        Remove-Item -LiteralPath $tmpPath -Force -ErrorAction SilentlyContinue
         throw
     }
 }
@@ -614,7 +859,8 @@ function Write-ConfigText {
 function Write-OpsletConfig {
     param(
         [string]$Path,
-        [System.Collections.Specialized.OrderedDictionary]$Entries
+        [System.Collections.Specialized.OrderedDictionary]$Entries,
+        [System.Security.Principal.SecurityIdentifier]$ServiceAccountSid = $null
     )
     $lines = New-Object System.Collections.Generic.List[string]
     $lines.Add('# Generated by opslet install.ps1')
@@ -625,7 +871,7 @@ function Write-OpsletConfig {
             $lines.Add("$key = $formatted")
         }
     }
-    Write-ConfigText -Path $Path -Lines $lines.ToArray()
+    Write-ConfigText -Path $Path -Lines $lines.ToArray() -ServiceAccountSid $ServiceAccountSid
 }
 
 function Find-ArchiveMember {
@@ -634,10 +880,10 @@ function Find-ArchiveMember {
         [string]$FileName
     )
     $direct = Join-Path -Path $RootDir -ChildPath $FileName
-    if (Test-Path -Path $direct -PathType Leaf) {
+    if (Test-Path -LiteralPath $direct -PathType Leaf) {
         return $direct
     }
-    $found = Get-ChildItem -Path $RootDir -Filter $FileName -File -Recurse | Select-Object -First 1
+    $found = Get-ChildItem -LiteralPath $RootDir -Filter $FileName -File -Recurse | Select-Object -First 1
     if ($null -ne $found) {
         return $found.FullName
     }
@@ -719,6 +965,29 @@ function Invoke-ScCommand {
 function Get-OpsletService {
     param([string]$Name)
     return Get-Service -Name $Name -ErrorAction SilentlyContinue
+}
+
+function Get-ServiceImagePath {
+    param([string]$Name)
+    $subKey = "SYSTEM\CurrentControlSet\Services\$Name"
+    $regKey = $null
+    try {
+        $regKey = [Microsoft.Win32.Registry]::LocalMachine.OpenSubKey($subKey, $false)
+        if ($null -eq $regKey) {
+            return ''
+        }
+        $imagePath = [string]$regKey.GetValue('ImagePath', '', [Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames)
+        if ([string]::IsNullOrWhiteSpace($imagePath)) {
+            return ''
+        }
+        return $imagePath.Trim()
+    } catch {
+        return ''
+    } finally {
+        if ($null -ne $regKey) {
+            $regKey.Dispose()
+        }
+    }
 }
 
 function Get-ServiceExecutablePath {
@@ -950,7 +1219,13 @@ function Invoke-CopyFileWithRetry {
     )
     for ($attempt = 1; $attempt -le $MaxAttempts; $attempt++) {
         try {
-            Copy-Item -Path $SourcePath -Destination $DestinationPath -Force
+            if (Test-Path -LiteralPath $DestinationPath -PathType Leaf) {
+                $dstAttr = [System.IO.File]::GetAttributes($DestinationPath)
+                if (($dstAttr -band [System.IO.FileAttributes]::ReadOnly) -ne 0) {
+                    [System.IO.File]::SetAttributes($DestinationPath, ($dstAttr -band (-bnot [System.IO.FileAttributes]::ReadOnly)))
+                }
+            }
+            [System.IO.File]::Copy($SourcePath, $DestinationPath, $true)
             return
         } catch {
             if ($attempt -ge $MaxAttempts) {
@@ -1036,7 +1311,8 @@ function Invoke-RegisterAgentService {
     param(
         [string]$ServiceName,
         [string]$AgentExePath,
-        [string]$ConfigPath
+        [string]$ConfigPath,
+        [bool]$RequireRunning = $false
     )
     $binCmd = "`"$AgentExePath`" --win-service -c `"$ConfigPath`""
     $escapedBinPath = ConvertTo-Win32ArgString -Value $binCmd
@@ -1087,7 +1363,10 @@ function Invoke-RegisterAgentService {
         Write-InstallWarnLog "failed to enable non-zero exit recovery (failureflag) for Windows Service '$ServiceName' (exit $($flagRes.ExitCode))"
     }
 
-    $null = Invoke-StartOpsletService -ServiceName $ServiceName -AgentExePath $AgentExePath -ConfigPath $ConfigPath
+    $started = Invoke-StartOpsletService -ServiceName $ServiceName -AgentExePath $AgentExePath -ConfigPath $ConfigPath
+    if ($RequireRunning -and -not $started) {
+        Exit-WithError "Windows Service '$ServiceName' failed to start after upgrade"
+    }
 }
 
 function Invoke-UpdateSystemPath {
@@ -1193,7 +1472,7 @@ function Invoke-VersionProbe {
 function Test-DirectoryWritable {
     param([string]$DirPath)
     $probe = $DirPath
-    while (-not [string]::IsNullOrEmpty($probe) -and -not (Test-Path -Path $probe -PathType Container)) {
+    while (-not [string]::IsNullOrEmpty($probe) -and -not (Test-Path -LiteralPath $probe -PathType Container)) {
         $probe = Split-Path -Path $probe -Parent
     }
     if ([string]::IsNullOrEmpty($probe)) {
@@ -1202,7 +1481,7 @@ function Test-DirectoryWritable {
     $testFile = Join-Path -Path $probe -ChildPath (".opslet-write-test-" + [Guid]::NewGuid().ToString('N'))
     try {
         [System.IO.File]::WriteAllText($testFile, '')
-        Remove-Item -Path $testFile -Force -ErrorAction SilentlyContinue
+        Remove-Item -LiteralPath $testFile -Force -ErrorAction SilentlyContinue
         return $true
     } catch {
         return $false
@@ -1490,11 +1769,11 @@ if ($effUninstall) {
     }
 
     foreach ($bin in @($agentPath, $cliPath)) {
-        if (Test-Path -Path $bin) {
+        if (Test-Path -LiteralPath $bin) {
             if (-not (Test-DirectoryWritable -DirPath (Split-Path -Path $bin -Parent))) {
                 Confirm-Administrator -Reason "remove $bin"
             }
-            Remove-Item -Path $bin -Force
+            Remove-Item -LiteralPath $bin -Force
             Write-InstallLog "removed $bin"
         }
     }
@@ -1503,36 +1782,36 @@ if ($effUninstall) {
         Invoke-UpdateSystemPath -Dir $effBinDir -Action 'remove'
     }
 
-    if (Test-Path -Path $effBinDir -PathType Container) {
-        $remaining = Get-ChildItem -Path $effBinDir -Force -ErrorAction SilentlyContinue
+    if (Test-Path -LiteralPath $effBinDir -PathType Container) {
+        $remaining = Get-ChildItem -LiteralPath $effBinDir -Force -ErrorAction SilentlyContinue
         if ($null -eq $remaining -or @($remaining).Count -eq 0) {
-            Remove-Item -Path $effBinDir -Force -ErrorAction SilentlyContinue
+            Remove-Item -LiteralPath $effBinDir -Force -ErrorAction SilentlyContinue
         }
     }
 
     if ($effPurge) {
         $cfgDir = Split-Path -Path $effConfig -Parent
         $cfgName = Split-Path -Path $effConfig -Leaf
-        if (-not [string]::IsNullOrEmpty($cfgDir) -and (Test-Path -Path $cfgDir -PathType Container) -and
+        if (-not [string]::IsNullOrEmpty($cfgDir) -and (Test-Path -LiteralPath $cfgDir -PathType Container) -and
             -not (Test-DirectoryWritable -DirPath $cfgDir)) {
             Confirm-Administrator -Reason "purge $effConfig"
         }
-        if (Test-Path -Path $effConfig) {
-            Remove-Item -Path $effConfig -Force
+        if (Test-Path -LiteralPath $effConfig) {
+            Remove-Item -LiteralPath $effConfig -Force
             Write-InstallLog "removed config file $effConfig"
         }
-        if (-not [string]::IsNullOrEmpty($cfgDir) -and (Test-Path -Path $cfgDir -PathType Container)) {
-            $backups = Get-ChildItem -Path $cfgDir -Filter "${cfgName}.bak.*" -File -ErrorAction SilentlyContinue
+        if (-not [string]::IsNullOrEmpty($cfgDir) -and (Test-Path -LiteralPath $cfgDir -PathType Container)) {
+            $backups = Get-ChildItem -LiteralPath $cfgDir -Filter "${cfgName}.bak.*" -File -ErrorAction SilentlyContinue
             foreach ($bak in $backups) {
-                Remove-Item -Path $bak.FullName -Force
+                Remove-Item -LiteralPath $bak.FullName -Force
                 Write-InstallLog "removed config backup $($bak.FullName)"
             }
-            $remCfg = Get-ChildItem -Path $cfgDir -Force -ErrorAction SilentlyContinue
+            $remCfg = Get-ChildItem -LiteralPath $cfgDir -Force -ErrorAction SilentlyContinue
             if ($null -eq $remCfg -or @($remCfg).Count -eq 0) {
-                Remove-Item -Path $cfgDir -Force -ErrorAction SilentlyContinue
+                Remove-Item -LiteralPath $cfgDir -Force -ErrorAction SilentlyContinue
             }
         }
-    } elseif (Test-Path -Path $effConfig) {
+    } elseif (Test-Path -LiteralPath $effConfig) {
         Write-InstallLog "kept existing config file $effConfig (pass -Purge to remove)"
     }
 
@@ -1599,14 +1878,14 @@ if ($effUpdateConfig) {
     if (-not (Test-DirectoryWritable -DirPath $cfgDir)) {
         Confirm-Administrator -Reason "update configuration file '$effConfig'"
     }
-    if ((Test-Path -Path $effConfig -PathType Leaf) -and -not (Test-FileReadWrite -Path $effConfig)) {
+    if ((Test-Path -LiteralPath $effConfig -PathType Leaf) -and -not (Test-FileReadWrite -Path $effConfig)) {
         Confirm-Administrator -Reason "update configuration file '$effConfig'"
     }
     if ($effService) {
         Confirm-Administrator -Reason "restart Windows Service '$effServiceName'"
     }
 
-    if (-not (Test-Path -Path $effConfig -PathType Leaf)) {
+    if (-not (Test-Path -LiteralPath $effConfig -PathType Leaf)) {
         Exit-WithError "config file not found: $effConfig; run normal installation first"
     }
     if (Test-JsonConfigFile -Path $effConfig) {
@@ -1655,8 +1934,10 @@ if ($effUpdateConfig) {
         Exit-WithError 'resulting configuration has no token; opslet requires a non-empty token'
     }
 
+    $svcAccountSid = Get-ServiceAccountSid -ServiceName $effServiceName
     $null = Invoke-BackupConfig -Path $effConfig
-    Write-ConfigText -Path $effConfig -Lines $mergedArr
+    Protect-ExistingConfigBackups -ConfigPath $effConfig
+    Write-ConfigText -Path $effConfig -Lines $mergedArr -ServiceAccountSid $svcAccountSid
     Write-InstallLog "updated config file $effConfig"
 
     if ($effService) {
@@ -1677,7 +1958,9 @@ $targetPlatform = "windows-${targetArch}"
 if ([string]::IsNullOrWhiteSpace($effVersion)) { Exit-WithError '-Version must not be empty' }
 if ([string]::IsNullOrWhiteSpace($effBaseUrl)) { Exit-WithError '-BaseUrl must not be empty' }
 Test-NoCrLf -Name '-Version' -Value $effVersion
+Test-VersionTag -Name '-Version' -Value $effVersion
 Test-NoCrLf -Name '-BaseUrl' -Value $effBaseUrl
+Test-HttpUrl -Name '-BaseUrl' -Value $effBaseUrl
 Test-NoCrLf -Name '-Archive' -Value $effArchive
 
 $effTls = $effTls.Trim().ToLowerInvariant()
@@ -1723,16 +2006,16 @@ if ($effDryRun) {
     Write-InstallLog "  install cli:   $effInstallCli -> $cliPath"
     Write-InstallLog "  system PATH:   add=$effAddPath"
     if ($effInstallAgent) {
-        if ((Test-Path -Path $effConfig) -and -not $effForceConfig) {
+        if ((Test-Path -LiteralPath $effConfig) -and -not $effForceConfig) {
             Write-InstallLog "  config:        preserve existing $effConfig"
         } else {
-            if (Test-Path -Path $effConfig) {
+            if (Test-Path -LiteralPath $effConfig) {
                 Write-InstallLog "  backup:        ${effConfig}.bak.<YYYYMMDDHHMMSS>"
             }
             Write-InstallLog "  config:        write $effConfig"
             if (-not [string]::IsNullOrEmpty($cfgValues['token'])) {
                 Write-InstallLog '    token       = <provided>'
-            } elseif ((Test-Path -Path $effConfig) -and $effForceConfig -and $cfgSources['token'] -eq 0) {
+            } elseif ((Test-Path -LiteralPath $effConfig) -and $effForceConfig -and $cfgSources['token'] -eq 0) {
                 Write-InstallLog '    token       = <inherit from existing config or auto-generate 64-hex>'
             } else {
                 Write-InstallLog '    token       = <auto-generated 64-hex>'
@@ -1770,11 +2053,11 @@ if ($effAddPath) {
 if (-not (Test-DirectoryWritable -DirPath $effBinDir)) {
     Confirm-Administrator -Reason "install binaries into '$effBinDir'"
 }
-if ($effInstallAgent -and (-not (Test-Path -Path $effConfig) -or $effForceConfig)) {
+if ($effInstallAgent -and (-not (Test-Path -LiteralPath $effConfig) -or $effForceConfig)) {
     if (-not (Test-DirectoryWritable -DirPath (Split-Path -Path $effConfig -Parent))) {
         Confirm-Administrator -Reason "write configuration to '$effConfig'"
     }
-    if ((Test-Path -Path $effConfig -PathType Leaf) -and -not (Test-FileReadWrite -Path $effConfig)) {
+    if ((Test-Path -LiteralPath $effConfig -PathType Leaf) -and -not (Test-FileReadWrite -Path $effConfig)) {
         Confirm-Administrator -Reason "overwrite configuration file '$effConfig'"
     }
 }
@@ -1783,7 +2066,7 @@ if ($effInstallAgent -and (-not (Test-Path -Path $effConfig) -or $effForceConfig
 
 $tmpDir = Join-Path -Path ([System.IO.Path]::GetTempPath()) -ChildPath ("opslet-install-" + [Guid]::NewGuid().ToString('N'))
 $extractDir = Join-Path -Path $tmpDir -ChildPath 'extract'
-New-Item -Path $extractDir -ItemType Directory -Force | Out-Null
+[System.IO.Directory]::CreateDirectory($extractDir) | Out-Null
 
 $generatedToken = ''
 $configAction = ''
@@ -1792,7 +2075,7 @@ try {
     $archiveFile = $null
     if (-not [string]::IsNullOrEmpty($effArchive)) {
         $resolvedArchive = Resolve-NormalizedPath -PathValue $effArchive
-        if (-not (Test-Path -Path $resolvedArchive -PathType Leaf)) {
+        if (-not (Test-Path -LiteralPath $resolvedArchive -PathType Leaf)) {
             Exit-WithError "local archive not found: $resolvedArchive"
         }
         $archiveFile = $resolvedArchive
@@ -1818,6 +2101,7 @@ try {
             if ($effVersion -eq 'latest') {
                 $resolvedVersion = Resolve-LatestVersion -ReleaseBaseUrl $effBaseUrl -Insecure $effInsecure
             }
+            Test-VersionTag -Name 'resolved version' -Value $resolvedVersion
             $archiveName = "opslet-${resolvedVersion}-${targetPlatform}.zip"
             $archiveUrl = "$effBaseUrl/download/$resolvedVersion/$archiveName"
             $sumsUrl = "$effBaseUrl/download/$resolvedVersion/SHA256SUMS.txt"
@@ -1842,12 +2126,9 @@ try {
     }
 
     Write-InstallLog 'extracting archive'
-    Expand-Archive -Path $archiveFile -DestinationPath $extractDir -Force
+    Expand-Archive -LiteralPath $archiveFile -DestinationPath $extractDir -Force
 
-    if (-not (Test-Path -Path $effBinDir)) {
-        New-Item -Path $effBinDir -ItemType Directory -Force | Out-Null
-    }
-
+    $agentSrc = $null
     if ($effInstallAgent) {
         $agentMember = "opslet-${targetPlatform}-tls-${effTls}.exe"
         $agentSrc = Find-ArchiveMember -RootDir $extractDir -FileName $agentMember
@@ -1858,69 +2139,234 @@ try {
         if ($effService -and -not (Test-AgentWinServiceSupport -ExePath $agentSrc)) {
             Exit-WithError "agent binary '$agentMember' does not support --win-service; upgrade to a newer opslet release or pass -NoService"
         }
-
-        if ($effService) {
-            $null = Invoke-RemoveLegacyScheduledTask -TaskName $effServiceName -Reason 'migrated to Windows Service'
-        }
-
-        Invoke-StopOpsletServiceAndProcess -ServiceName $effServiceName -AgentExePath $agentPath -TouchService $effService
-        Invoke-CopyFileWithRetry -SourcePath $agentSrc -DestinationPath $agentPath
-        Write-InstallLog "installed opslet ($effTls) to $agentPath"
     }
 
+    $cliSrc = $null
     if ($effInstallCli) {
         $cliSrc = Find-ArchiveMember -RootDir $extractDir -FileName 'opsctl.exe'
         if ($null -eq $cliSrc) {
             Exit-WithError "expected CLI binary 'opsctl.exe' not found in archive"
         }
-        Copy-Item -Path $cliSrc -Destination $cliPath -Force
-        Write-InstallLog "installed opsctl to $cliPath"
     }
 
-    if ($effAddPath) {
-        Invoke-UpdateSystemPath -Dir $effBinDir -Action 'add'
+    if (-not (Test-Path -LiteralPath $effBinDir)) {
+        [System.IO.Directory]::CreateDirectory($effBinDir) | Out-Null
     }
+
+    $agentRollbackPath = Join-Path -Path $tmpDir -ChildPath 'opslet.exe.rollback'
+    $cliRollbackPath = Join-Path -Path $tmpDir -ChildPath 'opsctl.exe.rollback'
+    $agentHadExisting = $false
+    $agentModified = $false
+    $cliHadExisting = $false
+    $cliModified = $false
+    $configHadExisting = $false
+    $configModified = $false
+    $configBackupPath = $null
+    $serviceHadExisting = $false
+    $servicePrevImagePath = ''
+    $serviceScmModified = $false
+    $serviceWasRunning = $false
+    $serviceStopped = $false
+    $svcAccountSid = $null
 
     if ($effInstallAgent) {
-        if ((Test-Path -Path $effConfig) -and -not $effForceConfig) {
-            $configAction = 'preserved'
-            Write-InstallLog "preserving existing config file $effConfig (pass -UpdateConfig or -ForceConfig to modify)"
-        } else {
-            if (Test-Path -Path $effConfig -PathType Leaf) {
-                if ($cfgSources['token'] -eq 0) {
-                    if (Test-JsonConfigFile -Path $effConfig) {
-                        Write-InstallWarnLog "existing config $effConfig is JSON; cannot inherit token automatically, generating a new random token"
-                    } else {
-                        $existingLines = [System.IO.File]::ReadAllLines($effConfig, [System.Text.Encoding]::UTF8)
-                        $oldTok = Get-ConfigKvValue -Lines $existingLines -Key 'token'
-                        if (-not [string]::IsNullOrEmpty($oldTok)) {
-                            $cfgValues['token'] = $oldTok
-                            Write-InstallLog "reusing existing token from $effConfig"
-                        }
-                    }
-                }
-                $null = Invoke-BackupConfig -Path $effConfig
-            }
-            if ([string]::IsNullOrEmpty($cfgValues['token'])) {
-                $generatedToken = Get-RandomToken
-                $cfgValues['token'] = $generatedToken
-            }
-            $entries = [ordered]@{}
-            foreach ($key in $cfgValues.Keys) {
-                $entries[$key] = $cfgValues[$key]
-            }
-            Write-OpsletConfig -Path $effConfig -Entries $entries
-            $configAction = 'written'
-            Write-InstallLog "wrote config file $effConfig"
+        $svcAccountSid = Get-ServiceAccountSid -ServiceName $effServiceName
+        if (Test-Path -LiteralPath $agentPath -PathType Leaf) {
+            [System.IO.File]::Copy($agentPath, $agentRollbackPath, $true)
+            $agentHadExisting = $true
         }
-
+        $configHadExisting = (Test-Path -LiteralPath $effConfig -PathType Leaf)
         if ($effService) {
-            Invoke-RegisterAgentService -ServiceName $effServiceName -AgentExePath $agentPath -ConfigPath $effConfig
+            $preSvc = Get-OpsletService -Name $effServiceName
+            if ($null -ne $preSvc) {
+                $serviceHadExisting = $true
+                $servicePrevImagePath = Get-ServiceImagePath -Name $effServiceName
+                try {
+                    $serviceWasRunning = (
+                        $preSvc.Status -eq [System.ServiceProcess.ServiceControllerStatus]::Running -or
+                        $preSvc.Status -eq [System.ServiceProcess.ServiceControllerStatus]::StartPending
+                    )
+                } finally {
+                    $preSvc.Dispose()
+                }
+            }
         }
     }
+    if ($effInstallCli -and (Test-Path -LiteralPath $cliPath -PathType Leaf)) {
+        [System.IO.File]::Copy($cliPath, $cliRollbackPath, $true)
+        $cliHadExisting = $true
+    }
+
+    try {
+        if ($effInstallAgent) {
+            if ($effService) {
+                $null = Invoke-RemoveLegacyScheduledTask -TaskName $effServiceName -Reason 'migrated to Windows Service'
+            }
+
+            if ($effService -and $serviceHadExisting) {
+                $serviceStopped = $true
+            }
+            Invoke-StopOpsletServiceAndProcess -ServiceName $effServiceName -AgentExePath $agentPath -TouchService $effService
+            $agentModified = $true
+            Invoke-CopyFileWithRetry -SourcePath $agentSrc -DestinationPath $agentPath
+            Write-InstallLog "installed opslet ($effTls) to $agentPath"
+        }
+
+        if ($effInstallCli) {
+            $cliModified = $true
+            Invoke-CopyFileWithRetry -SourcePath $cliSrc -DestinationPath $cliPath
+            Write-InstallLog "installed opsctl to $cliPath"
+        }
+
+        if ($effAddPath) {
+            Invoke-UpdateSystemPath -Dir $effBinDir -Action 'add'
+        }
+
+        if ($effInstallAgent) {
+            if ((Test-Path -LiteralPath $effConfig) -and -not $effForceConfig) {
+                $configAction = 'preserved'
+                if ((Test-IsAdministrator) -or (Test-FileReadWrite -Path $effConfig)) {
+                    $cfgParent = Split-Path -Path $effConfig -Parent
+                    if (-not [string]::IsNullOrEmpty($cfgParent) -and (Test-IsDefaultConfigDir -DirPath $cfgParent)) {
+                        Protect-OpsletDirectoryAcl -Path $cfgParent -ServiceAccountSid $svcAccountSid
+                    }
+                    Protect-OpsletFileAcl -Path $effConfig -ServiceAccountSid $svcAccountSid
+                    Protect-ExistingConfigBackups -ConfigPath $effConfig
+                }
+                Write-InstallLog "preserving existing config file $effConfig (pass -UpdateConfig or -ForceConfig to modify)"
+            } else {
+                if (Test-Path -LiteralPath $effConfig -PathType Leaf) {
+                    if ($cfgSources['token'] -eq 0) {
+                        if (Test-JsonConfigFile -Path $effConfig) {
+                            Write-InstallWarnLog "existing config $effConfig is JSON; cannot inherit token automatically, generating a new random token"
+                        } else {
+                            $existingLines = [System.IO.File]::ReadAllLines($effConfig, [System.Text.Encoding]::UTF8)
+                            $oldTok = Get-ConfigKvValue -Lines $existingLines -Key 'token'
+                            if (-not [string]::IsNullOrEmpty($oldTok)) {
+                                $cfgValues['token'] = $oldTok
+                                Write-InstallLog "reusing existing token from $effConfig"
+                            }
+                        }
+                    }
+                    $configBackupPath = Invoke-BackupConfig -Path $effConfig
+                    Protect-ExistingConfigBackups -ConfigPath $effConfig
+                }
+                if ([string]::IsNullOrEmpty($cfgValues['token'])) {
+                    $generatedToken = Get-RandomToken
+                    $cfgValues['token'] = $generatedToken
+                }
+                $entries = [ordered]@{}
+                foreach ($key in $cfgValues.Keys) {
+                    $entries[$key] = $cfgValues[$key]
+                }
+                $configModified = $true
+                Write-OpsletConfig -Path $effConfig -Entries $entries -ServiceAccountSid $svcAccountSid
+                $configAction = 'written'
+                Write-InstallLog "wrote config file $effConfig"
+            }
+
+            if ($effService) {
+                $serviceScmModified = $true
+                Invoke-RegisterAgentService -ServiceName $effServiceName -AgentExePath $agentPath -ConfigPath $effConfig -RequireRunning $serviceWasRunning
+            }
+        }
+    } catch {
+        $installErr = $_
+        Write-InstallWarnLog "installation failed ($($installErr.Exception.Message)); rolling back changes"
+
+        if ($effService -and $serviceScmModified) {
+            try {
+                Invoke-StopOpsletServiceAndProcess -ServiceName $effServiceName -AgentExePath $agentPath -TouchService $true
+            } catch {
+                Write-InstallWarnLog "failed to stop Windows Service '${effServiceName}' before rollback: $($_.Exception.Message)"
+            }
+        }
+
+        if ($agentModified) {
+            try {
+                if ($agentHadExisting -and (Test-Path -LiteralPath $agentRollbackPath -PathType Leaf)) {
+                    Invoke-CopyFileWithRetry -SourcePath $agentRollbackPath -DestinationPath $agentPath
+                    Write-InstallWarnLog "restored previous agent binary to $agentPath"
+                } elseif (-not $agentHadExisting -and (Test-Path -LiteralPath $agentPath -PathType Leaf)) {
+                    Remove-Item -LiteralPath $agentPath -Force -ErrorAction SilentlyContinue
+                    Write-InstallWarnLog "removed partially installed agent binary $agentPath"
+                }
+            } catch {
+                Write-InstallWarnLog "failed to roll back ${agentPath}: $($_.Exception.Message)"
+            }
+        }
+
+        if ($cliModified) {
+            try {
+                if ($cliHadExisting -and (Test-Path -LiteralPath $cliRollbackPath -PathType Leaf)) {
+                    Invoke-CopyFileWithRetry -SourcePath $cliRollbackPath -DestinationPath $cliPath
+                    Write-InstallWarnLog "restored previous CLI binary to $cliPath"
+                } elseif (-not $cliHadExisting -and (Test-Path -LiteralPath $cliPath -PathType Leaf)) {
+                    Remove-Item -LiteralPath $cliPath -Force -ErrorAction SilentlyContinue
+                    Write-InstallWarnLog "removed partially installed CLI binary $cliPath"
+                }
+            } catch {
+                Write-InstallWarnLog "failed to roll back ${cliPath}: $($_.Exception.Message)"
+            }
+        }
+
+        if ($configModified) {
+            try {
+                if ($configHadExisting -and -not [string]::IsNullOrEmpty($configBackupPath) -and (Test-Path -LiteralPath $configBackupPath -PathType Leaf)) {
+                    Invoke-CopyFileWithRetry -SourcePath $configBackupPath -DestinationPath $effConfig
+                    Protect-OpsletFileAcl -Path $effConfig -ServiceAccountSid $svcAccountSid
+                    Write-InstallWarnLog "restored previous config to $effConfig from $configBackupPath"
+                } elseif (-not $configHadExisting -and (Test-Path -LiteralPath $effConfig -PathType Leaf)) {
+                    Remove-Item -LiteralPath $effConfig -Force -ErrorAction SilentlyContinue
+                    Write-InstallWarnLog "removed newly created config $effConfig"
+                }
+            } catch {
+                Write-InstallWarnLog "failed to roll back config ${effConfig}: $($_.Exception.Message)"
+            }
+        }
+
+        if ($effService -and $serviceScmModified) {
+            try {
+                if (-not $serviceHadExisting) {
+                    $rbSvc = Get-OpsletService -Name $effServiceName
+                    if ($null -ne $rbSvc) {
+                        $rbSvc.Dispose()
+                        $delRes = Invoke-ScCommand -Arguments "delete $effServiceName"
+                        if ($delRes.ExitCode -eq 0) {
+                            Write-InstallWarnLog "removed partially registered Windows Service '$effServiceName'"
+                        } else {
+                            Write-InstallWarnLog "failed to remove partially registered Windows Service '$effServiceName' (exit $($delRes.ExitCode))"
+                        }
+                    }
+                } elseif (-not [string]::IsNullOrEmpty($servicePrevImagePath)) {
+                    $prevEscapedBinPath = ConvertTo-Win32ArgString -Value $servicePrevImagePath
+                    $cfgRes = Invoke-ScCommand -Arguments "config $effServiceName binPath= $prevEscapedBinPath"
+                    if ($cfgRes.ExitCode -eq 0) {
+                        Write-InstallWarnLog "restored previous binPath for Windows Service '$effServiceName'"
+                    } else {
+                        Write-InstallWarnLog "failed to restore previous binPath for Windows Service '$effServiceName' (exit $($cfgRes.ExitCode))"
+                    }
+                }
+            } catch {
+                Write-InstallWarnLog "failed to roll back Windows Service '${effServiceName}': $($_.Exception.Message)"
+            }
+        }
+
+        if ($serviceStopped -and $serviceWasRunning) {
+            try {
+                Write-InstallWarnLog "attempting to restart Windows Service '$effServiceName' after rollback"
+                $rollbackExePath = Get-ServiceExecutablePath -Name $effServiceName -FallbackPath $agentPath
+                $null = Invoke-StartOpsletService -ServiceName $effServiceName -AgentExePath $rollbackExePath -ConfigPath $effConfig
+            } catch {
+                Write-InstallWarnLog "failed to restart Windows Service '${effServiceName}' after rollback: $($_.Exception.Message)"
+            }
+        }
+
+        throw $installErr
+    }
 } finally {
-    if (Test-Path -Path $tmpDir) {
-        Remove-Item -Path $tmpDir -Recurse -Force -ErrorAction SilentlyContinue
+    if (Test-Path -LiteralPath $tmpDir) {
+        Remove-Item -LiteralPath $tmpDir -Recurse -Force -ErrorAction SilentlyContinue
     }
 }
 

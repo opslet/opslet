@@ -17,6 +17,10 @@ TAB="$(printf '\t')"
 UTF8_BOM="$(printf '\357\273\277')"
 
 TMP_DIR=""
+CFG_OWNER_SPEC=""
+CFG_DIR_OWNER_SPEC=""
+CFG_FILE_MODE="0600"
+CFG_DIR_MODE="0700"
 
 log_info() {
     printf '[opslet-install] %s\n' "$1"
@@ -154,6 +158,41 @@ check_non_empty() {
     fi
 }
 
+validate_http_url() {
+    _vu_name="$1"
+    _vu_val="$2"
+    _vu_lc="$(to_lower "$_vu_val")"
+    case "$_vu_lc" in
+        http://?*|https://?*) ;;
+        *)
+            die "invalid ${_vu_name}: '${_vu_val}' (must start with http:// or https://)"
+            ;;
+    esac
+    case "$_vu_lc" in
+        http:///*|https:///*|*[[:space:]]*|*\?*|*\#*)
+            die "invalid ${_vu_name}: '${_vu_val}' (must be an http/https URL without whitespace, query, or fragment)"
+            ;;
+    esac
+    _vu_rest="${_vu_lc#*://}"
+    _vu_host="${_vu_rest%%/*}"
+    if [ -z "$_vu_host" ]; then
+        die "invalid ${_vu_name}: '${_vu_val}' (missing host)"
+    fi
+}
+
+validate_version_tag() {
+    _vv_name="$1"
+    _vv_val="$2"
+    if [ -z "$_vv_val" ]; then
+        die "${_vv_name} must not be empty"
+    fi
+    case "$_vv_val" in
+        *[!A-Za-z0-9._+-]*|.*|-*|*..*)
+            die "invalid ${_vv_name}: '${_vv_val}' (allowed: A-Za-z0-9._+-; must not start with '.' or '-' or contain '..')"
+            ;;
+    esac
+}
+
 validate_identifier() {
     _vi_name="$1"
     _vi_val="$2"
@@ -223,7 +262,7 @@ posix_quote() {
 }
 
 systemd_quote() {
-    printf '"%s"' "$(printf '%s' "$1" | sed 's/\\/\\\\/g; s/"/\\"/g; s/%/%%/g')"
+    printf '"%s"' "$(printf '%s' "$1" | sed 's/\\/\\\\/g; s/"/\\"/g; s/%/%%/g; s/\$/$$/g')"
 }
 
 detect_platform() {
@@ -343,21 +382,21 @@ download_file() {
         if [ "$INSECURE" = "1" ]; then
             set -- "$@" -k
         fi
-        curl "$@" -o "$_df_dst" "$_df_url" \
+        curl "$@" -o "$_df_dst" -- "$_df_url" \
             || die "failed to download ${_df_url} (check network or set https_proxy, or use --base-url <mirror> / --archive <path>)"
     elif [ "$DOWNLOADER" = "uclient-fetch" ]; then
         set -- -q -T 30
         if [ "$INSECURE" = "1" ]; then
             set -- "$@" --no-check-certificate
         fi
-        uclient-fetch "$@" -O "$_df_dst" "$_df_url" \
+        uclient-fetch "$@" -O "$_df_dst" -- "$_df_url" \
             || die "failed to download ${_df_url} (check network or set https_proxy, or use --base-url <mirror> / --archive <path>)"
     elif [ "$DOWNLOADER" = "wget" ]; then
         set -- -q -T 30
         if [ "$INSECURE" = "1" ]; then
             set -- "$@" --no-check-certificate
         fi
-        wget "$@" -O "$_df_dst" "$_df_url" \
+        wget "$@" -O "$_df_dst" -- "$_df_url" \
             || die "failed to download ${_df_url} (check network or set https_proxy, or use --base-url <mirror> / --archive <path>)"
     else
         die "none of curl, uclient-fetch, or wget is available; install one or use --archive for offline installation"
@@ -388,30 +427,30 @@ resolve_latest_version() {
         if [ "$INSECURE" = "1" ]; then
             set -- "$@" -k
         fi
-        _rl_final="$(curl "$@" -o /dev/null -w '%{url_effective}' "$_rl_latest_url" 2>/dev/null || true)"
+        _rl_final="$(curl "$@" -o /dev/null -w '%{url_effective}' -- "$_rl_latest_url" 2>/dev/null || true)"
         _rl_ver="$(extract_tag_from_url "$_rl_final")"
         if [ -z "$_rl_ver" ]; then
-            _rl_ver="$(curl "$@" "$_rl_latest_url" 2>/dev/null | sed -n 's|.*/releases/tag/\([^"'\''/?#&<>[:space:]]*\).*|\1|p' | head -n 1 || true)"
+            _rl_ver="$(curl "$@" -- "$_rl_latest_url" 2>/dev/null | sed -n 's|.*/releases/tag/\([^"'\''/?#&<>[:space:]]*\).*|\1|p' | head -n 1 || true)"
         fi
     elif [ "$DOWNLOADER" = "uclient-fetch" ]; then
         set -- -T 30
         if [ "$INSECURE" = "1" ]; then
             set -- "$@" --no-check-certificate
         fi
-        _rl_final="$(uclient-fetch "$@" -O /dev/null "$_rl_latest_url" 2>&1 | sed -n 's/^Redirected to \([^[:space:]]*\).*/\1/p' | tr -d '\r' | tail -n 1 || true)"
+        _rl_final="$(uclient-fetch "$@" -O /dev/null -- "$_rl_latest_url" 2>&1 | sed -n 's/^Redirected to \([^[:space:]]*\).*/\1/p' | tr -d '\r' | tail -n 1 || true)"
         _rl_ver="$(extract_tag_from_url "$_rl_final")"
         if [ -z "$_rl_ver" ]; then
-            _rl_ver="$(uclient-fetch -q "$@" -O - "$_rl_latest_url" 2>/dev/null | sed -n 's|.*/releases/tag/\([^"'\''/?#&<>[:space:]]*\).*|\1|p' | head -n 1 || true)"
+            _rl_ver="$(uclient-fetch -q "$@" -O - -- "$_rl_latest_url" 2>/dev/null | sed -n 's|.*/releases/tag/\([^"'\''/?#&<>[:space:]]*\).*|\1|p' | head -n 1 || true)"
         fi
     elif [ "$DOWNLOADER" = "wget" ]; then
         set -- -T 30
         if [ "$INSECURE" = "1" ]; then
             set -- "$@" --no-check-certificate
         fi
-        _rl_final="$(wget -qS "$@" --spider "$_rl_latest_url" 2>&1 | sed -n 's/^[[:space:]]*[Ll]ocation:[[:space:]]*//p' | tr -d '\r' | tail -n 1 || true)"
+        _rl_final="$(wget -qS "$@" --spider -- "$_rl_latest_url" 2>&1 | sed -n 's/^[[:space:]]*[Ll]ocation:[[:space:]]*//p' | tr -d '\r' | tail -n 1 || true)"
         _rl_ver="$(extract_tag_from_url "$_rl_final")"
         if [ -z "$_rl_ver" ]; then
-            _rl_ver="$(wget -q "$@" -O - "$_rl_latest_url" 2>/dev/null | sed -n 's|.*/releases/tag/\([^"'\''/?#&<>[:space:]]*\).*|\1|p' | head -n 1 || true)"
+            _rl_ver="$(wget -q "$@" -O - -- "$_rl_latest_url" 2>/dev/null | sed -n 's|.*/releases/tag/\([^"'\''/?#&<>[:space:]]*\).*|\1|p' | head -n 1 || true)"
         fi
     else
         die "none of curl, uclient-fetch, or wget is available; install one or use --archive for offline installation"
@@ -561,21 +600,226 @@ extract_kv_value() {
     printf '%s' "$_ek_found"
 }
 
+is_default_config_dir() {
+    _id_dir="$1"
+    while [ "$_id_dir" != "/" ] && [ "${_id_dir%/}" != "$_id_dir" ]; do
+        _id_dir="${_id_dir%/}"
+    done
+    [ "$_id_dir" = "/etc/opslet" ]
+}
+
+get_file_uid_gid() {
+    _gf_path="$1"
+    if [ ! -e "$_gf_path" ]; then
+        return 1
+    fi
+    case "$_gf_path" in
+        -*) _gf_path="./${_gf_path}" ;;
+    esac
+    if _gf_out="$(stat -c '%u:%g' "$_gf_path" 2>/dev/null)" && [ -n "$_gf_out" ]; then
+        case "$_gf_out" in
+            [0-9]*:[0-9]*)
+                printf '%s' "$_gf_out"
+                return 0
+                ;;
+        esac
+    fi
+    if _gf_out="$(stat -f '%u:%g' "$_gf_path" 2>/dev/null)" && [ -n "$_gf_out" ]; then
+        case "$_gf_out" in
+            [0-9]*:[0-9]*)
+                printf '%s' "$_gf_out"
+                return 0
+                ;;
+        esac
+    fi
+    # POSIX fallback when stat is unavailable (POSIX find has no portable -printf).
+    # shellcheck disable=SC2012
+    _gf_out="$(ls -ldn "$_gf_path" 2>/dev/null | awk '{print $3 ":" $4}' || true)"
+    case "$_gf_out" in
+        [0-9]*:[0-9]*)
+            printf '%s' "$_gf_out"
+            return 0
+            ;;
+    esac
+    return 1
+}
+
+detect_systemd_unit_group() {
+    _du_unit="/etc/systemd/system/${SERVICE_NAME}.service"
+    if [ "$INIT_SYSTEM" != "systemd" ] || [ ! -r "$_du_unit" ]; then
+        return 1
+    fi
+    _du_user="$(sed -n 's/^[[:space:]]*User[[:space:]]*=[[:space:]]*//p' "$_du_unit" | tail -n 1 | tr -d ' \t\r')"
+    _du_group="$(sed -n 's/^[[:space:]]*Group[[:space:]]*=[[:space:]]*//p' "$_du_unit" | tail -n 1 | tr -d ' \t\r')"
+    if [ -n "$_du_group" ] && [ "$_du_group" != "root" ] && [ "$_du_group" != "0" ]; then
+        printf '%s' "$_du_group"
+        return 0
+    fi
+    if [ -n "$_du_user" ] && [ "$_du_user" != "root" ] && [ "$_du_user" != "0" ]; then
+        _du_g="$(id -gn "$_du_user" 2>/dev/null || true)"
+        if [ -n "$_du_g" ] && [ "$_du_g" != "root" ] && [ "$_du_g" != "0" ]; then
+            printf '%s' "$_du_g"
+            return 0
+        fi
+    fi
+    return 1
+}
+
+resolve_existing_config_ownership() {
+    _re_path="$1"
+    CFG_OWNER_SPEC="0:0"
+    CFG_DIR_OWNER_SPEC="0:0"
+    CFG_FILE_MODE="0600"
+    CFG_DIR_MODE="0700"
+
+    if _re_ug="$(get_file_uid_gid "$_re_path")"; then
+        _re_uid="${_re_ug%%:*}"
+        _re_gid="${_re_ug#*:}"
+        if [ "$_re_uid" = "0" ] && [ "$_re_gid" != "0" ]; then
+            CFG_OWNER_SPEC="0:${_re_gid}"
+            CFG_DIR_OWNER_SPEC="0:${_re_gid}"
+            CFG_FILE_MODE="0640"
+            CFG_DIR_MODE="0750"
+            return 0
+        elif [ "$_re_uid" != "0" ]; then
+            CFG_OWNER_SPEC="${_re_uid}:${_re_gid}"
+            CFG_FILE_MODE="0600"
+            if [ "$_re_gid" != "0" ]; then
+                CFG_DIR_OWNER_SPEC="0:${_re_gid}"
+                CFG_DIR_MODE="0750"
+            else
+                CFG_DIR_OWNER_SPEC="${_re_uid}:0"
+                CFG_DIR_MODE="0700"
+            fi
+            return 0
+        fi
+    fi
+
+    if _re_unit_grp="$(detect_systemd_unit_group)"; then
+        CFG_OWNER_SPEC="0:${_re_unit_grp}"
+        CFG_DIR_OWNER_SPEC="0:${_re_unit_grp}"
+        CFG_FILE_MODE="0640"
+        CFG_DIR_MODE="0750"
+    fi
+}
+
+resolve_config_ownership() {
+    _rc_mode="$1"
+    _rc_path="$2"
+
+    CFG_OWNER_SPEC=""
+    CFG_DIR_OWNER_SPEC=""
+    CFG_FILE_MODE="0600"
+    CFG_DIR_MODE="0700"
+
+    if [ "$(id -u)" -ne 0 ]; then
+        return 0
+    fi
+
+    if [ "$_rc_mode" = "install" ] && [ "$MANAGE_SERVICE" = "1" ] && [ "$INIT_SYSTEM" = "systemd" ]; then
+        if [ "$SERVICE_USER" != "root" ]; then
+            CFG_OWNER_SPEC="0:${SERVICE_GROUP}"
+            CFG_DIR_OWNER_SPEC="0:${SERVICE_GROUP}"
+            CFG_FILE_MODE="0640"
+            CFG_DIR_MODE="0750"
+        else
+            CFG_OWNER_SPEC="0:0"
+            CFG_DIR_OWNER_SPEC="0:0"
+            CFG_FILE_MODE="0600"
+            CFG_DIR_MODE="0700"
+        fi
+        return 0
+    fi
+
+    if [ -f "$_rc_path" ] && [ ! -L "$_rc_path" ]; then
+        resolve_existing_config_ownership "$_rc_path"
+    else
+        CFG_OWNER_SPEC="0:0"
+        CFG_DIR_OWNER_SPEC="0:0"
+        CFG_FILE_MODE="0600"
+        CFG_DIR_MODE="0700"
+    fi
+}
+
+ensure_config_dir() {
+    _ed_dir="$1"
+    _ed_created="0"
+    if [ ! -d "$_ed_dir" ]; then
+        _ed_parent="$(dirname "$_ed_dir")"
+        if [ -d "$_ed_parent" ]; then
+            (umask 077 && mkdir "$_ed_dir")
+        else
+            mkdir -p "$_ed_dir"
+        fi
+        _ed_created="1"
+    fi
+    if [ "$_ed_created" = "1" ] || is_default_config_dir "$_ed_dir"; then
+        if [ ! -L "$_ed_dir" ]; then
+            if [ -n "$CFG_DIR_OWNER_SPEC" ]; then
+                chown "$CFG_DIR_OWNER_SPEC" "$_ed_dir" || die "failed to set ownership on directory ${_ed_dir}"
+            fi
+            chmod "$CFG_DIR_MODE" "$_ed_dir" || die "failed to set permissions on directory ${_ed_dir}"
+        fi
+    fi
+}
+
+harden_backup_file() {
+    _hb_path="$1"
+    if [ ! -f "$_hb_path" ] || [ -L "$_hb_path" ]; then
+        return 0
+    fi
+    if [ "$(id -u)" -eq 0 ]; then
+        chown 0:0 "$_hb_path" || die "failed to set ownership on backup ${_hb_path}"
+    fi
+    chmod 0600 "$_hb_path" || die "failed to set permissions on backup ${_hb_path}"
+}
+
+harden_existing_backups() {
+    _heb_cfg="$1"
+    for _heb_bak in "${_heb_cfg}.bak."*; do
+        if [ -f "$_heb_bak" ] && [ ! -L "$_heb_bak" ]; then
+            harden_backup_file "$_heb_bak"
+        fi
+    done
+}
+
+harden_existing_config() {
+    _hc_path="$1"
+    _hc_dir="$(dirname "$_hc_path")"
+    if [ -d "$_hc_dir" ] && [ ! -L "$_hc_dir" ] && is_default_config_dir "$_hc_dir"; then
+        if [ -n "$CFG_DIR_OWNER_SPEC" ]; then
+            chown "$CFG_DIR_OWNER_SPEC" "$_hc_dir" || die "failed to set ownership on directory ${_hc_dir}"
+        fi
+        chmod "$CFG_DIR_MODE" "$_hc_dir" || die "failed to set permissions on directory ${_hc_dir}"
+    fi
+    if [ -f "$_hc_path" ] && [ ! -L "$_hc_path" ]; then
+        chmod 0600 "$_hc_path" || die "failed to set permissions on configuration file ${_hc_path}"
+        if [ -n "$CFG_OWNER_SPEC" ]; then
+            chown "$CFG_OWNER_SPEC" "$_hc_path" || die "failed to set ownership on configuration file ${_hc_path}"
+        fi
+        if [ "$CFG_FILE_MODE" != "0600" ]; then
+            chmod "$CFG_FILE_MODE" "$_hc_path" || die "failed to set permissions on configuration file ${_hc_path}"
+        fi
+    fi
+    harden_existing_backups "$_hc_path"
+}
+
 backup_config_file() {
     _bc_src="$1"
     _bc_base="${_bc_src}.bak.$(date +%Y%m%d%H%M%S)"
     _bc_idx="0"
     BACKUP_PATH="$_bc_base"
     while true; do
-        if (set -C; cat "$_bc_src" > "$BACKUP_PATH") 2>/dev/null; then
+        if (umask 077 && set -C && cat "$_bc_src" > "$BACKUP_PATH") 2>/dev/null; then
             break
         fi
-        if [ ! -e "$BACKUP_PATH" ]; then
+        if [ ! -e "$BACKUP_PATH" ] && [ ! -L "$BACKUP_PATH" ]; then
             die "failed to create config backup ${BACKUP_PATH}"
         fi
         _bc_idx=$((_bc_idx + 1))
         BACKUP_PATH="${_bc_base}.${_bc_idx}"
     done
+    harden_backup_file "$BACKUP_PATH"
     log_info "backed up existing config to ${BACKUP_PATH}"
 }
 
@@ -605,7 +849,17 @@ ensure_service_user() {
             useradd --system --user-group --no-create-home --shell "$_eu_nologin" "$_eu_user" \
                 || die "failed to create user '${_eu_user}'"
         elif command -v adduser >/dev/null 2>&1; then
-            adduser -S -H -D -s "$_eu_nologin" "$_eu_user" || die "failed to create user '${_eu_user}'"
+            _eu_adduser_help="$(adduser --help 2>&1 || true)"
+            case "$_eu_adduser_help" in
+                *--system*--group*|*--group*--system*)
+                    adduser --system --group --no-create-home --shell "$_eu_nologin" "$_eu_user" \
+                        || die "failed to create user '${_eu_user}'"
+                    ;;
+                *)
+                    adduser -S -H -D -s "$_eu_nologin" "$_eu_user" \
+                        || die "failed to create user '${_eu_user}'"
+                    ;;
+            esac
         else
             die "user '${_eu_user}' does not exist and neither useradd nor adduser is available"
         fi
@@ -647,22 +901,30 @@ stage_and_replace_config() {
     _sr_path="$2"
     _sr_dir="$(dirname "$_sr_path")"
 
-    if [ ! -d "$_sr_dir" ]; then
-        mkdir -p "$_sr_dir"
-    fi
+    ensure_config_dir "$_sr_dir"
 
     _sr_idx="0"
     _sr_stage="${_sr_path}.tmp.$$"
     while true; do
-        if (set -C; cat "$_sr_src_tmp" > "$_sr_stage") 2>/dev/null; then
+        if (umask 077 && set -C && cat "$_sr_src_tmp" > "$_sr_stage") 2>/dev/null; then
             break
         fi
-        if [ ! -e "$_sr_stage" ]; then
+        if [ ! -e "$_sr_stage" ] && [ ! -L "$_sr_stage" ]; then
             die "failed to stage configuration file ${_sr_path}"
         fi
         _sr_idx=$((_sr_idx + 1))
         _sr_stage="${_sr_path}.tmp.$$.${_sr_idx}"
     done
+    if [ -n "$CFG_OWNER_SPEC" ]; then
+        if ! chown "$CFG_OWNER_SPEC" "$_sr_stage"; then
+            rm -f "$_sr_stage"
+            die "failed to set ownership on configuration file ${_sr_path}"
+        fi
+    fi
+    if ! chmod "$CFG_FILE_MODE" "$_sr_stage"; then
+        rm -f "$_sr_stage"
+        die "failed to set permissions on configuration file ${_sr_path}"
+    fi
     if ! mv -f "$_sr_stage" "$_sr_path"; then
         rm -f "$_sr_stage"
         die "failed to write configuration file ${_sr_path}"
@@ -673,7 +935,7 @@ write_config_file() {
     _wc_path="$1"
     _wc_tmp="${TMP_DIR}/opslet.conf.new"
 
-    printf '# Generated by opslet install.sh\n' > "$_wc_tmp"
+    (umask 077 && printf '# Generated by opslet install.sh\n' > "$_wc_tmp")
     append_kv_line "node_id" "$CFG_NODE_ID" "$_wc_tmp"
     append_kv_line "token" "$CFG_TOKEN" "$_wc_tmp"
     append_kv_line "listen" "$CFG_LISTEN" "$_wc_tmp"
@@ -934,8 +1196,9 @@ do_update_config() {
     fi
 
     TMP_DIR="$(mktemp -d 2>/dev/null || mktemp -d /tmp/opslet-install.XXXXXX)"
+    chmod 0700 "$TMP_DIR"
     _mc_tmp="${TMP_DIR}/opslet.conf.merged"
-    : > "$_mc_tmp"
+    (umask 077 && : > "$_mc_tmp")
 
     _mc_seen=","
     _mc_line_no="0"
@@ -995,7 +1258,9 @@ do_update_config() {
         die "resulting configuration has no token; opslet requires a non-empty token"
     fi
 
+    resolve_config_ownership "update" "$CONFIG_PATH"
     backup_config_file "$CONFIG_PATH"
+    harden_existing_backups "$CONFIG_PATH"
     stage_and_replace_config "$_mc_tmp" "$CONFIG_PATH"
     log_info "updated config file ${CONFIG_PATH}"
 
@@ -1623,10 +1888,14 @@ fi
 detect_platform
 
 check_non_empty "--version" "$VERSION"
-BASE_URL="${BASE_URL%/}"
+while [ "${BASE_URL%/}" != "$BASE_URL" ]; do
+    BASE_URL="${BASE_URL%/}"
+done
 check_non_empty "--base-url" "$BASE_URL"
 check_no_crlf "--version" "$VERSION"
+validate_version_tag "--version" "$VERSION"
 check_no_crlf "--base-url" "$BASE_URL"
+validate_http_url "--base-url" "$BASE_URL"
 check_no_crlf "--archive" "$ARCHIVE_PATH"
 
 TLS_VARIANT="$(to_lower "$TLS_VARIANT")"
@@ -1711,6 +1980,7 @@ fi
 # --- Obtain and verify release archive ---
 
 TMP_DIR="$(mktemp -d 2>/dev/null || mktemp -d /tmp/opslet-install.XXXXXX)"
+chmod 0700 "$TMP_DIR"
 EXTRACT_DIR="${TMP_DIR}/extract"
 mkdir -p "$EXTRACT_DIR"
 
@@ -1730,6 +2000,7 @@ else
     else
         RESOLVED_VERSION="$VERSION"
     fi
+    validate_version_tag "resolved version" "$RESOLVED_VERSION"
     ARCHIVE_NAME="opslet-${RESOLVED_VERSION}-${TARGET_OS}-${TARGET_ARCH}.tar.gz"
     ARCHIVE_URL="${BASE_URL}/download/${RESOLVED_VERSION}/${ARCHIVE_NAME}"
     SUMS_URL="${BASE_URL}/download/${RESOLVED_VERSION}/SHA256SUMS.txt"
@@ -1778,9 +2049,13 @@ if [ "$INSTALL_AGENT" = "1" ]; then
     if [ "$MANAGE_SERVICE" = "1" ] && [ "$INIT_SYSTEM" = "systemd" ]; then
         ensure_service_user "$SERVICE_USER"
     fi
+    resolve_config_ownership "install" "$CONFIG_PATH"
 
     if [ -f "$CONFIG_PATH" ] && [ "$FORCE_CONFIG" != "1" ]; then
         CONFIG_ACTION="preserved"
+        if [ "$(id -u)" -eq 0 ] || [ -w "$CONFIG_PATH" ]; then
+            harden_existing_config "$CONFIG_PATH"
+        fi
         log_info "preserving existing config file ${CONFIG_PATH} (pass --update-config or --force-config to modify)"
     else
         if [ -f "$CONFIG_PATH" ]; then
@@ -1796,6 +2071,7 @@ if [ "$INSTALL_AGENT" = "1" ]; then
                 fi
             fi
             backup_config_file "$CONFIG_PATH"
+            harden_existing_backups "$CONFIG_PATH"
         fi
         if [ -z "$CFG_TOKEN" ]; then
             GENERATED_TOKEN="$(generate_random_token)"
