@@ -61,6 +61,7 @@
 #ifdef _WIN32
 #define WIN_LISTEN_RETRY_TOTAL_MS       5000ULL
 #define WIN_LISTEN_RETRY_STEP_MS        200u
+#define WIN_CTRL_SHUTDOWN_WAIT_MS       5000u
 #endif
 
 /* Startup-cached canonical executable path (independent of g_rl so agent_run_core
@@ -69,6 +70,8 @@ static char g_saved_exe_path[1024];
 
 #ifdef _WIN32
 static volatile LONG g_running = 1;
+static HANDLE g_shutdown_done_event = NULL;
+static bool g_ctrl_handler_installed = false;
 #else
 static volatile sig_atomic_t g_running = 1;
 static volatile sig_atomic_t g_sighup_pending = 0;
@@ -154,7 +157,49 @@ static void signal_handler(int signo) {
     agent_request_stop();
 }
 
-#ifndef _WIN32
+#ifdef _WIN32
+/* Handle Win32 console control events in foreground mode (service mode enters
+ * win_service_run() directly and never installs this handler). */
+static BOOL WINAPI console_ctrl_handler(DWORD ctrl_type) {
+    switch (ctrl_type) {
+        case CTRL_C_EVENT:
+        case CTRL_BREAK_EVENT:
+            agent_request_stop();
+            return TRUE;
+
+        case CTRL_CLOSE_EVENT:
+        case CTRL_LOGOFF_EVENT:
+        case CTRL_SHUTDOWN_EVENT: {
+            HANDLE done_ev = g_shutdown_done_event;
+            agent_request_stop();
+            /* For close/logoff/shutdown, Windows terminates the process as soon
+             * as the handler returns; wait for main() to finish graceful teardown. */
+            if (done_ev != NULL) {
+                (void) WaitForSingleObject(done_ev, (DWORD) WIN_CTRL_SHUTDOWN_WAIT_MS);
+            }
+            return TRUE;
+        }
+
+        default:
+            return FALSE;
+    }
+}
+
+static void uninstall_signal_handlers(void) {
+    if (g_shutdown_done_event != NULL) {
+        /* Signal BEFORE SetConsoleCtrlHandler(..., FALSE): Windows holds its
+         * internal console handler lock while invoking console_ctrl_handler(),
+         * so removing the handler first would deadlock against an in-flight
+         * close/logoff/shutdown wait. Keep the handle open until process exit
+         * so a concurrent handler thread never waits on a closed handle. */
+        (void) SetEvent(g_shutdown_done_event);
+    }
+    if (g_ctrl_handler_installed) {
+        (void) SetConsoleCtrlHandler(console_ctrl_handler, FALSE);
+        g_ctrl_handler_installed = false;
+    }
+}
+#else
 static void sighup_handler(int signo) {
     (void) signo;
     g_sighup_pending = 1;
@@ -165,6 +210,12 @@ static void install_signal_handlers(void) {
 #ifdef _WIN32
     (void) signal(SIGINT, signal_handler);
     (void) signal(SIGTERM, signal_handler);
+    if (g_shutdown_done_event == NULL) {
+        g_shutdown_done_event = CreateEventW(NULL, TRUE, FALSE, NULL);
+    }
+    if (SetConsoleCtrlHandler(console_ctrl_handler, TRUE)) {
+        g_ctrl_handler_installed = true;
+    }
 #else
     struct sigaction sa;
     memset(&sa, 0, sizeof(sa));
@@ -1449,5 +1500,8 @@ int main(int argc, char **argv) {
     install_signal_handlers();
     exit_code = agent_run_core(saved_argc, saved_argv, NULL, NULL, NULL);
     pal_args_utf8_free(saved_argc, saved_argv);
+#ifdef _WIN32
+    uninstall_signal_handlers();
+#endif
     return exit_code;
 }
