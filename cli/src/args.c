@@ -272,12 +272,170 @@ static bool match_opt_val(const char *arg, const char *short_opt, const char *lo
     return false;
 }
 
+typedef enum {
+    COPT_STR = 0,
+    COPT_PROTO,
+    COPT_TIMEOUT,
+    COPT_BOOL,
+    COPT_LOG_LEVEL,
+} cli_opt_kind_t;
+
+enum {
+    COPT_F_WIPE_SECRET = 1u << 0,
+    COPT_F_MQTT_ONLY   = 1u << 1,
+};
+
+typedef struct {
+    char     cfg_key[14];
+    char     short_opt;
+    uint8_t  kind;
+    uint16_t offset;
+    uint16_t cap;
+    uint16_t flag_offset;
+    uint8_t  flags;
+} cli_opt_spec_t;
+
+#define COPT_STR_SPEC(sopt, key, field, ovf_field, flg) \
+    { key, (sopt), COPT_STR, \
+      (uint16_t) offsetof(cli_args_t, field), \
+      (uint16_t) sizeof(((cli_args_t *) 0)->field), \
+      (uint16_t) offsetof(cli_args_t, ovf_field), \
+      (flg) }
+
+/* Pointer-free descriptor table (pure .rodata, zero PIE relocations).
+ * Long CLI flag derives from "--" + cfg_key ('_' -> '-');
+ * env var name derives from "OPSLET_" + uppercase(cfg_key). */
+static const cli_opt_spec_t g_cli_opts[] = {
+    COPT_STR_SPEC('H', "host", host, host_overflow, COPT_F_WIPE_SECRET),
+    COPT_STR_SPEC('t', "token", token, token_overflow, COPT_F_WIPE_SECRET),
+    { "proto", '\0', COPT_PROTO,
+      (uint16_t) offsetof(cli_args_t, proto), 0u,
+      (uint16_t) offsetof(cli_args_t, proto_env_invalid), 0u },
+    { "timeout", '\0', COPT_TIMEOUT,
+      (uint16_t) offsetof(cli_args_t, timeout_sec), 0u,
+      (uint16_t) offsetof(cli_args_t, timeout_env_invalid), 0u },
+    COPT_STR_SPEC('\0', "tls_ca", tls_ca, tls_ca_overflow, 0u),
+    COPT_STR_SPEC('\0', "tls_cert", tls_cert, tls_cert_overflow, 0u),
+    COPT_STR_SPEC('\0', "tls_key", tls_key, tls_key_overflow, 0u),
+    COPT_STR_SPEC('n', "node_id", node_id, node_id_overflow, COPT_F_MQTT_ONLY),
+    COPT_STR_SPEC('\0', "mqtt_prefix", mqtt_prefix, mqtt_prefix_overflow, COPT_F_MQTT_ONLY),
+    COPT_STR_SPEC('\0', "mqtt_user", mqtt_user, mqtt_user_overflow, COPT_F_MQTT_ONLY),
+    COPT_STR_SPEC('\0', "mqtt_pass", mqtt_pass, mqtt_pass_overflow,
+                  (uint8_t) (COPT_F_WIPE_SECRET | COPT_F_MQTT_ONLY)),
+    { "tls_insecure", '\0', COPT_BOOL,
+      (uint16_t) offsetof(cli_args_t, tls_insecure), 0u, 0u, 0u },
+    { "encrypt", '\0', COPT_BOOL,
+      (uint16_t) offsetof(cli_args_t, encrypt), 0u, 0u, 0u },
+    COPT_STR_SPEC('\0', "dns", dns_server, dns_overflow, 0u),
+    { "log_level", '\0', COPT_LOG_LEVEL,
+      0u, 0u, (uint16_t) offsetof(cli_args_t, log_level_env_invalid), 0u },
+};
+
+#define CLI_OPT_COUNT (sizeof(g_cli_opts) / sizeof(g_cli_opts[0]))
+
+static void cli_fmt_long_opt(const char *cfg_key, char out[20]) {
+    size_t i;
+    out[0] = '-';
+    out[1] = '-';
+    for (i = 0u; i + 3u < 20u && cfg_key[i] != '\0'; i++) {
+        out[2u + i] = (cfg_key[i] == '_') ? '-' : cfg_key[i];
+    }
+    out[2u + i] = '\0';
+}
+
+static void cli_fmt_label(const cli_opt_spec_t *spec, const char *long_opt, char out[24]) {
+    if (spec->short_opt != '\0') {
+        (void) opslet_snprintf(out, 24u, "-%c/%s", spec->short_opt, long_opt);
+    } else {
+        (void) opslet_str_copy(out, 24u, long_opt);
+    }
+}
+
+static void cli_fmt_env_name(const char *cfg_key, char out[24]) {
+    static const char k_pfx[] = "OPSLET_";
+    size_t i;
+    memcpy(out, k_pfx, sizeof(k_pfx) - 1u);
+    for (i = 0u; i + sizeof(k_pfx) < 24u && cfg_key[i] != '\0'; i++) {
+        char c = cfg_key[i];
+        out[sizeof(k_pfx) - 1u + i] = (c >= 'a' && c <= 'z') ? (char) (c - 'a' + 'A') : c;
+    }
+    out[sizeof(k_pfx) - 1u + i] = '\0';
+}
+
+static int apply_cli_opt_value(cli_args_t *args, const cli_opt_spec_t *spec,
+                               const char *val, const char *label, bool from_cli,
+                               char *err_buf, size_t err_cap) {
+    switch ((cli_opt_kind_t) spec->kind) {
+    case COPT_STR:
+        if (copy_cstr_opt((char *) args + spec->offset, spec->cap, val, label,
+                          err_buf, err_cap) != 0) {
+            return -1;
+        }
+        *(bool *) (void *) ((char *) args + spec->flag_offset) = false;
+        return 0;
+    case COPT_PROTO: {
+        cli_proto_t p = CLI_PROTO_AUTO;
+        if (parse_proto_str(val, &p) != 0) {
+            set_errf(err_buf, err_cap, "invalid %s value (expected: auto, http, ws, mqtt)", label);
+            return -1;
+        }
+        args->proto = p;
+        if (from_cli) {
+            args->proto_env_invalid = false;
+        }
+        return 0;
+    }
+    case COPT_TIMEOUT: {
+        uint32_t t = 0u;
+        if (!opslet_parse_u32_cstr(val, &t) || t == 0u || t > 86400u) {
+            set_errf(err_buf, err_cap, "invalid %s value (expected 1..86400 seconds)", label);
+            return -1;
+        }
+        args->timeout_sec = t;
+        if (from_cli) {
+            args->timeout_env_invalid = false;
+        }
+        return 0;
+    }
+    case COPT_BOOL: {
+        bool b = false;
+        if (!opslet_parse_bool_strict(val, &b)) {
+            set_errf(err_buf, err_cap, "invalid %s '%s'", label, val != NULL ? val : "");
+            return -1;
+        }
+        *(bool *) (void *) ((char *) args + spec->offset) = b;
+        return 0;
+    }
+    case COPT_LOG_LEVEL: {
+        opslet_log_level_t lv = OPSLET_LOG_INFO;
+        if (!opslet_log_parse_level(val, &lv)) {
+            if (from_cli) {
+                set_err(err_buf, err_cap,
+                        "invalid --log-level value (expected: off, error, warn, info, debug)");
+            } else {
+                set_errf(err_buf, err_cap, "invalid %s '%s'", label, val != NULL ? val : "");
+            }
+            return -1;
+        }
+        args->log_level = lv;
+        args->log_level_explicit = true;
+        if (from_cli) {
+            args->log_level_env_invalid = false;
+            args->log_level_env_raw[0] = '\0';
+        }
+        return 0;
+    }
+    }
+    return -1;
+}
+
 /* Returns: 1 if consumed as global option, 0 if not a global option, -1 on error */
 static int try_parse_global_opt(cli_args_t *args, int *idx, int argc, char **argv,
                                 char *err_buf, size_t err_cap) {
     const char *arg = argv[*idx];
     const char *val = NULL;
     bool missing = false;
+    size_t i;
 
     if (strcmp(arg, "-h") == 0 || strcmp(arg, "--help") == 0) {
         args->show_help = true;
@@ -298,175 +456,83 @@ static int try_parse_global_opt(cli_args_t *args, int *idx, int argc, char **arg
         args->json_output = true;
         return 1;
     }
-    if (strcmp(arg, "--tls-insecure") == 0) {
-        args->tls_insecure = true;
-        return 1;
-    }
-    if (strcmp(arg, "--encrypt") == 0) {
-        args->encrypt = true;
-        return 1;
-    }
-    if (match_opt_val(arg, "-H", "--host", idx, argc, argv, &val, &missing)) {
-        if (missing) {
-            set_err(err_buf, err_cap, "option -H/--host requires a URL");
-            return -1;
+
+    for (i = 0u; i < CLI_OPT_COUNT; i++) {
+        const cli_opt_spec_t *spec = &g_cli_opts[i];
+        char long_opt[20];
+        char short_opt[3];
+        const char *sopt = NULL;
+
+        cli_fmt_long_opt(spec->cfg_key, long_opt);
+        if (spec->kind == COPT_BOOL) {
+            if (strcmp(arg, long_opt) == 0) {
+                *(bool *) (void *) ((char *) args + spec->offset) = true;
+                return 1;
+            }
+            continue;
         }
-        if (copy_cstr_opt(args->host, sizeof(args->host), val, "-H/--host", err_buf, err_cap) != 0) {
-            return -1;
+        if (spec->short_opt != '\0') {
+            short_opt[0] = '-';
+            short_opt[1] = spec->short_opt;
+            short_opt[2] = '\0';
+            sopt = short_opt;
         }
-        args->host_overflow = false;
-        return 1;
-    }
-    if (match_opt_val(arg, "-t", "--token", idx, argc, argv, &val, &missing)) {
-        if (missing) {
-            set_err(err_buf, err_cap, "option -t/--token requires a value");
-            return -1;
+        if (match_opt_val(arg, sopt, long_opt, idx, argc, argv, &val, &missing)) {
+            char label[24];
+            cli_fmt_label(spec, long_opt, label);
+            if (missing) {
+                switch ((cli_opt_kind_t) spec->kind) {
+                case COPT_PROTO:
+                    set_err(err_buf, err_cap,
+                            "invalid --proto value (expected: auto, http, ws, mqtt)");
+                    break;
+                case COPT_TIMEOUT:
+                    set_err(err_buf, err_cap,
+                            "invalid --timeout value (expected 1..86400 seconds)");
+                    break;
+                case COPT_LOG_LEVEL:
+                    set_err(err_buf, err_cap,
+                            "invalid --log-level value (expected: off, error, warn, info, debug)");
+                    break;
+                default:
+                    set_errf(err_buf, err_cap, "option %s requires a value", label);
+                    break;
+                }
+                return -1;
+            }
+            if (apply_cli_opt_value(args, spec, val, label, true, err_buf, err_cap) != 0) {
+                return -1;
+            }
+            return 1;
         }
-        if (copy_cstr_opt(args->token, sizeof(args->token), val, "-t/--token", err_buf, err_cap) != 0) {
-            return -1;
-        }
-        args->token_overflow = false;
-        return 1;
-    }
-    if (match_opt_val(arg, NULL, "--proto", idx, argc, argv, &val, &missing)) {
-        if (missing || parse_proto_str(val, &args->proto) != 0) {
-            set_err(err_buf, err_cap, "invalid --proto value (expected: auto, http, ws, mqtt)");
-            return -1;
-        }
-        args->proto_env_invalid = false;
-        return 1;
-    }
-    if (match_opt_val(arg, NULL, "--timeout", idx, argc, argv, &val, &missing)) {
-        uint32_t t = 0u;
-        if (missing || !opslet_parse_u32_cstr(val, &t) || t == 0u || t > 86400u) {
-            set_err(err_buf, err_cap, "invalid --timeout value (expected 1..86400 seconds)");
-            return -1;
-        }
-        args->timeout_sec = t;
-        args->timeout_env_invalid = false;
-        return 1;
-    }
-    if (match_opt_val(arg, NULL, "--tls-ca", idx, argc, argv, &val, &missing)) {
-        if (missing) {
-            set_err(err_buf, err_cap, "option --tls-ca requires a path");
-            return -1;
-        }
-        if (copy_cstr_opt(args->tls_ca, sizeof(args->tls_ca), val, "--tls-ca", err_buf, err_cap) != 0) {
-            return -1;
-        }
-        args->tls_ca_overflow = false;
-        return 1;
-    }
-    if (match_opt_val(arg, NULL, "--tls-cert", idx, argc, argv, &val, &missing)) {
-        if (missing) {
-            set_err(err_buf, err_cap, "option --tls-cert requires a path");
-            return -1;
-        }
-        if (copy_cstr_opt(args->tls_cert, sizeof(args->tls_cert), val, "--tls-cert", err_buf, err_cap) != 0) {
-            return -1;
-        }
-        args->tls_cert_overflow = false;
-        return 1;
-    }
-    if (match_opt_val(arg, NULL, "--tls-key", idx, argc, argv, &val, &missing)) {
-        if (missing) {
-            set_err(err_buf, err_cap, "option --tls-key requires a path");
-            return -1;
-        }
-        if (copy_cstr_opt(args->tls_key, sizeof(args->tls_key), val, "--tls-key", err_buf, err_cap) != 0) {
-            return -1;
-        }
-        args->tls_key_overflow = false;
-        return 1;
-    }
-    if (match_opt_val(arg, "-n", "--node-id", idx, argc, argv, &val, &missing)) {
-        if (missing) {
-            set_err(err_buf, err_cap, "option -n/--node-id requires a value");
-            return -1;
-        }
-        if (copy_cstr_opt(args->node_id, sizeof(args->node_id), val, "-n/--node-id",
-                          err_buf, err_cap) != 0) {
-            return -1;
-        }
-        args->node_id_overflow = false;
-        return 1;
-    }
-    if (match_opt_val(arg, NULL, "--mqtt-prefix", idx, argc, argv, &val, &missing)) {
-        if (missing) {
-            set_err(err_buf, err_cap, "option --mqtt-prefix requires a value");
-            return -1;
-        }
-        if (copy_cstr_opt(args->mqtt_prefix, sizeof(args->mqtt_prefix), val,
-                          "--mqtt-prefix", err_buf, err_cap) != 0) {
-            return -1;
-        }
-        args->mqtt_prefix_overflow = false;
-        return 1;
-    }
-    if (match_opt_val(arg, NULL, "--mqtt-user", idx, argc, argv, &val, &missing)) {
-        if (missing) {
-            set_err(err_buf, err_cap, "option --mqtt-user requires a value");
-            return -1;
-        }
-        if (copy_cstr_opt(args->mqtt_user, sizeof(args->mqtt_user), val,
-                          "--mqtt-user", err_buf, err_cap) != 0) {
-            return -1;
-        }
-        args->mqtt_user_overflow = false;
-        return 1;
-    }
-    if (match_opt_val(arg, NULL, "--mqtt-pass", idx, argc, argv, &val, &missing)) {
-        if (missing) {
-            set_err(err_buf, err_cap, "option --mqtt-pass requires a value");
-            return -1;
-        }
-        if (copy_cstr_opt(args->mqtt_pass, sizeof(args->mqtt_pass), val,
-                          "--mqtt-pass", err_buf, err_cap) != 0) {
-            return -1;
-        }
-        args->mqtt_pass_overflow = false;
-        return 1;
-    }
-    if (match_opt_val(arg, NULL, "--dns", idx, argc, argv, &val, &missing)) {
-        if (missing) {
-            set_err(err_buf, err_cap, "option --dns requires an address (e.g. 127.0.0.11:53)");
-            return -1;
-        }
-        if (copy_cstr_opt(args->dns_server, sizeof(args->dns_server), val, "--dns", err_buf, err_cap) != 0) {
-            return -1;
-        }
-        args->dns_overflow = false;
-        return 1;
-    }
-    if (match_opt_val(arg, NULL, "--log-level", idx, argc, argv, &val, &missing)) {
-        opslet_log_level_t lv = OPSLET_LOG_INFO;
-        if (missing || !opslet_log_parse_level(val, &lv)) {
-            set_err(err_buf, err_cap,
-                    "invalid --log-level value (expected: off, error, warn, info, debug)");
-            return -1;
-        }
-        args->log_level = lv;
-        args->log_level_explicit = true;
-        args->log_level_env_invalid = false;
-        args->log_level_env_raw[0] = '\0';
-        return 1;
     }
 
     return 0;
 }
 
 static cli_cmd_t parse_cmd_name(const char *s) {
-    if (strcmp(s, "info") == 0)   return CLI_CMD_INFO;
-    if (strcmp(s, "ping") == 0)   return CLI_CMD_PING;
-    if (strcmp(s, "exec") == 0)   return CLI_CMD_EXEC;
-    if (strcmp(s, "put") == 0)    return CLI_CMD_PUT;
-    if (strcmp(s, "get") == 0)    return CLI_CMD_GET;
-    if (strcmp(s, "status") == 0) return CLI_CMD_STATUS;
-    if (strcmp(s, "log") == 0)    return CLI_CMD_LOG;
-    if (strcmp(s, "kill") == 0)   return CLI_CMD_KILL;
-    if (strcmp(s, "shell") == 0)  return CLI_CMD_SHELL;
-    if (strcmp(s, "reload") == 0)  return CLI_CMD_RELOAD;
-    if (strcmp(s, "restart") == 0) return CLI_CMD_RESTART;
+    static const struct {
+        char    name[8];
+        uint8_t cmd;
+    } k_cmds[] = {
+        {"info",    (uint8_t) CLI_CMD_INFO},
+        {"ping",    (uint8_t) CLI_CMD_PING},
+        {"exec",    (uint8_t) CLI_CMD_EXEC},
+        {"put",     (uint8_t) CLI_CMD_PUT},
+        {"get",     (uint8_t) CLI_CMD_GET},
+        {"status",  (uint8_t) CLI_CMD_STATUS},
+        {"log",     (uint8_t) CLI_CMD_LOG},
+        {"kill",    (uint8_t) CLI_CMD_KILL},
+        {"shell",   (uint8_t) CLI_CMD_SHELL},
+        {"reload",  (uint8_t) CLI_CMD_RELOAD},
+        {"restart", (uint8_t) CLI_CMD_RESTART},
+    };
+    size_t i;
+    for (i = 0u; i < sizeof(k_cmds) / sizeof(k_cmds[0]); i++) {
+        if (strcmp(s, k_cmds[i].name) == 0) {
+            return (cli_cmd_t) k_cmds[i].cmd;
+        }
+    }
     return CLI_CMD_NONE;
 }
 
@@ -484,168 +550,88 @@ void cli_args_init(cli_args_t *args) {
 static int apply_cli_config_kv(const char *key, const char *val, void *user_data,
                                char *err_buf, size_t err_cap) {
     cli_args_t *args = (cli_args_t *) user_data;
-    uint32_t u = 0u;
-    bool b = false;
-
-    if (strcmp(key, "host") == 0) {
-        if (copy_cstr_opt(args->host, sizeof(args->host), val, "host", err_buf, err_cap) != 0) {
-            return -1;
+    size_t i;
+    for (i = 0u; i < CLI_OPT_COUNT; i++) {
+        if (strcmp(key, g_cli_opts[i].cfg_key) == 0) {
+            return apply_cli_opt_value(args, &g_cli_opts[i], val, g_cli_opts[i].cfg_key,
+                                       false, err_buf, err_cap);
         }
-        args->host_overflow = false;
-    } else if (strcmp(key, "token") == 0) {
-        if (copy_cstr_opt(args->token, sizeof(args->token), val, "token", err_buf, err_cap) != 0) {
-            return -1;
-        }
-        args->token_overflow = false;
-    } else if (strcmp(key, "proto") == 0) {
-        if (parse_proto_str(val, &args->proto) != 0) {
-            set_err(err_buf, err_cap, "invalid proto value (expected: auto, http, ws, mqtt)");
-            return -1;
-        }
-    } else if (strcmp(key, "node_id") == 0) {
-        if (copy_cstr_opt(args->node_id, sizeof(args->node_id), val, "node_id", err_buf, err_cap) != 0) {
-            return -1;
-        }
-        args->node_id_overflow = false;
-    } else if (strcmp(key, "mqtt_prefix") == 0) {
-        if (copy_cstr_opt(args->mqtt_prefix, sizeof(args->mqtt_prefix), val, "mqtt_prefix", err_buf, err_cap) != 0) {
-            return -1;
-        }
-        args->mqtt_prefix_overflow = false;
-    } else if (strcmp(key, "mqtt_user") == 0) {
-        if (copy_cstr_opt(args->mqtt_user, sizeof(args->mqtt_user), val, "mqtt_user", err_buf, err_cap) != 0) {
-            return -1;
-        }
-        args->mqtt_user_overflow = false;
-    } else if (strcmp(key, "mqtt_pass") == 0) {
-        if (copy_cstr_opt(args->mqtt_pass, sizeof(args->mqtt_pass), val, "mqtt_pass", err_buf, err_cap) != 0) {
-            return -1;
-        }
-        args->mqtt_pass_overflow = false;
-    } else if (strcmp(key, "timeout") == 0) {
-        if (!opslet_parse_u32_cstr(val, &u) || u == 0u || u > 86400u) {
-            set_err(err_buf, err_cap, "invalid timeout value (expected 1..86400 seconds)");
-            return -1;
-        }
-        args->timeout_sec = u;
-    } else if (strcmp(key, "tls_ca") == 0) {
-        if (copy_cstr_opt(args->tls_ca, sizeof(args->tls_ca), val, "tls_ca", err_buf, err_cap) != 0) {
-            return -1;
-        }
-        args->tls_ca_overflow = false;
-    } else if (strcmp(key, "tls_cert") == 0) {
-        if (copy_cstr_opt(args->tls_cert, sizeof(args->tls_cert), val, "tls_cert", err_buf, err_cap) != 0) {
-            return -1;
-        }
-        args->tls_cert_overflow = false;
-    } else if (strcmp(key, "tls_key") == 0) {
-        if (copy_cstr_opt(args->tls_key, sizeof(args->tls_key), val, "tls_key", err_buf, err_cap) != 0) {
-            return -1;
-        }
-        args->tls_key_overflow = false;
-    } else if (strcmp(key, "tls_insecure") == 0) {
-        if (!opslet_parse_bool_strict(val, &b)) {
-            set_errf(err_buf, err_cap, "invalid tls_insecure '%s'", val != NULL ? val : "");
-            return -1;
-        }
-        args->tls_insecure = b;
-    } else if (strcmp(key, "encrypt") == 0) {
-        if (!opslet_parse_bool_strict(val, &b)) {
-            set_errf(err_buf, err_cap, "invalid encrypt '%s'", val != NULL ? val : "");
-            return -1;
-        }
-        args->encrypt = b;
-    } else if (strcmp(key, "dns") == 0) {
-        if (copy_cstr_opt(args->dns_server, sizeof(args->dns_server), val, "dns", err_buf, err_cap) != 0) {
-            return -1;
-        }
-        args->dns_overflow = false;
-    } else if (strcmp(key, "log_level") == 0) {
-        opslet_log_level_t lv = OPSLET_LOG_INFO;
-        if (!opslet_log_parse_level(val, &lv)) {
-            set_errf(err_buf, err_cap, "invalid log_level '%s'", val != NULL ? val : "");
-            return -1;
-        }
-        args->log_level = lv;
-        args->log_level_explicit = true;
-    } else {
-        set_errf(err_buf, err_cap, "unknown config key '%s'", key);
-        return -1;
     }
-    return 0;
+    set_errf(err_buf, err_cap, "unknown config key '%s'", key);
+    return -1;
 }
 
 static int apply_cli_json_config(const char *buf, size_t len, void *user_data,
                                  char *err_buf, size_t err_cap) {
     cli_args_t *args = (cli_args_t *) user_data;
     char tmp[64];
-    uint32_t u = 0u;
-    bool b = false;
-    bool found = false;
+    size_t i;
     int rc = -1;
 
     memset(tmp, 0, sizeof(tmp));
 
-    if (opslet_conf_json_str(buf, len, "host", args->host, sizeof(args->host), &found, err_buf, err_cap) != 0) goto out;
-    if (found) args->host_overflow = false;
+    for (i = 0u; i < CLI_OPT_COUNT; i++) {
+        const cli_opt_spec_t *spec = &g_cli_opts[i];
+        bool found = false;
 
-    if (opslet_conf_json_str(buf, len, "token", args->token, sizeof(args->token), &found, err_buf, err_cap) != 0) goto out;
-    if (found) args->token_overflow = false;
-
-    if (opslet_conf_json_str(buf, len, "proto", tmp, sizeof(tmp), &found, err_buf, err_cap) != 0) goto out;
-    if (found && parse_proto_str(tmp, &args->proto) != 0) {
-        set_err(err_buf, err_cap, "invalid proto value (expected: auto, http, ws, mqtt)");
-        goto out;
-    }
-
-    if (opslet_conf_json_str(buf, len, "node_id", args->node_id, sizeof(args->node_id), &found, err_buf, err_cap) != 0) goto out;
-    if (found) args->node_id_overflow = false;
-
-    if (opslet_conf_json_str(buf, len, "mqtt_prefix", args->mqtt_prefix, sizeof(args->mqtt_prefix), &found, err_buf, err_cap) != 0) goto out;
-    if (found) args->mqtt_prefix_overflow = false;
-
-    if (opslet_conf_json_str(buf, len, "mqtt_user", args->mqtt_user, sizeof(args->mqtt_user), &found, err_buf, err_cap) != 0) goto out;
-    if (found) args->mqtt_user_overflow = false;
-
-    if (opslet_conf_json_str(buf, len, "mqtt_pass", args->mqtt_pass, sizeof(args->mqtt_pass), &found, err_buf, err_cap) != 0) goto out;
-    if (found) args->mqtt_pass_overflow = false;
-
-    if (opslet_conf_json_u32(buf, len, "timeout", &u, &found, err_buf, err_cap) != 0) goto out;
-    if (found) {
-        if (u == 0u || u > 86400u) {
-            set_err(err_buf, err_cap, "invalid timeout value (expected 1..86400 seconds)");
-            goto out;
+        switch ((cli_opt_kind_t) spec->kind) {
+        case COPT_STR:
+            if (opslet_conf_json_str(buf, len, spec->cfg_key,
+                                     (char *) args + spec->offset, spec->cap,
+                                     &found, err_buf, err_cap) != 0) {
+                goto out;
+            }
+            if (found) {
+                *(bool *) (void *) ((char *) args + spec->flag_offset) = false;
+            }
+            break;
+        case COPT_PROTO:
+            if (opslet_conf_json_str(buf, len, spec->cfg_key, tmp, sizeof(tmp),
+                                     &found, err_buf, err_cap) != 0) {
+                goto out;
+            }
+            if (found && apply_cli_opt_value(args, spec, tmp, spec->cfg_key, false,
+                                             err_buf, err_cap) != 0) {
+                goto out;
+            }
+            break;
+        case COPT_TIMEOUT: {
+            uint32_t u = 0u;
+            if (opslet_conf_json_u32(buf, len, spec->cfg_key, &u,
+                                     &found, err_buf, err_cap) != 0) {
+                goto out;
+            }
+            if (found) {
+                if (u == 0u || u > 86400u) {
+                    set_err(err_buf, err_cap, "invalid timeout value (expected 1..86400 seconds)");
+                    goto out;
+                }
+                args->timeout_sec = u;
+            }
+            break;
         }
-        args->timeout_sec = u;
-    }
-
-    if (opslet_conf_json_str(buf, len, "tls_ca", args->tls_ca, sizeof(args->tls_ca), &found, err_buf, err_cap) != 0) goto out;
-    if (found) args->tls_ca_overflow = false;
-
-    if (opslet_conf_json_str(buf, len, "tls_cert", args->tls_cert, sizeof(args->tls_cert), &found, err_buf, err_cap) != 0) goto out;
-    if (found) args->tls_cert_overflow = false;
-
-    if (opslet_conf_json_str(buf, len, "tls_key", args->tls_key, sizeof(args->tls_key), &found, err_buf, err_cap) != 0) goto out;
-    if (found) args->tls_key_overflow = false;
-
-    if (opslet_conf_json_bool(buf, len, "tls_insecure", &b, &found, err_buf, err_cap) != 0) goto out;
-    if (found) args->tls_insecure = b;
-
-    if (opslet_conf_json_bool(buf, len, "encrypt", &b, &found, err_buf, err_cap) != 0) goto out;
-    if (found) args->encrypt = b;
-
-    if (opslet_conf_json_str(buf, len, "dns", args->dns_server, sizeof(args->dns_server), &found, err_buf, err_cap) != 0) goto out;
-    if (found) args->dns_overflow = false;
-
-    if (opslet_conf_json_str(buf, len, "log_level", tmp, sizeof(tmp), &found, err_buf, err_cap) != 0) goto out;
-    if (found) {
-        opslet_log_level_t lv = OPSLET_LOG_INFO;
-        if (!opslet_log_parse_level(tmp, &lv)) {
-            set_errf(err_buf, err_cap, "invalid log_level '%s'", tmp);
-            goto out;
+        case COPT_BOOL: {
+            bool b = false;
+            if (opslet_conf_json_bool(buf, len, spec->cfg_key, &b,
+                                      &found, err_buf, err_cap) != 0) {
+                goto out;
+            }
+            if (found) {
+                *(bool *) (void *) ((char *) args + spec->offset) = b;
+            }
+            break;
         }
-        args->log_level = lv;
-        args->log_level_explicit = true;
+        case COPT_LOG_LEVEL:
+            if (opslet_conf_json_str(buf, len, spec->cfg_key, tmp, sizeof(tmp),
+                                     &found, err_buf, err_cap) != 0) {
+                goto out;
+            }
+            if (found && apply_cli_opt_value(args, spec, tmp, spec->cfg_key, false,
+                                             err_buf, err_cap) != 0) {
+                goto out;
+            }
+            break;
+        }
     }
 
     rc = 0;
@@ -678,87 +664,76 @@ static void read_str_env_with_overflow(const char *env_name, char *dst, size_t c
 
 static int apply_cli_env_vars(cli_args_t *args, char *err_buf, size_t err_cap) {
     char env_buf[64];
+    char env_name[24];
+    size_t i;
     int env_rc;
 
-    read_str_env_with_overflow("OPSLET_HOST", args->host, sizeof(args->host),
-                               &args->host_overflow, true);
-    read_str_env_with_overflow("OPSLET_TOKEN", args->token, sizeof(args->token),
-                               &args->token_overflow, true);
-    read_str_env_with_overflow("OPSLET_DNS", args->dns_server, sizeof(args->dns_server),
-                               &args->dns_overflow, false);
-    read_str_env_with_overflow("OPSLET_NODE_ID", args->node_id, sizeof(args->node_id),
-                               &args->node_id_overflow, false);
-    read_str_env_with_overflow("OPSLET_MQTT_PREFIX", args->mqtt_prefix, sizeof(args->mqtt_prefix),
-                               &args->mqtt_prefix_overflow, false);
-    read_str_env_with_overflow("OPSLET_MQTT_USER", args->mqtt_user, sizeof(args->mqtt_user),
-                               &args->mqtt_user_overflow, false);
-    read_str_env_with_overflow("OPSLET_MQTT_PASS", args->mqtt_pass, sizeof(args->mqtt_pass),
-                               &args->mqtt_pass_overflow, true);
-    read_str_env_with_overflow("OPSLET_TLS_CA", args->tls_ca, sizeof(args->tls_ca),
-                               &args->tls_ca_overflow, false);
-    read_str_env_with_overflow("OPSLET_TLS_CERT", args->tls_cert, sizeof(args->tls_cert),
-                               &args->tls_cert_overflow, false);
-    read_str_env_with_overflow("OPSLET_TLS_KEY", args->tls_key, sizeof(args->tls_key),
-                               &args->tls_key_overflow, false);
+    for (i = 0u; i < CLI_OPT_COUNT; i++) {
+        const cli_opt_spec_t *spec = &g_cli_opts[i];
+        cli_fmt_env_name(spec->cfg_key, env_name);
 
-    env_rc = pal_getenv_utf8("OPSLET_PROTO", env_buf, sizeof(env_buf));
-    if (env_rc == 1 || env_rc == -2) {
-        cli_proto_t p = CLI_PROTO_AUTO;
-        if (env_rc == 1 && parse_proto_str(env_buf, &p) == 0) {
-            args->proto = p;
-            args->proto_env_invalid = false;
-        } else {
-            args->proto_env_invalid = true;
+        if (spec->kind == COPT_STR) {
+            read_str_env_with_overflow(env_name,
+                                       (char *) args + spec->offset, spec->cap,
+                                       (bool *) (void *) ((char *) args + spec->flag_offset),
+                                       (spec->flags & COPT_F_WIPE_SECRET) != 0u);
+            continue;
         }
-    }
 
-    env_rc = pal_getenv_utf8("OPSLET_TIMEOUT", env_buf, sizeof(env_buf));
-    if (env_rc == 1 || env_rc == -2) {
-        uint32_t t = 0u;
-        if (env_rc == 1 && opslet_parse_u32_cstr(env_buf, &t) && t > 0u && t <= 86400u) {
-            args->timeout_sec = t;
-            args->timeout_env_invalid = false;
-        } else {
-            args->timeout_env_invalid = true;
+        env_buf[0] = '\0';
+        env_rc = pal_getenv_utf8(env_name, env_buf, sizeof(env_buf));
+        if (env_rc != 1 && env_rc != -2) {
+            continue;
         }
-    }
 
-    env_rc = pal_getenv_utf8("OPSLET_TLS_INSECURE", env_buf, sizeof(env_buf));
-    if (env_rc == 1 || env_rc == -2) {
-        bool b = false;
-        if (env_rc != 1 || !opslet_parse_bool_strict(env_buf, &b)) {
-            set_errf(err_buf, err_cap,
-                     "invalid OPSLET_TLS_INSECURE '%s' (expected: 1/0, true/false, yes/no, on/off)",
-                     env_buf);
-            return -1;
+        switch ((cli_opt_kind_t) spec->kind) {
+        case COPT_PROTO: {
+            cli_proto_t p = CLI_PROTO_AUTO;
+            if (env_rc == 1 && parse_proto_str(env_buf, &p) == 0) {
+                args->proto = p;
+                args->proto_env_invalid = false;
+            } else {
+                args->proto_env_invalid = true;
+            }
+            break;
         }
-        args->tls_insecure = b;
-    }
-
-    env_rc = pal_getenv_utf8("OPSLET_ENCRYPT", env_buf, sizeof(env_buf));
-    if (env_rc == 1 || env_rc == -2) {
-        bool b = false;
-        if (env_rc != 1 || !opslet_parse_bool_strict(env_buf, &b)) {
-            set_errf(err_buf, err_cap,
-                     "invalid OPSLET_ENCRYPT '%s' (expected: 1/0, true/false, yes/no, on/off)",
-                     env_buf);
-            return -1;
+        case COPT_TIMEOUT: {
+            uint32_t t = 0u;
+            if (env_rc == 1 && opslet_parse_u32_cstr(env_buf, &t) && t > 0u && t <= 86400u) {
+                args->timeout_sec = t;
+                args->timeout_env_invalid = false;
+            } else {
+                args->timeout_env_invalid = true;
+            }
+            break;
         }
-        args->encrypt = b;
-    }
-
-    env_rc = pal_getenv_utf8("OPSLET_LOG_LEVEL", env_buf, sizeof(env_buf));
-    if (env_rc == 1 || env_rc == -2) {
-        opslet_log_level_t lv = OPSLET_LOG_INFO;
-        if (env_rc == 1 && opslet_log_parse_level(env_buf, &lv)) {
-            args->log_level = lv;
-            args->log_level_explicit = true;
-            args->log_level_env_invalid = false;
-            args->log_level_env_raw[0] = '\0';
-        } else {
-            args->log_level_env_invalid = true;
-            (void) opslet_snprintf(args->log_level_env_raw, sizeof(args->log_level_env_raw),
-                            "%s", env_buf);
+        case COPT_BOOL: {
+            bool b = false;
+            if (env_rc != 1 || !opslet_parse_bool_strict(env_buf, &b)) {
+                set_errf(err_buf, err_cap,
+                         "invalid %s '%s' (expected: 1/0, true/false, yes/no, on/off)",
+                         env_name, env_buf);
+                return -1;
+            }
+            *(bool *) (void *) ((char *) args + spec->offset) = b;
+            break;
+        }
+        case COPT_LOG_LEVEL: {
+            opslet_log_level_t lv = OPSLET_LOG_INFO;
+            if (env_rc == 1 && opslet_log_parse_level(env_buf, &lv)) {
+                args->log_level = lv;
+                args->log_level_explicit = true;
+                args->log_level_env_invalid = false;
+                args->log_level_env_raw[0] = '\0';
+            } else {
+                args->log_level_env_invalid = true;
+                (void) opslet_snprintf(args->log_level_env_raw, sizeof(args->log_level_env_raw),
+                                       "%s", env_buf);
+            }
+            break;
+        }
+        case COPT_STR:
+            break;
         }
     }
 
@@ -766,18 +741,41 @@ static int apply_cli_env_vars(cli_args_t *args, char *err_buf, size_t err_cap) {
 }
 
 static bool is_known_global_val_opt(const char *arg) {
-    static const char *const opts[] = {
-        "-H", "--host", "-t", "--token", "--proto", "--timeout",
-        "--tls-ca", "--tls-cert", "--tls-key", "-n", "--node-id",
-        "--mqtt-prefix", "--mqtt-user", "--mqtt-pass", "--dns", "--log-level"
-    };
     size_t i;
-    for (i = 0u; i < sizeof(opts) / sizeof(opts[0]); i++) {
-        if (strcmp(arg, opts[i]) == 0) {
+    for (i = 0u; i < CLI_OPT_COUNT; i++) {
+        char long_opt[20];
+        if (g_cli_opts[i].kind == COPT_BOOL) {
+            continue;
+        }
+        if (g_cli_opts[i].short_opt != '\0' &&
+            arg[0] == '-' && arg[1] == g_cli_opts[i].short_opt && arg[2] == '\0') {
+            return true;
+        }
+        cli_fmt_long_opt(g_cli_opts[i].cfg_key, long_opt);
+        if (strcmp(arg, long_opt) == 0) {
             return true;
         }
     }
     return false;
+}
+
+static int check_cli_str_overflows(const cli_args_t *args, bool mqtt_only,
+                                   char *err_buf, size_t err_cap) {
+    size_t i;
+    for (i = 0u; i < CLI_OPT_COUNT; i++) {
+        const cli_opt_spec_t *spec = &g_cli_opts[i];
+        bool is_mqtt = (spec->flags & COPT_F_MQTT_ONLY) != 0u;
+        if (spec->kind != COPT_STR || is_mqtt != mqtt_only) {
+            continue;
+        }
+        if (*(const bool *) (const void *) ((const char *) args + spec->flag_offset)) {
+            char env_name[24];
+            cli_fmt_env_name(spec->cfg_key, env_name);
+            set_errf(err_buf, err_cap, "%s value is too long", env_name);
+            return -1;
+        }
+    }
+    return 0;
 }
 
 /* Pre-scan argv for -h/-V, -j/--json, and -c/--config before loading config
@@ -1439,12 +1437,7 @@ int cli_args_parse(cli_args_t *args, int argc, char **argv, char *err_buf, size_
     }
 
     /* Phase 3: Validate global connection parameters */
-    if (args->host_overflow) {
-        set_err(err_buf, err_cap, "OPSLET_HOST value is too long");
-        return -1;
-    }
-    if (args->token_overflow) {
-        set_err(err_buf, err_cap, "OPSLET_TOKEN value is too long");
+    if (check_cli_str_overflows(args, false, err_buf, err_cap) != 0) {
         return -1;
     }
     if (args->proto_env_invalid) {
@@ -1455,22 +1448,6 @@ int cli_args_parse(cli_args_t *args, int argc, char **argv, char *err_buf, size_
     if (args->timeout_env_invalid) {
         set_err(err_buf, err_cap,
                 "invalid OPSLET_TIMEOUT env value (expected 1..86400 seconds)");
-        return -1;
-    }
-    if (args->tls_ca_overflow) {
-        set_err(err_buf, err_cap, "OPSLET_TLS_CA value is too long");
-        return -1;
-    }
-    if (args->tls_cert_overflow) {
-        set_err(err_buf, err_cap, "OPSLET_TLS_CERT value is too long");
-        return -1;
-    }
-    if (args->tls_key_overflow) {
-        set_err(err_buf, err_cap, "OPSLET_TLS_KEY value is too long");
-        return -1;
-    }
-    if (args->dns_overflow) {
-        set_err(err_buf, err_cap, "OPSLET_DNS value is too long");
         return -1;
     }
     if (args->proto == CLI_PROTO_AUTO && host_is_mqtt_scheme(args->host)) {
@@ -1497,20 +1474,7 @@ int cli_args_parse(cli_args_t *args, int argc, char **argv, char *err_buf, size_
         return -1;
     }
     if (args->proto == CLI_PROTO_MQTT) {
-        if (args->node_id_overflow) {
-            set_err(err_buf, err_cap, "OPSLET_NODE_ID value is too long");
-            return -1;
-        }
-        if (args->mqtt_prefix_overflow) {
-            set_err(err_buf, err_cap, "OPSLET_MQTT_PREFIX value is too long");
-            return -1;
-        }
-        if (args->mqtt_user_overflow) {
-            set_err(err_buf, err_cap, "OPSLET_MQTT_USER value is too long");
-            return -1;
-        }
-        if (args->mqtt_pass_overflow) {
-            set_err(err_buf, err_cap, "OPSLET_MQTT_PASS value is too long");
+        if (check_cli_str_overflows(args, true, err_buf, err_cap) != 0) {
             return -1;
         }
         if (opslet_str_has_crlf(args->node_id) || opslet_str_has_crlf(args->mqtt_prefix) ||
@@ -1617,10 +1581,12 @@ void cli_print_usage(FILE *out, const char *prog_name) {
             "      --mqtt-user <str>    MQTT broker username (env: OPSLET_MQTT_USER, optional)\n"
             "      --mqtt-pass <str>    MQTT broker password (env: OPSLET_MQTT_PASS, optional)\n"
             "      --timeout <sec>      Command/request timeout in seconds (env: OPSLET_TIMEOUT, default: 60)\n"
+#if !OPSLET_TLS_NONE
             "      --tls-ca <path>      TLS CA certificate PEM file (env: OPSLET_TLS_CA)\n"
             "      --tls-cert <path>    TLS client certificate PEM file (env: OPSLET_TLS_CERT)\n"
             "      --tls-key <path>     TLS client private key PEM file (env: OPSLET_TLS_KEY)\n"
             "      --tls-insecure       Skip server TLS certificate verification (overrides --tls-ca; env: OPSLET_TLS_INSECURE; insecure)\n"
+#endif
             "      --encrypt            Enable end-to-end payload encryption (env: OPSLET_ENCRYPT; default: false)\n"
             "      --dns <addr>         Override DNS server (env: OPSLET_DNS; default: host OS)\n"
             "      --log-level <level>  Log level: off | error | warn | info | debug (env: OPSLET_LOG_LEVEL; default: info)\n"
