@@ -2,7 +2,6 @@
 /* Copyright (C) 2026 ZhangTianJie <ztj1993@gmail.com> */
 
 #include "opslet/protocol.h"
-#include "opslet/sec.h"
 
 #include <limits.h>
 #include <stdlib.h>
@@ -237,44 +236,6 @@ int opslet_frame_decode_one(const uint8_t *buf, size_t buf_len,
     return OPSLET_OK;
 }
 
-/* Decode the next binary stream frame at *io_offset without copying payload;
- * advances *io_offset by 16 + payload_len so callers can walk batched bodies. */
-int opslet_frame_decode_next(const uint8_t *buf, size_t buf_len,
-                             size_t *io_offset, opslet_frame_view_t *out_frame) {
-    opslet_frame_hdr_t hdr;
-    size_t offset;
-    size_t remaining;
-    int rc;
-
-    if (io_offset == NULL || out_frame == NULL) {
-        return OPSLET_E_INVAL;
-    }
-    offset = *io_offset;
-    if (offset > buf_len) {
-        return OPSLET_E_INVAL;
-    }
-    if (offset == buf_len) {
-        return 0;
-    }
-    if (buf == NULL) {
-        return OPSLET_E_INVAL;
-    }
-
-    remaining = buf_len - offset;
-    rc = opslet_frame_decode_hdr(buf + offset, remaining, &hdr);
-    if (rc != OPSLET_OK) {
-        return rc;
-    }
-    if (remaining - OPSLET_FRAME_HDR_SIZE < (size_t) hdr.len) {
-        return OPSLET_E_TRUNCATED;
-    }
-
-    out_frame->hdr = hdr;
-    out_frame->payload = (hdr.len > 0) ? (buf + offset + OPSLET_FRAME_HDR_SIZE) : NULL;
-    *io_offset = offset + OPSLET_FRAME_HDR_SIZE + (size_t) hdr.len;
-    return 1;
-}
-
 /* =========================================================================
  * Lightweight JSON string escaping & dynamic builder buffer
  * ========================================================================= */
@@ -483,42 +444,6 @@ static size_t json_write_escaped(const char *src, size_t src_len, char *dst) {
         }
     }
     return pos;
-}
-
-int opslet_json_escape_str(const char *src, size_t src_len,
-                           char *out_buf, size_t out_cap, size_t *out_len) {
-    size_t needed = 0;
-    int rc;
-
-    if (src == NULL && src_len > 0) {
-        return OPSLET_E_INVAL;
-    }
-
-    rc = json_escaped_len(src, src_len, &needed);
-    if (rc != OPSLET_OK) {
-        if (out_buf != NULL && out_cap > 0) {
-            out_buf[0] = '\0';
-        }
-        if (out_len != NULL) {
-            *out_len = 0;
-        }
-        return rc;
-    }
-    if (out_len != NULL) {
-        *out_len = needed;
-    }
-    if (out_buf == NULL || out_cap == 0 || needed >= out_cap) {
-        if (out_buf != NULL && out_cap > 0) {
-            out_buf[0] = '\0';
-        }
-        return OPSLET_E_OVERFLOW;
-    }
-
-    if (src_len > 0) {
-        (void) json_write_escaped(src, src_len, out_buf);
-    }
-    out_buf[needed] = '\0';
-    return OPSLET_OK;
 }
 
 int opslet_jbuf_append_json_str(opslet_jbuf_t *jb, const char *s, size_t len) {
@@ -2176,37 +2101,4 @@ int opslet_json_get_u32(const char *json, size_t json_len, const char *key,
     }
     *out_val = (uint32_t) v;
     return OPSLET_OK;
-}
-
-/* =========================================================================
- * Constant-time token comparison
- * ========================================================================= */
-
-/* Fixed-length SHA-256 constant-time comparison so neither token length
- * nor byte differences leak via comparison loop iteration count. */
-bool opslet_token_equal(const char *provided, size_t provided_len,
-                        const char *expected, size_t expected_len) {
-    uint8_t ha[OPSLET_SEC_SHA256_SIZE];
-    uint8_t hb[OPSLET_SEC_SHA256_SIZE];
-    unsigned eq;
-    unsigned same_len;
-
-    if (provided == NULL || expected == NULL || expected_len == 0) {
-        return false;
-    }
-
-    opslet_sec_sha256_bytes(provided, provided_len, ha);
-    opslet_sec_sha256_bytes(expected, expected_len, hb);
-    eq = opslet_sec_ct_equal(ha, hb, sizeof(ha)) ? 1u : 0u;
-    same_len = (provided_len == expected_len) ? 1u : 0u;
-    opslet_sec_wipe(ha, sizeof(ha));
-    opslet_sec_wipe(hb, sizeof(hb));
-    return (eq & same_len) != 0u;
-}
-
-bool opslet_token_equal_cstr(const char *provided, const char *expected) {
-    if (provided == NULL || expected == NULL) {
-        return false;
-    }
-    return opslet_token_equal(provided, strlen(provided), expected, strlen(expected));
 }

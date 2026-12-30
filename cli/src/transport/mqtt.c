@@ -841,8 +841,3 @@ int mqtt_ensure_connected_ex(cli_client_t *cli, uint32_t timeout_ms,
                 cli->mqtt_last_err[0] != '\0' ? cli->mqtt_last_err : "MQTT connection failed");
     return CLI_E_NET;
 }
-
-int mqtt_ensure_connected(cli_client_t *cli, uint32_t timeout_ms, cli_err_t *err) {
-    return mqtt_ensure_connected_ex(cli, timeout_ms, true, err);
-}
-

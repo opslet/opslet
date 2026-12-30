@@ -71,27 +71,3 @@ bool opslet_sha256_equal_hex(const char *a, const char *b) {
     }
     return a[64] == '\0' && b[64] == '\0';
 }
-
-int opslet_sha256_file(FILE *fp, uint64_t *out_bytes, char out_hex[65]) {
-    opslet_sha256_t ctx;
-    uint8_t buf[8192];
-    uint64_t total = 0u;
-    size_t n;
-
-    if (fp == NULL || out_hex == NULL) {
-        return -1;
-    }
-    opslet_sha256_init(&ctx);
-    while ((n = fread(buf, 1, sizeof(buf), fp)) > 0u) {
-        opslet_sha256_update(&ctx, buf, n);
-        total += (uint64_t) n;
-    }
-    if (ferror(fp)) {
-        return -1;
-    }
-    opslet_sha256_final_hex(&ctx, out_hex);
-    if (out_bytes != NULL) {
-        *out_bytes = total;
-    }
-    return 0;
-}

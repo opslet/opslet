@@ -447,23 +447,3 @@ bool opslet_chacha20_poly1305_open_parts(const uint8_t key[OPSLET_SEC_KEY_SIZE],
     opslet_chacha20_wipe(&cc);
     return true;
 }
-
-int opslet_chacha20_poly1305_seal(const uint8_t key[OPSLET_SEC_KEY_SIZE],
-                                  const uint8_t nonce[OPSLET_SEC_AEAD_NONCE_SIZE],
-                                  const uint8_t *aad, size_t aad_len,
-                                  const uint8_t *pt, size_t pt_len,
-                                  uint8_t *out_ct,
-                                  uint8_t out_tag[OPSLET_SEC_MAC_SIZE]) {
-    return opslet_chacha20_poly1305_seal_parts(key, nonce, aad, aad_len, NULL, 0u, NULL, 0u,
-                                               pt, pt_len, out_ct, out_tag);
-}
-
-bool opslet_chacha20_poly1305_open(const uint8_t key[OPSLET_SEC_KEY_SIZE],
-                                   const uint8_t nonce[OPSLET_SEC_AEAD_NONCE_SIZE],
-                                   const uint8_t *aad, size_t aad_len,
-                                   const uint8_t *ct, size_t ct_len,
-                                   const uint8_t tag[OPSLET_SEC_MAC_SIZE],
-                                   uint8_t *out_pt) {
-    return opslet_chacha20_poly1305_open_parts(key, nonce, aad, aad_len, NULL, 0u, NULL, 0u,
-                                               ct, ct_len, tag, out_pt);
-}

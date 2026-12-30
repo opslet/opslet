@@ -22,7 +22,6 @@ extern "C" {
 #define OPSLET_MAX_FRAME_PAYLOAD  65536u
 
 #define OPSLET_MAX_ID_LEN         63u
-#define OPSLET_MAX_TYPE_LEN       7u
 #define OPSLET_MAX_OP_LEN         31u
 #define OPSLET_MAX_ERR_MSG_LEN    127u
 
@@ -77,7 +76,7 @@ typedef enum {
 const char *opslet_err_name(int err_code);
 
 /* =========================================================================
- * Alignment-safe big-endian & payload discrimination helpers
+ * Alignment-safe big-endian & stream kind helpers
  * ========================================================================= */
 
 static inline void opslet_put_u32be(uint8_t *p, uint32_t v) {
@@ -97,23 +96,6 @@ static inline uint32_t opslet_get_u32be(const uint8_t *p) {
 static inline bool opslet_stream_kind_valid(uint8_t kind) {
     return kind >= (uint8_t) OPSLET_KIND_STDOUT &&
            kind <= (uint8_t) OPSLET_KIND_FILE_ACK;
-}
-
-static inline bool opslet_is_binary_frame(const uint8_t *buf, size_t len) {
-    return buf != NULL && len > 0 && buf[0] == (uint8_t) OPSLET_FRAME_MAGIC;
-}
-
-static inline bool opslet_is_json_envelope(const uint8_t *buf, size_t len) {
-    size_t i = 0;
-    if (buf == NULL) {
-        return false;
-    }
-    while (i < len &&
-           (buf[i] == (uint8_t) ' ' || buf[i] == (uint8_t) '\t' ||
-            buf[i] == (uint8_t) '\n' || buf[i] == (uint8_t) '\r')) {
-        i++;
-    }
-    return i < len && buf[i] == (uint8_t) '{';
 }
 
 /* =========================================================================
@@ -147,14 +129,6 @@ int opslet_frame_encode(const opslet_frame_hdr_t *hdr, const void *payload,
 /* Decode exactly one complete binary frame (rejects truncated or trailing bytes) */
 int opslet_frame_decode_one(const uint8_t *buf, size_t buf_len,
                             opslet_frame_view_t *out_frame);
-
-/* Iteratively decode concatenated binary frames (e.g. POST /v1/agent/frames).
- * Returns:
- *   1  : decoded next frame into out_frame and advanced *io_offset
- *   0  : reached end of buffer (*io_offset == buf_len)
- *  <0  : malformed header, unknown flags/kind, overflow, or truncated trailing frame */
-int opslet_frame_decode_next(const uint8_t *buf, size_t buf_len,
-                             size_t *io_offset, opslet_frame_view_t *out_frame);
 
 /* =========================================================================
  * JSON control envelope codec (built-in RFC 8259 scanner)
@@ -222,12 +196,6 @@ int opslet_jbuf_append_i64(opslet_jbuf_t *jb, int64_t v);
 int opslet_jbuf_append_u64(opslet_jbuf_t *jb, uint64_t v);
 int opslet_jbuf_append_bool(opslet_jbuf_t *jb, bool v);
 
-/* Escape src[0..src_len) as JSON string content (without surrounding quotes).
- * Always NUL-terminates out_buf when out_cap > 0. Returns 0 on success,
- * OPSLET_E_OVERFLOW if out_cap is insufficient (setting *out_len to required length). */
-int opslet_json_escape_str(const char *src, size_t src_len,
-                           char *out_buf, size_t out_cap, size_t *out_len);
-
 /* =========================================================================
  * JSON object field extraction & iteration helpers
  * ========================================================================= */
@@ -269,14 +237,6 @@ typedef int (*opslet_json_elem_cb)(const char *elem_json, size_t elem_len,
 int opslet_json_iter_array(const char *json, size_t json_len,
                            const char *arr_key,
                            opslet_json_elem_cb cb, void *user_data);
-
-/* =========================================================================
- * Constant-time authentication token comparison
- * ========================================================================= */
-
-bool opslet_token_equal(const char *provided, size_t provided_len,
-                        const char *expected, size_t expected_len);
-bool opslet_token_equal_cstr(const char *provided, const char *expected);
 
 #ifdef __cplusplus
 }

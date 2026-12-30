@@ -85,10 +85,6 @@ int dispatcher_init_ex(const opslet_config_t *cfg,
     return 0;
 }
 
-int dispatcher_init(const opslet_config_t *cfg) {
-    return dispatcher_init_ex(cfg, false, false);
-}
-
 void dispatcher_shutdown(void) {
     memset(&g_disp, 0, sizeof(g_disp));
 }

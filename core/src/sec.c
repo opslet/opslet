@@ -690,16 +690,6 @@ bool opslet_sec_nonce_cache_check_and_add_at(opslet_sec_nonce_cache_t *cache,
     return true;
 }
 
-bool opslet_sec_nonce_cache_check_and_add(opslet_sec_nonce_cache_t *cache,
-                                          const char *scope_key,
-                                          const char *nonce_hex,
-                                          uint64_t req_ts_ms,
-                                          uint64_t now_mono_ms) {
-    return opslet_sec_nonce_cache_check_and_add_at(cache, scope_key, nonce_hex,
-                                                   req_ts_ms, pal_wall_time_ms(),
-                                                   now_mono_ms);
-}
-
 /* =========================================================================
  * HTTP Bidirectional Signing & Verification
  * ========================================================================= */
@@ -736,14 +726,6 @@ bool opslet_sec_parse_auth_sig_ex(const char *hdr_val, size_t hdr_len,
         *out_encrypted = is_enc;
     }
     return true;
-}
-
-bool opslet_sec_parse_auth_sig(const char *hdr_val, size_t hdr_len, char out_sig_hex[65]) {
-    bool is_enc = false;
-    if (!opslet_sec_parse_auth_sig_ex(hdr_val, hdr_len, &is_enc, out_sig_hex)) {
-        return false;
-    }
-    return !is_enc;
 }
 
 int opslet_sec_http_derive_req_key(const char *sk, size_t sk_len,
@@ -938,21 +920,6 @@ int opslet_sec_http_sign_req_ex(const char *sk, size_t sk_len,
     return 0;
 }
 
-int opslet_sec_http_sign_req(const char *sk, size_t sk_len,
-                             const char *method, size_t method_len,
-                             const char *path, size_t path_len,
-                             const char *raw_query, size_t raw_query_len,
-                             const char *node_id, size_t node_id_len,
-                             uint64_t req_ts,
-                             const char *req_nonce_hex,
-                             const char *content_sha256_hex,
-                             char out_sig_hex[65]) {
-    return opslet_sec_http_sign_req_ex(sk, sk_len, false, method, method_len,
-                                       path, path_len, raw_query, raw_query_len,
-                                       node_id, node_id_len, req_ts, req_nonce_hex,
-                                       content_sha256_hex, out_sig_hex);
-}
-
 /* Compute canonical HTTP response HMAC-SHA256 signature bound to the request nonce:
  *   "opslet-http-resp[-enc]-v1\nstatus\nMETHOD\npath\nraw_query\nnode_id\nreq_nonce\nresp_ts\nresp_nonce\nbody_sha256" */
 int opslet_sec_http_sign_resp_ex(const char *sk, size_t sk_len,
@@ -1017,24 +984,6 @@ int opslet_sec_http_sign_resp_ex(const char *sk, size_t sk_len,
     opslet_sec_hex_encode(mac, sizeof(mac), out_sig_hex);
     opslet_sec_wipe(mac, sizeof(mac));
     return 0;
-}
-
-int opslet_sec_http_sign_resp(const char *sk, size_t sk_len,
-                              int http_status,
-                              const char *method, size_t method_len,
-                              const char *path, size_t path_len,
-                              const char *raw_query, size_t raw_query_len,
-                              const char *node_id, size_t node_id_len,
-                              const char *req_nonce_hex,
-                              uint64_t resp_ts,
-                              const char *resp_nonce_hex,
-                              const char *content_sha256_hex,
-                              char out_sig_hex[65]) {
-    return opslet_sec_http_sign_resp_ex(sk, sk_len, false, http_status,
-                                        method, method_len, path, path_len,
-                                        raw_query, raw_query_len, node_id, node_id_len,
-                                        req_nonce_hex, resp_ts, resp_nonce_hex,
-                                        content_sha256_hex, out_sig_hex);
 }
 
 static bool sec_copy_slice(char *dst, size_t dst_cap, const char *src, size_t src_len) {
@@ -1137,7 +1086,6 @@ opslet_sec_http_rc_t opslet_sec_http_verify_req_ex(
         (void) sec_copy_slice(out_ctx->node_id, sizeof(out_ctx->node_id), node_id, node_id_len);
         memcpy(out_ctx->req_nonce, nonce_buf, sizeof(nonce_buf));
         memcpy(out_ctx->req_content_sha256, sha_buf, sizeof(sha_buf));
-        out_ctx->req_ts = req_ts;
         out_ctx->encrypted = expected_encrypt;
     }
 
@@ -1164,31 +1112,6 @@ opslet_sec_http_rc_t opslet_sec_http_verify_req_ex(
     }
 
     return OPSLET_SEC_HTTP_OK;
-}
-
-opslet_sec_http_rc_t opslet_sec_http_verify_req(
-    const char *sk, size_t sk_len,
-    const char *method, size_t method_len,
-    const char *path, size_t path_len,
-    const char *raw_query, size_t raw_query_len,
-    const char *node_id, size_t node_id_len,
-    const char *hdr_auth, size_t hdr_auth_len,
-    const char *hdr_ts, size_t hdr_ts_len,
-    const char *hdr_nonce, size_t hdr_nonce_len,
-    const char *hdr_content_sha256, size_t hdr_content_sha256_len,
-    const char *actual_body_sha256_hex,
-    uint64_t server_wall_ms,
-    uint64_t server_mono_ms,
-    opslet_sec_nonce_cache_t *nonce_cache,
-    const char *scope_key,
-    opslet_sec_http_req_ctx_t *out_ctx) {
-    return opslet_sec_http_verify_req_ex(
-        sk, sk_len, false, method, method_len, path, path_len,
-        raw_query, raw_query_len, node_id, node_id_len,
-        hdr_auth, hdr_auth_len, hdr_ts, hdr_ts_len,
-        hdr_nonce, hdr_nonce_len, hdr_content_sha256, hdr_content_sha256_len,
-        actual_body_sha256_hex, server_wall_ms, server_mono_ms,
-        nonce_cache, scope_key, out_ctx);
 }
 
 int opslet_sec_http_format_resp_headers_ex(
@@ -1270,19 +1193,6 @@ int opslet_sec_http_format_resp_headers_ex(
     return n;
 }
 
-int opslet_sec_http_format_resp_headers(
-    const char *sk, size_t sk_len,
-    int http_status,
-    const opslet_sec_http_req_ctx_t *req_ctx,
-    const char *resp_content_sha256_hex,
-    uint64_t resp_wall_ms,
-    bool include_server_ts,
-    char *out_buf, size_t out_cap) {
-    return opslet_sec_http_format_resp_headers_ex(
-        sk, sk_len, http_status, req_ctx, resp_content_sha256_hex,
-        resp_wall_ms, include_server_ts, NULL, NULL, out_buf, out_cap);
-}
-
 int opslet_sec_http_format_req_headers_ex(
     const char *sk, size_t sk_len,
     bool encrypt,
@@ -1351,22 +1261,6 @@ int opslet_sec_http_format_req_headers_ex(
         return -1;
     }
     return n;
-}
-
-int opslet_sec_http_format_req_headers(
-    const char *sk, size_t sk_len,
-    const char *method, size_t method_len,
-    const char *path, size_t path_len,
-    const char *raw_query, size_t raw_query_len,
-    const char *node_id, size_t node_id_len,
-    const char *content_sha256_hex,
-    uint64_t req_ts,
-    char out_nonce_hex[33],
-    char *out_buf, size_t out_cap) {
-    return opslet_sec_http_format_req_headers_ex(
-        sk, sk_len, false, method, method_len, path, path_len,
-        raw_query, raw_query_len, node_id, node_id_len,
-        content_sha256_hex, req_ts, NULL, out_nonce_hex, out_buf, out_cap);
 }
 
 bool opslet_sec_http_verify_resp_ex(
@@ -1448,29 +1342,6 @@ bool opslet_sec_http_verify_resp_ex(
         memcpy(out_resp_nonce_hex, resp_nonce, 33u);
     }
     return true;
-}
-
-bool opslet_sec_http_verify_resp(
-    const char *sk, size_t sk_len,
-    int http_status,
-    const char *method, size_t method_len,
-    const char *path, size_t path_len,
-    const char *raw_query, size_t raw_query_len,
-    const char *node_id, size_t node_id_len,
-    const char *req_nonce_hex,
-    const char *hdr_sig, size_t hdr_sig_len,
-    const char *hdr_ts, size_t hdr_ts_len,
-    const char *hdr_nonce, size_t hdr_nonce_len,
-    const char *hdr_content_sha256, size_t hdr_content_sha256_len,
-    const char *actual_body_sha256_hex,
-    uint64_t *out_resp_ts,
-    char out_expected_sha256[65]) {
-    return opslet_sec_http_verify_resp_ex(
-        sk, sk_len, false, http_status, method, method_len, path, path_len,
-        raw_query, raw_query_len, node_id, node_id_len, req_nonce_hex,
-        hdr_sig, hdr_sig_len, hdr_ts, hdr_ts_len, hdr_nonce, hdr_nonce_len,
-        hdr_content_sha256, hdr_content_sha256_len, actual_body_sha256_hex,
-        out_resp_ts, out_expected_sha256, NULL);
 }
 
 void opslet_sec_http_split_uri(const char *uri,
@@ -1558,21 +1429,6 @@ bool opslet_sec_http_build_client_req_headers_ex(const char *sk,
         memcpy(out_req_nonce, nonce_buf, 33u);
     }
     return true;
-}
-
-bool opslet_sec_http_build_client_req_headers(const char *sk,
-                                              const char *node_id,
-                                              int64_t clock_offset_ms,
-                                              const char *method,
-                                              const char *full_url,
-                                              const void *body, size_t body_len,
-                                              const char *content_sha256_hex,
-                                              char out_req_nonce[33],
-                                              char *out_hdrs, size_t out_hdrs_cap) {
-    return opslet_sec_http_build_client_req_headers_ex(
-        sk, node_id, false, clock_offset_ms, method, full_url,
-        body, body_len, content_sha256_hex, NULL, out_req_nonce,
-        out_hdrs, out_hdrs_cap);
 }
 
 bool opslet_sec_http_verify_client_resp_ex(const char *sk,
@@ -1665,21 +1521,6 @@ bool opslet_sec_http_verify_client_resp_ex(const char *sk,
         }
     }
     return true;
-}
-
-bool opslet_sec_http_verify_client_resp(const char *sk,
-                                        const char *node_id,
-                                        struct mg_http_message *hm,
-                                        const char *method,
-                                        const char *req_uri,
-                                        const char *req_nonce,
-                                        bool check_body,
-                                        char out_expected_sha[65],
-                                        int64_t *io_clock_offset_ms,
-                                        bool *out_calibrated) {
-    return opslet_sec_http_verify_client_resp_ex(
-        sk, node_id, false, hm, method, req_uri, req_nonce, check_body,
-        out_expected_sha, NULL, io_clock_offset_ms, out_calibrated);
 }
 
 /* =========================================================================
@@ -1778,18 +1619,6 @@ int opslet_sec_derive_keys_ex(const char *sk, size_t sk_len,
     opslet_sec_wipe(prk, sizeof(prk));
     opslet_sec_wipe(okm, sizeof(okm));
     return 0;
-}
-
-int opslet_sec_derive_keys(const char *sk, size_t sk_len,
-                           const uint8_t nonce_init[OPSLET_SEC_NONCE_SIZE],
-                           const uint8_t nonce_resp[OPSLET_SEC_NONCE_SIZE],
-                           const char *channel_id, size_t channel_id_len,
-                           uint64_t *out_sid,
-                           uint8_t out_k_c2a[OPSLET_SEC_KEY_SIZE],
-                           uint8_t out_k_a2c[OPSLET_SEC_KEY_SIZE]) {
-    return opslet_sec_derive_keys_ex(sk, sk_len, nonce_init, nonce_resp,
-                                     channel_id, channel_id_len, false,
-                                     out_sid, out_k_c2a, out_k_a2c);
 }
 
 /* =========================================================================
@@ -1922,16 +1751,6 @@ int opslet_sec_rec_seal_ex(uint8_t ver_alg, uint8_t flags, uint64_t sid, uint64_
     return 0;
 }
 
-int opslet_sec_rec_seal(uint8_t flags, uint64_t sid, uint64_t seq,
-                        const void *key, size_t key_len,
-                        const char *aad, size_t aad_len,
-                        const uint8_t *payload, size_t payload_len,
-                        uint8_t *out_buf, size_t out_cap, size_t *out_len) {
-    return opslet_sec_rec_seal_ex(OPSLET_SEC_VER_ALG, flags, sid, seq,
-                                  key, key_len, aad, aad_len,
-                                  payload, payload_len, out_buf, out_cap, out_len);
-}
-
 bool opslet_sec_rec_verify_mac(const uint8_t *buf, size_t len,
                                const void *key, size_t key_len,
                                const char *aad, size_t aad_len) {
@@ -1963,18 +1782,6 @@ void opslet_sec_session_init_ex(opslet_sec_session_t *sess, bool is_agent, bool 
     sess->encrypt = encrypt;
 }
 
-void opslet_sec_session_init(opslet_sec_session_t *sess, bool is_agent) {
-    opslet_sec_session_init_ex(sess, is_agent, false);
-}
-
-void opslet_sec_session_set_encrypt(opslet_sec_session_t *sess, bool encrypt) {
-    if (sess == NULL || sess->encrypt == encrypt) {
-        return;
-    }
-    sess->encrypt = encrypt;
-    opslet_sec_session_reset(sess);
-}
-
 void opslet_sec_session_reset(opslet_sec_session_t *sess) {
     bool is_agent;
     bool encrypt;
@@ -1986,10 +1793,6 @@ void opslet_sec_session_reset(opslet_sec_session_t *sess) {
     opslet_sec_wipe(sess, sizeof(*sess));
     sess->is_agent = is_agent;
     sess->encrypt = encrypt;
-}
-
-bool opslet_sec_session_is_ready(const opslet_sec_session_t *sess) {
-    return sess != NULL && sess->active.active;
 }
 
 int opslet_sec_session_build_init(opslet_sec_session_t *sess,
@@ -2300,16 +2103,6 @@ int opslet_sec_session_handle_resp_at(opslet_sec_session_t *sess,
     return 0;
 }
 
-int opslet_sec_session_handle_resp(opslet_sec_session_t *sess,
-                                   const char *sk, size_t sk_len,
-                                   const char *rx_aad, size_t rx_aad_len,
-                                   const char *channel_id, size_t channel_id_len,
-                                   const uint8_t *in_pkt, size_t in_len) {
-    return opslet_sec_session_handle_resp_at(sess, sk, sk_len, rx_aad, rx_aad_len,
-                                             channel_id, channel_id_len,
-                                             pal_time_ms(), in_pkt, in_len);
-}
-
 int opslet_sec_build_reset_ex(const char *sk, size_t sk_len,
                               const char *tx_aad, size_t tx_aad_len,
                               uint64_t unknown_sid,
@@ -2336,14 +2129,6 @@ int opslet_sec_build_reset_ex(const char *sk, size_t sk_len,
                                 out_buf, out_cap, out_len);
     opslet_sec_wipe(nonce, sizeof(nonce));
     return rc;
-}
-
-int opslet_sec_build_reset(const char *sk, size_t sk_len,
-                           const char *tx_aad, size_t tx_aad_len,
-                           uint64_t unknown_sid,
-                           uint8_t *out_buf, size_t out_cap, size_t *out_len) {
-    return opslet_sec_build_reset_ex(sk, sk_len, tx_aad, tx_aad_len, unknown_sid,
-                                     false, out_buf, out_cap, out_len);
 }
 
 bool opslet_sec_session_verify_reset(const opslet_sec_session_t *sess,
@@ -2648,19 +2433,6 @@ opslet_sec_unwrap_rc_t opslet_sec_session_unwrap_data_ex(
     return OPSLET_SEC_UNWRAP_UNKNOWN_SID;
 }
 
-opslet_sec_unwrap_rc_t opslet_sec_session_unwrap_data(
-    opslet_sec_session_t *sess,
-    const char *rx_aad, size_t rx_aad_len,
-    uint64_t now_mono_ms,
-    const uint8_t *in_pkt, size_t in_len,
-    uint8_t *out_rec_type,
-    const uint8_t **out_payload, size_t *out_payload_len,
-    uint64_t *out_sid) {
-    return opslet_sec_session_unwrap_data_ex(
-        sess, rx_aad, rx_aad_len, now_mono_ms, in_pkt, in_len,
-        out_rec_type, NULL, 0u, out_payload, out_payload_len, out_sid);
-}
-
 /* =========================================================================
  * MQTT Encrypted Status / LWT (ver_alg=0x12, flags=0x06, ChaCha20-Poly1305)
  * ========================================================================= */
@@ -2775,65 +2547,4 @@ int opslet_sec_mqtt_status_seal(const char *sk, size_t sk_len,
                                                out_buf, out_cap, out_len);
     opslet_sec_wipe(salt, sizeof(salt));
     return rc;
-}
-
-bool opslet_sec_mqtt_status_open(const char *sk, size_t sk_len,
-                                 const char *status_topic, size_t status_topic_len,
-                                 const uint8_t *in_pkt, size_t in_len,
-                                 uint8_t *out_pt, size_t out_pt_cap, size_t *out_pt_len) {
-    uint8_t key[OPSLET_SEC_KEY_SIZE];
-    uint8_t nonce[OPSLET_SEC_AEAD_NONCE_SIZE];
-    uint8_t ctx_aad[512];
-    uint8_t aad_len_be[2];
-    const char *aad_pfx = "mqtt:status:";
-    const size_t aad_pfx_len = 12u;
-    size_t ctx_aad_len;
-    size_t pt_len;
-    bool ok;
-
-    if (out_pt_len != NULL) {
-        *out_pt_len = 0u;
-    }
-    if (sk == NULL || sk_len == 0u || status_topic == NULL || status_topic_len == 0u ||
-        in_pkt == NULL || out_pt == NULL) {
-        return false;
-    }
-    if (in_len < OPSLET_SEC_STATUS_MIN_SIZE || in_len > OPSLET_SEC_STATUS_MAX_SIZE) {
-        return false;
-    }
-    if (in_pkt[0] != OPSLET_SEC_MAGIC0 || in_pkt[1] != OPSLET_SEC_MAGIC1 ||
-        in_pkt[2] != OPSLET_SEC_VER_ALG_AEAD || in_pkt[3] != (uint8_t) OPSLET_SEC_REC_STATUS) {
-        return false;
-    }
-    pt_len = in_len - OPSLET_SEC_OVERHEAD;
-    if (out_pt_cap < pt_len || aad_pfx_len + status_topic_len > sizeof(ctx_aad)) {
-        return false;
-    }
-    if (sec_mqtt_status_derive(sk, sk_len, status_topic, status_topic_len,
-                               in_pkt + 4u, key, nonce) != 0) {
-        return false;
-    }
-
-    ctx_aad_len = aad_pfx_len + status_topic_len;
-    memcpy(ctx_aad, aad_pfx, aad_pfx_len);
-    memcpy(ctx_aad + aad_pfx_len, status_topic, status_topic_len);
-    sec_put_u16be(aad_len_be, (uint16_t) ctx_aad_len);
-
-    ok = opslet_chacha20_poly1305_open_parts(
-        key, nonce,
-        aad_len_be, 2u,
-        ctx_aad, ctx_aad_len,
-        in_pkt, OPSLET_SEC_HDR_SIZE,
-        in_pkt + OPSLET_SEC_HDR_SIZE, pt_len,
-        in_pkt + OPSLET_SEC_HDR_SIZE + pt_len,
-        out_pt);
-    opslet_sec_wipe(key, sizeof(key));
-    opslet_sec_wipe(nonce, sizeof(nonce));
-    if (!ok) {
-        return false;
-    }
-    if (out_pt_len != NULL) {
-        *out_pt_len = pt_len;
-    }
-    return true;
 }

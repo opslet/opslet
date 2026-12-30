@@ -60,7 +60,6 @@ typedef struct {
     uint64_t                    expected_size;
     uint32_t                    chunk_size;
     uint64_t                    offset;
-    uint64_t                    slice_start_offset;
     uint64_t                    total_size;
     bool                        has_total;
     bool                        has_mtime;
@@ -1265,7 +1264,6 @@ static bool pull_send_range_req(struct mg_connection *c, file_pull_job_t *job) {
     opslet_snprintf(suffix, sizeof(suffix), "/v1/agent/file/%s", job->xfer_id);
     build_endpoint_url(suffix, url, sizeof(url));
 
-    job->slice_start_offset = job->offset;
     job->headers_done = false;
     job->net_err = false;
     job->peer_wants_close = false;
@@ -1693,7 +1691,6 @@ static int http_cli_start_file_pull(transport_channel_t *ch, const char *xfer_id
     job->stream_id = stream_id;
     job->expected_size = expected_size;
     job->offset = start_offset;
-    job->slice_start_offset = start_offset;
     job->chunk_size = chunk_size;
     return 0;
 }

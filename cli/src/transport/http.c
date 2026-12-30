@@ -479,9 +479,6 @@ int http_rpc_call(cli_client_t *cli, const char *op, const char *data_json,
 
     rc = parse_rpc_envelope_result(body, body_len, status, out_env, err);
     free(body);
-    if (rc == CLI_OK) {
-        cli->http_confirmed = true;
-    }
     return rc;
 }
 

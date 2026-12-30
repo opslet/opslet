@@ -713,10 +713,6 @@ int opslet_config_parse_args_ex(opslet_config_t *cfg, int argc, char **argv,
     return 0;
 }
 
-int opslet_config_parse_args(opslet_config_t *cfg, int argc, char **argv) {
-    return opslet_config_parse_args_ex(cfg, argc, argv, NULL, 0u);
-}
-
 static bool url_requires_tls(const char *url) {
     return strncmp(url, "https://", 8) == 0 ||
            strncmp(url, "wss://", 6) == 0 ||
@@ -1055,10 +1051,6 @@ int opslet_config_validate_ex(opslet_config_t *cfg, char *err_buf, size_t err_ca
     }
 
     return 0;
-}
-
-int opslet_config_validate(opslet_config_t *cfg) {
-    return opslet_config_validate_ex(cfg, NULL, 0u);
 }
 
 static bool is_path_sep(char c) {

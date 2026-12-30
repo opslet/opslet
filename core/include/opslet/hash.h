@@ -7,7 +7,6 @@
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
-#include <stdio.h>
 
 #include "opslet/mg.h"
 
@@ -28,8 +27,6 @@ void opslet_sha256_final_hex(opslet_sha256_t *ctx, char out_hex[65]);
 bool opslet_sha256_valid_hex(const char *s);
 /* Case-insensitive equality check for two 64-char hex SHA-256 digests. */
 bool opslet_sha256_equal_hex(const char *a, const char *b);
-/* Stream the remainder of fp, outputting total bytes read and lowercase hex digest. */
-int  opslet_sha256_file(FILE *fp, uint64_t *out_bytes, char out_hex[65]);
 
 #ifdef __cplusplus
 }

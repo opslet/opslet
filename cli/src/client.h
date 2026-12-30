@@ -62,7 +62,6 @@ struct cli_client {
     /* Detected remote capabilities for --proto auto */
     bool ws_unavailable;
     bool http_unavailable;
-    bool http_confirmed;
 
     /* Persistent WS connection */
     struct mg_connection *ws_conn;

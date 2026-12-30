@@ -27,16 +27,10 @@ static void test_err_names_and_validators(void) {
     CHECK(strcmp(opslet_err_name(OPSLET_ERR_NOT_SUPPORTED), "NOT_SUPPORTED") == 0);
     CHECK(strcmp(opslet_err_name(9999), "UNKNOWN") == 0);
 
-    /* Big-endian helpers & payload discriminators */
+    /* Big-endian helpers */
     opslet_put_u32be(be, 0x12345678u);
     CHECK(be[0] == 0x12u && be[1] == 0x34u && be[2] == 0x56u && be[3] == 0x78u);
     CHECK_U64_EQ(opslet_get_u32be(be), 0x12345678u);
-    CHECK(opslet_is_binary_frame((const uint8_t *) "O", 1u));
-    CHECK(!opslet_is_binary_frame((const uint8_t *) "{", 1u));
-    CHECK(!opslet_is_binary_frame(NULL, 1u));
-    CHECK(opslet_is_json_envelope((const uint8_t *) " \t\r\n{}", 6u));
-    CHECK(!opslet_is_json_envelope((const uint8_t *) "   []", 5u));
-    CHECK(!opslet_is_json_envelope(NULL, 1u));
 
     /* opslet_id_valid: 1..63 printable non-space ASCII [0x21..0x7E] */
     memset(id63, 'i', 63);
@@ -178,80 +172,24 @@ static void test_binary_frame_codec(void) {
     CHECK_INT_EQ(opslet_frame_decode_hdr(frame_buf, OPSLET_FRAME_HDR_SIZE - 1u, &dec_hdr), OPSLET_E_TRUNCATED);
     frame_buf[0] = 0x00u;
     CHECK_INT_EQ(opslet_frame_decode_hdr(frame_buf, OPSLET_FRAME_HDR_SIZE, &dec_hdr), OPSLET_E_MAGIC);
-
-    /* Concatenated frames via opslet_frame_decode_next */
-    {
-        uint8_t batch[128];
-        size_t pos = 0u;
-        size_t n = 0u;
-        size_t off = 0u;
-
-        hdr.ver = OPSLET_PROTO_VER;
-        hdr.flags = 0u;
-        hdr.kind = (uint8_t) OPSLET_KIND_STDOUT;
-        hdr.stream_id = 7u;
-        hdr.seq = 1u;
-        hdr.len = 3u;
-        CHECK_INT_EQ(opslet_frame_encode(&hdr, "abc", batch + pos, sizeof(batch) - pos, &n), OPSLET_OK);
-        pos += n;
-
-        hdr.kind = (uint8_t) OPSLET_KIND_FILE_ACK;
-        hdr.seq = 2u;
-        hdr.len = 0u;
-        CHECK_INT_EQ(opslet_frame_encode(&hdr, NULL, batch + pos, sizeof(batch) - pos, &n), OPSLET_OK);
-        pos += n;
-
-        hdr.kind = (uint8_t) OPSLET_KIND_STDERR;
-        hdr.flags = (uint8_t) OPSLET_FLAG_EOF;
-        hdr.seq = 3u;
-        hdr.len = 2u;
-        CHECK_INT_EQ(opslet_frame_encode(&hdr, "xy", batch + pos, sizeof(batch) - pos, &n), OPSLET_OK);
-        pos += n;
-
-        CHECK_INT_EQ(opslet_frame_decode_next(batch, pos, &off, &view), 1);
-        CHECK_U64_EQ(view.hdr.seq, 1u);
-        CHECK(view.hdr.len == 3u && memcmp(view.payload, "abc", 3u) == 0);
-
-        CHECK_INT_EQ(opslet_frame_decode_next(batch, pos, &off, &view), 1);
-        CHECK_U64_EQ(view.hdr.seq, 2u);
-        CHECK(view.hdr.len == 0u && view.payload == NULL);
-
-        CHECK_INT_EQ(opslet_frame_decode_next(batch, pos, &off, &view), 1);
-        CHECK_U64_EQ(view.hdr.seq, 3u);
-        CHECK(view.hdr.len == 2u && memcmp(view.payload, "xy", 2u) == 0);
-
-        CHECK_INT_EQ(opslet_frame_decode_next(batch, pos, &off, &view), 0);
-        CHECK_U64_EQ(off, pos);
-
-        /* Truncated trailing frame */
-        off = 0u;
-        CHECK_INT_EQ(opslet_frame_decode_next(batch, pos - 1u, &off, &view), 1);
-        CHECK_INT_EQ(opslet_frame_decode_next(batch, pos - 1u, &off, &view), 1);
-        CHECK_INT_EQ(opslet_frame_decode_next(batch, pos - 1u, &off, &view), OPSLET_E_TRUNCATED);
-
-        /* Offset out of range */
-        off = pos + 1u;
-        CHECK_INT_EQ(opslet_frame_decode_next(batch, pos, &off, &view), OPSLET_E_INVAL);
-    }
 }
 
 static void test_json_escaping_and_jbuf(void) {
-    char esc[64];
-    size_t elen = 0u;
     const char raw[] = "a\"b\\c\b\f\n\r\t\x01\x1f";
     opslet_jbuf_t jb;
     char *s = NULL;
     size_t slen = 0u;
 
-    CHECK_INT_EQ(opslet_json_escape_str(raw, sizeof(raw) - 1u, esc, sizeof(esc), &elen), OPSLET_OK);
-    CHECK(strcmp(esc, "a\\\"b\\\\c\\b\\f\\n\\r\\t\\u0001\\u001f") == 0);
-    CHECK_U64_EQ(elen, strlen(esc));
-
-    /* Overflow reports required length and NUL-terminates output */
-    esc[0] = 'X';
-    CHECK_INT_EQ(opslet_json_escape_str(raw, sizeof(raw) - 1u, esc, elen, &elen), OPSLET_E_OVERFLOW);
-    CHECK(esc[0] == '\0');
-    CHECK_INT_EQ(opslet_json_escape_str(NULL, 1u, esc, sizeof(esc), &elen), OPSLET_E_INVAL);
+    opslet_jbuf_init(&jb);
+    CHECK_INT_EQ(opslet_jbuf_append_json_str(&jb, raw, sizeof(raw) - 1u), OPSLET_OK);
+    s = opslet_jbuf_detach(&jb, &slen);
+    CHECK(s != NULL);
+    if (s != NULL) {
+        CHECK(strcmp(s, "\"a\\\"b\\\\c\\b\\f\\n\\r\\t\\u0001\\u001f\"") == 0);
+        CHECK_U64_EQ(slen, strlen(s));
+        free(s);
+        s = NULL;
+    }
 
     /* jbuf construction including INT64_MIN and UINT64_MAX */
     opslet_jbuf_init(&jb);
@@ -686,19 +624,6 @@ static void test_envelope_codec(void) {
     }
 }
 
-static void test_token_equal(void) {
-    CHECK(opslet_token_equal("secret-123", 10u, "secret-123", 10u));
-    CHECK(!opslet_token_equal("secret-124", 10u, "secret-123", 10u));
-    CHECK(!opslet_token_equal("secret-12", 9u, "secret-123", 10u));
-    CHECK(!opslet_token_equal("secret-1234", 11u, "secret-123", 10u));
-    CHECK(!opslet_token_equal("", 0u, "", 0u));
-    CHECK(!opslet_token_equal(NULL, 3u, "abc", 3u));
-    CHECK(!opslet_token_equal("abc", 3u, NULL, 3u));
-    CHECK(opslet_token_equal_cstr("tok-xyz", "tok-xyz"));
-    CHECK(!opslet_token_equal_cstr("tok-xyz", "tok-xyZ"));
-    CHECK(!opslet_token_equal_cstr(NULL, "tok-xyz"));
-}
-
 int main(void) {
     test_err_names_and_validators();
     test_binary_frame_codec();
@@ -706,7 +631,6 @@ int main(void) {
     test_json_sanitized_bytes();
     test_json_scanner_and_getters();
     test_envelope_codec();
-    test_token_equal();
 
     OPSLET_TEST_SUMMARY();
 }

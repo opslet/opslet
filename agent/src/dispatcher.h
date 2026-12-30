@@ -38,7 +38,6 @@ typedef int (*dispatcher_restart_req_cb)(uint64_t ch_id,
                                          char *err_buf,
                                          size_t err_cap);
 
-int  dispatcher_init(const opslet_config_t *cfg);
 int  dispatcher_init_ex(const opslet_config_t *cfg,
                         bool preserve_process_state,
                         bool preserve_nonce_cache);

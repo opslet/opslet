@@ -70,10 +70,8 @@ typedef struct {
 } opslet_config_t;
 
 void opslet_config_init_defaults(opslet_config_t *cfg);
-int  opslet_config_parse_args(opslet_config_t *cfg, int argc, char **argv);
 int  opslet_config_parse_args_ex(opslet_config_t *cfg, int argc, char **argv,
                                  char *err_buf, size_t err_cap);
-int  opslet_config_validate(opslet_config_t *cfg);
 int  opslet_config_validate_ex(opslet_config_t *cfg, char *err_buf, size_t err_cap);
 const char *opslet_transports_format(uint32_t mask, char *buf, size_t cap);
 bool opslet_config_client_needs_tls(const opslet_config_t *cfg);

@@ -569,7 +569,6 @@ static int file_put_http(cli_client_t *cli, FILE *fp, const char *local_path,
         if (seg_size == 0u) {
             seg_size = (uint32_t) CLI_HTTP_UPLOAD_SEG_BYTES;
         }
-        cli->http_confirmed = true;
         if (resume && has_sidecar) {
             save_put_sidecar(sidecar_path, upload_id, remote_path, file_size, file_mtime_ms, offset);
         }
