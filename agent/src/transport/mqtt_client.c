@@ -63,6 +63,11 @@ typedef struct {
 } mqtt_reset_recent_t;
 
 typedef struct {
+    uint64_t win_start_ms;
+    uint32_t win_count;
+} mqtt_reset_bucket_t;
+
+typedef struct {
     struct mg_mgr         *mgr;
     const opslet_config_t *cfg;
     struct mg_connection  *conn;
@@ -101,8 +106,8 @@ typedef struct {
     uint64_t               next_reconnect_ms;
     uint32_t               rng_state;
 
-    uint64_t               reset_win_start_ms;
-    uint32_t               reset_win_count;
+    mqtt_reset_bucket_t    reset_slot_bucket;
+    mqtt_reset_bucket_t    reset_unknown_bucket;
     mqtt_reset_recent_t    reset_recent[MQTT_RESET_RECENT_CAP];
     uint8_t                reset_recent_next;
 
@@ -428,6 +433,7 @@ static void mqtt_maybe_send_auth_reset(mqtt_session_slot_t *slot, const char *ct
     uint8_t pkt[OPSLET_SEC_RESET_PKT_SIZE];
     size_t pkt_len = 0u;
     uint64_t min_gap = MQTT_RESET_MIN_GAP_MS;
+    mqtt_reset_bucket_t *bucket;
     size_t i;
 
     if (g_mq.cfg == NULL || g_mq.conn == NULL || !g_mq.connected || !g_mq.sub_ready ||
@@ -453,13 +459,16 @@ static void mqtt_maybe_send_auth_reset(mqtt_session_slot_t *slot, const char *ct
         }
     }
 
-    if (g_mq.reset_win_start_ms == 0u ||
-        (now_ms >= g_mq.reset_win_start_ms &&
-         (now_ms - g_mq.reset_win_start_ms) >= MQTT_RESET_GLOBAL_WINDOW_MS)) {
-        g_mq.reset_win_start_ms = now_ms;
-        g_mq.reset_win_count = 0u;
+    /* Isolate budgets so unauthenticated traffic for unknown ctrl_ids cannot
+     * starve AUTH_RESET recovery or rekey notices for authenticated slots. */
+    bucket = (slot != NULL) ? &g_mq.reset_slot_bucket : &g_mq.reset_unknown_bucket;
+    if (bucket->win_start_ms == 0u ||
+        (now_ms >= bucket->win_start_ms &&
+         (now_ms - bucket->win_start_ms) >= MQTT_RESET_GLOBAL_WINDOW_MS)) {
+        bucket->win_start_ms = now_ms;
+        bucket->win_count = 0u;
     }
-    if (g_mq.reset_win_count >= MQTT_RESET_GLOBAL_MAX) {
+    if (bucket->win_count >= MQTT_RESET_GLOBAL_MAX) {
         return;
     }
 
@@ -476,7 +485,7 @@ static void mqtt_maybe_send_auth_reset(mqtt_session_slot_t *slot, const char *ct
         return;
     }
     OPSLET_LOGW("mqtt", "AUTH_RESET sent ctrl_id=%s", ctrl_id);
-    g_mq.reset_win_count++;
+    bucket->win_count++;
     if (slot != NULL) {
         slot->last_reset_ms = now_ms;
     } else {
