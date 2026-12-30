@@ -2663,6 +2663,7 @@ bool file_xfer_http_pull_is_active(const char *xfer_id) {
 }
 
 int file_xfer_http_get_next_batch(uint8_t **out_buf, size_t *out_len,
+                                  char *out_xfer_id, size_t xfer_id_cap,
                                   uint32_t *out_stream_id, uint32_t *out_last_seq,
                                   bool *out_eof, size_t max_bytes) {
     size_t i;
@@ -2810,6 +2811,9 @@ int file_xfer_http_get_next_batch(uint8_t **out_buf, size_t *out_len,
 
     *out_buf = batch;
     *out_len = batch_len;
+    if (out_xfer_id != NULL && xfer_id_cap > 0u) {
+        snprintf(out_xfer_id, xfer_id_cap, "%s", s->xfer_id);
+    }
     *out_stream_id = s->stream_id;
     *out_last_seq = last_seq;
     *out_eof = eof;

@@ -98,6 +98,7 @@ bool file_xfer_http_pull_is_active(const char *xfer_id);
  * Emits file.seg.hash events at segment boundaries and checks mtime/size at EOF.
  * Returns number of chunks appended (>0), 0 if none pending, <0 on error. */
 int  file_xfer_http_get_next_batch(uint8_t **out_buf, size_t *out_len,
+                                   char *out_xfer_id, size_t xfer_id_cap,
                                    uint32_t *out_stream_id, uint32_t *out_last_seq,
                                    bool *out_eof, size_t max_bytes);
 void file_xfer_http_get_batch_acked(uint32_t stream_id, uint32_t last_seq, bool eof);

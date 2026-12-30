@@ -71,12 +71,14 @@ typedef struct {
     opslet_http_chunk_decoder_t chunk_dec;
     uint64_t                    resp_len;
     uint64_t                    resp_received;
+    uint64_t                    slice_expected_len;
     int                         http_status;
     bool                        headers_done;
     bool                        skew_retried;
     bool                        retry_pending;
     bool                        net_err;
     bool                        size_err;
+    bool                        slice_len_err;
     uint8_t                     slice_retries;
     char                        req_nonce[33];
     char                        req_path[640];
@@ -142,6 +144,7 @@ typedef struct {
     char                   frames_req_path[640];
     bool                   frames_skew_retried;
     bool                   frames_inflight_is_file;
+    char                   frames_inflight_xfer_id[32];
     uint32_t               frames_inflight_stream;
     uint32_t               frames_inflight_last_seq;
     bool                   frames_inflight_eof;
@@ -714,6 +717,10 @@ static void frames_release_inflight(void) {
     g_hc.frames_inflight = NULL;
     g_hc.frames_inflight_len = 0u;
     g_hc.frames_inflight_is_file = false;
+    g_hc.frames_inflight_xfer_id[0] = '\0';
+    g_hc.frames_inflight_stream = 0u;
+    g_hc.frames_inflight_last_seq = 0u;
+    g_hc.frames_inflight_eof = false;
     g_hc.frames_retries = 0u;
 }
 
@@ -743,6 +750,10 @@ static void frames_ev_handler(struct mg_connection *c, int ev, void *ev_data) {
     }
     if (ev == MG_EV_CONNECT) {
         char url[640];
+        if (c != g_hc.frames_conn || g_hc.frames_inflight == NULL) {
+            c->is_closing = 1;
+            return;
+        }
         g_hc.frames_last_ms = pal_time_ms();
         build_endpoint_url("/v1/agent/frames", url, sizeof(url));
         if (mg_url_is_ssl(url)) {
@@ -753,7 +764,9 @@ static void frames_ev_handler(struct mg_connection *c, int ev, void *ev_data) {
         }
         (void) frames_send_current(c);
     } else if (ev == MG_EV_READ || ev == MG_EV_WRITE) {
-        g_hc.frames_last_ms = pal_time_ms();
+        if (c == g_hc.frames_conn) {
+            g_hc.frames_last_ms = pal_time_ms();
+        }
     } else if (ev == MG_EV_HTTP_MSG) {
         struct mg_http_message *hm = (struct mg_http_message *) ev_data;
         int status;
@@ -762,7 +775,7 @@ static void frames_ev_handler(struct mg_connection *c, int ev, void *ev_data) {
         bool sig_ok;
         bool wants_close;
         uint64_t now_ms;
-        if (c != g_hc.frames_conn || g_hc.frames_idle) {
+        if (c != g_hc.frames_conn || g_hc.frames_idle || g_hc.frames_inflight == NULL) {
             c->is_closing = 1;
             return;
         }
@@ -869,12 +882,21 @@ static void frames_ev_handler(struct mg_connection *c, int ev, void *ev_data) {
 }
 
 static void start_frames_post(uint8_t *buf, size_t len, bool is_file,
-                              uint32_t stream_id, uint32_t last_seq, bool eof) {
+                              const char *xfer_id, uint32_t stream_id,
+                              uint32_t last_seq, bool eof) {
     char url[640];
 
     g_hc.frames_inflight = buf;
     g_hc.frames_inflight_len = len;
     g_hc.frames_inflight_is_file = is_file;
+    if (is_file && xfer_id != NULL) {
+        if (xfer_id != g_hc.frames_inflight_xfer_id) {
+            snprintf(g_hc.frames_inflight_xfer_id, sizeof(g_hc.frames_inflight_xfer_id),
+                     "%s", xfer_id);
+        }
+    } else {
+        g_hc.frames_inflight_xfer_id[0] = '\0';
+    }
     g_hc.frames_inflight_stream = stream_id;
     g_hc.frames_inflight_last_seq = last_seq;
     g_hc.frames_inflight_eof = eof;
@@ -1033,7 +1055,14 @@ static int pull_process_wire_bytes(file_pull_job_t *job, const uint8_t *data, si
 
 static int pull_chunk_write_cb(void *ctx, const uint8_t *data, size_t len) {
     file_pull_job_t *job = (file_pull_job_t *) ctx;
-    int wrc = pull_process_wire_bytes(job, data, len);
+    int wrc;
+    if (job->http_status == 206 &&
+        ((uint64_t) len > job->slice_expected_len ||
+         job->resp_received > job->slice_expected_len - (uint64_t) len)) {
+        job->slice_len_err = true;
+        return -1;
+    }
+    wrc = pull_process_wire_bytes(job, data, len);
     if (wrc != 0) {
         if (wrc == -2) {
             job->size_err = true;
@@ -1052,6 +1081,15 @@ static void pull_finish_slice(struct mg_connection *c, file_pull_job_t *job, boo
 
     opslet_chacha20_wipe(&job->chacha);
     job->crypto_active = false;
+    if (job->http_status == 206 && job->resp_received != job->slice_expected_len) {
+        file_xfer_http_pull_abort(job->xfer_id, OPSLET_ERR_CHECKSUM_MISMATCH,
+                                  "206 response length does not match Content-Range");
+        pull_pop_front();
+        g_hc.pull_conn_xfer_id[0] = '\0';
+        c->recv.len = 0u;
+        c->is_closing = 1;
+        return;
+    }
     if (!pull_verify_chunk_sha(job)) {
         if (file_xfer_http_pull_rollback_slice(job->xfer_id, &confirmed) != 0) {
             file_xfer_http_pull_abort(job->xfer_id, OPSLET_ERR_INTERNAL_ERROR,
@@ -1092,7 +1130,7 @@ static void pull_finish_slice(struct mg_connection *c, file_pull_job_t *job, boo
     done = job->full_stream ||
            (job->has_total && job->offset >= job->total_size) ||
            (!job->has_total && job->expected_size > 0u && job->offset >= job->expected_size) ||
-           zero_body;
+           (zero_body && (!job->has_total || job->offset >= job->total_size));
 
     can_keep_alive = !job->peer_wants_close &&
                      c->recv.len == 0u &&
@@ -1102,17 +1140,16 @@ static void pull_finish_slice(struct mg_connection *c, file_pull_job_t *job, boo
     if (done) {
         (void) file_xfer_http_pull_finish(job->xfer_id);
         pull_pop_front();
-        g_hc.pull_conn_xfer_id[0] = '\0';
     } else {
         job->headers_done = false;
     }
+    g_hc.pull_conn_xfer_id[0] = '\0';
 
     if (can_keep_alive) {
         /* Defer c->pfn restore to start_next_pull_req() so Mongoose's post-HDRS
          * detach (c->pfn = NULL) cannot overwrite it if we finished inside HDRS. */
         g_hc.pull_idle = true;
         g_hc.pull_idle_since_ms = pal_time_ms();
-        g_hc.pull_conn_xfer_id[0] = '\0';
     } else {
         c->recv.len = 0u;
         c->is_closing = 1;
@@ -1130,11 +1167,16 @@ static void pull_consume_chunked(struct mg_connection *c, file_pull_job_t *job) 
         mg_iobuf_del(&c->recv, 0, consumed);
     }
     if (rc == OPSLET_CHUNK_ERR_PROTO || rc == OPSLET_CHUNK_ERR_CB) {
-        int ecode = (rc == OPSLET_CHUNK_ERR_CB && job->size_err)
-                        ? OPSLET_ERR_BAD_REQUEST
-                        : OPSLET_ERR_INTERNAL_ERROR;
+        int ecode = (rc == OPSLET_CHUNK_ERR_CB && job->slice_len_err)
+                        ? OPSLET_ERR_CHECKSUM_MISMATCH
+                        : (rc == OPSLET_CHUNK_ERR_CB && job->size_err)
+                              ? OPSLET_ERR_BAD_REQUEST
+                              : OPSLET_ERR_INTERNAL_ERROR;
         const char *msg = (rc == OPSLET_CHUNK_ERR_CB)
-                              ? (job->size_err ? "file exceeds size limit" : "disk write error")
+                              ? (job->slice_len_err
+                                     ? "206 response length does not match Content-Range"
+                                     : (job->size_err ? "file exceeds size limit"
+                                                      : "disk write error"))
                               : (err_msg != NULL ? err_msg : "malformed chunk");
         file_xfer_http_pull_abort(job->xfer_id, ecode, msg);
         pull_pop_front();
@@ -1287,9 +1329,12 @@ static void pull_ev_handler(struct mg_connection *c, int ev, void *ev_data) {
         job->http_status = status;
         job->headers_done = true;
         job->net_err = false;
+        job->size_err = false;
+        job->slice_len_err = false;
         job->peer_wants_close = http_resp_wants_close(hm);
         job->resp_received = 0u;
         job->resp_len = 0u;
+        job->slice_expected_len = 0u;
         job->use_length = false;
         job->is_chunked = false;
         opslet_http_chunk_init(&job->chunk_dec, false);
@@ -1411,6 +1456,7 @@ static void pull_ev_handler(struct mg_connection *c, int ev, void *ev_data) {
             uint64_t cr_start = 0u;
             uint64_t cr_end = 0u;
             uint64_t cr_total = 0u;
+            uint64_t cr_len;
             if (!job->is_chunked && !job->use_length) {
                 mg_iobuf_del(&c->recv, 0, head_len);
                 file_xfer_http_pull_abort(job->xfer_id, OPSLET_ERR_INTERNAL_ERROR,
@@ -1431,7 +1477,18 @@ static void pull_ev_handler(struct mg_connection *c, int ev, void *ev_data) {
                 c->is_closing = 1;
                 return;
             }
-            if (job->has_total && cr_total != job->total_size) {
+            cr_len = (cr_end - cr_start) + 1ULL;
+            if (job->use_length && job->resp_len != cr_len) {
+                mg_iobuf_del(&c->recv, 0, head_len);
+                file_xfer_http_pull_abort(job->xfer_id, OPSLET_ERR_CHECKSUM_MISMATCH,
+                                          "206 Content-Length does not match Content-Range");
+                pull_pop_front();
+                g_hc.pull_conn_xfer_id[0] = '\0';
+                c->is_closing = 1;
+                return;
+            }
+            if ((job->has_total && cr_total != job->total_size) ||
+                (job->expected_size > 0u && cr_total != job->expected_size)) {
                 mg_iobuf_del(&c->recv, 0, head_len);
                 file_xfer_http_pull_abort(job->xfer_id, OPSLET_ERR_CONFLICT,
                                           "source file size changed during transfer");
@@ -1440,6 +1497,7 @@ static void pull_ev_handler(struct mg_connection *c, int ev, void *ev_data) {
                 c->is_closing = 1;
                 return;
             }
+            job->slice_expected_len = cr_len;
             job->total_size = cr_total;
             job->has_total = true;
         } else {
@@ -1563,6 +1621,12 @@ static void start_next_pull_req(void) {
         pull_pop_front();
         return;
     }
+    if (job->expected_size > 0u && job->offset >= job->expected_size &&
+        (!job->has_total || job->offset >= job->total_size)) {
+        (void) file_xfer_http_pull_finish(job->xfer_id);
+        pull_pop_front();
+        return;
+    }
 
     job->headers_done = false;
     snprintf(g_hc.pull_conn_xfer_id, sizeof(g_hc.pull_conn_xfer_id), "%s", job->xfer_id);
@@ -1645,6 +1709,18 @@ static void http_cli_abort_file(transport_channel_t *ch, const char *xfer_id) {
             g_hc.pull_count--;
             memset(&g_hc.pull_q[g_hc.pull_count], 0, sizeof(file_pull_job_t));
             break;
+        }
+    }
+    if (g_hc.frames_inflight != NULL && g_hc.frames_inflight_is_file &&
+        strcmp(g_hc.frames_inflight_xfer_id, xfer_id) == 0) {
+        frames_release_inflight();
+        g_hc.frames_skew_retried = false;
+        g_hc.frames_handled = true;
+        g_hc.next_frames_ms = 0u;
+        if (g_hc.frames_conn != NULL && !g_hc.frames_idle) {
+            g_hc.frames_conn->is_closing = 1;
+            g_hc.frames_conn = NULL;
+            g_hc.frames_reused = false;
         }
     }
 }
@@ -1890,6 +1966,7 @@ static void http_client_tick(uint64_t now_ms) {
             /* Retry previously failed exec/file frame batch before sending newer frames */
             start_frames_post(g_hc.frames_inflight, g_hc.frames_inflight_len,
                               g_hc.frames_inflight_is_file,
+                              g_hc.frames_inflight_xfer_id,
                               g_hc.frames_inflight_stream,
                               g_hc.frames_inflight_last_seq,
                               g_hc.frames_inflight_eof);
@@ -1907,21 +1984,25 @@ static void http_client_tick(uint64_t now_ms) {
                 g_hc.frames_cap = 0u;
                 g_hc.frames_force_flush = false;
                 g_hc.frames_retries = 0u;
-                start_frames_post(buf, len, false, 0u, 0u, false);
+                start_frames_post(buf, len, false, NULL, 0u, 0u, false);
             }
 #if OPSLET_ENABLE_FILE_XFER
             else if (g_hc.reply_conn == NULL && g_hc.reply_count == 0u) {
                 /* Send file GET chunks after init reply has been delivered to console */
                 uint8_t *batch = NULL;
                 size_t blen = 0u;
+                char xfer_id[32];
                 uint32_t sid = 0u;
                 uint32_t lseq = 0u;
                 bool eof = false;
                 size_t max_bytes = (size_t) pull_range_size();
-                int n = file_xfer_http_get_next_batch(&batch, &blen, &sid, &lseq, &eof, max_bytes);
+                int n;
+                xfer_id[0] = '\0';
+                n = file_xfer_http_get_next_batch(&batch, &blen, xfer_id, sizeof(xfer_id),
+                                                  &sid, &lseq, &eof, max_bytes);
                 if (n > 0 && batch != NULL) {
                     g_hc.frames_retries = 0u;
-                    start_frames_post(batch, blen, true, sid, lseq, eof);
+                    start_frames_post(batch, blen, true, xfer_id, sid, lseq, eof);
                 }
             }
 #endif
