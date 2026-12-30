@@ -2005,6 +2005,24 @@ static void try_verify_put_segment(file_xfer_slot_t *s) {
  * Control-plane handlers
  * ========================================================================= */
 
+static bool file_xfer_json_rc_opt_ok(int rc) {
+    return rc == OPSLET_OK || rc == OPSLET_E_NOT_FOUND;
+}
+
+static bool file_xfer_json_opt_ok(uint64_t ch_id, const opslet_envelope_t *env,
+                                  bool send_resp, int rc, const char *field) {
+    char msg[96];
+    if (file_xfer_json_rc_opt_ok(rc)) {
+        return true;
+    }
+    if (send_resp) {
+        opslet_snprintf(msg, sizeof(msg), "invalid %s", field);
+        (void) dispatcher_send_resp_err(ch_id, env->id, env->op,
+                                        OPSLET_ERR_BAD_REQUEST, msg);
+    }
+    return false;
+}
+
 void file_xfer_handle_put_init(uint64_t ch_id, const opslet_envelope_t *env) {
     const char *dj = env->raw_data_json;
     size_t dlen = env->raw_data_len;
@@ -2020,6 +2038,7 @@ void file_xfer_handle_put_init(uint64_t ch_id, const opslet_envelope_t *env) {
     uint32_t seg_req = FILE_XFER_DEFAULT_SEG;
     uint32_t win_req = 0u;
     bool overwrite = true;
+    int jrc;
     int prc;
     file_xfer_slot_t *s;
     char xfer_id[32];
@@ -2062,7 +2081,11 @@ void file_xfer_handle_put_init(uint64_t ch_id, const opslet_envelope_t *env) {
         return;
     }
 
-    if (opslet_json_get_u64(dj, dlen, "size", &size_val) == OPSLET_OK) {
+    jrc = opslet_json_get_u64(dj, dlen, "size", &size_val);
+    if (!file_xfer_json_opt_ok(ch_id, env, true, jrc, "size")) {
+        return;
+    }
+    if (jrc == OPSLET_OK) {
         has_size = true;
         if (g_fx.cfg != NULL && g_fx.cfg->max_file_size > 0u &&
             size_val > g_fx.cfg->max_file_size) {
@@ -2075,8 +2098,15 @@ void file_xfer_handle_put_init(uint64_t ch_id, const opslet_envelope_t *env) {
             return;
         }
     }
-    (void) opslet_json_get_u64(dj, dlen, "mtime_ms", &mtime_val);
-    if (opslet_json_get_u32(dj, dlen, "mode", &mode_val) == OPSLET_OK && mode_val != 0u) {
+    jrc = opslet_json_get_u64(dj, dlen, "mtime_ms", &mtime_val);
+    if (!file_xfer_json_opt_ok(ch_id, env, true, jrc, "mtime_ms")) {
+        return;
+    }
+    jrc = opslet_json_get_u32(dj, dlen, "mode", &mode_val);
+    if (!file_xfer_json_opt_ok(ch_id, env, true, jrc, "mode")) {
+        return;
+    }
+    if (jrc == OPSLET_OK && mode_val != 0u) {
 #if OPSLET_ENABLE_EXEC
         const uint32_t max_mode = 07777u;
 #else
@@ -2089,13 +2119,28 @@ void file_xfer_handle_put_init(uint64_t ch_id, const opslet_envelope_t *env) {
         }
         has_mode = true;
     }
-    (void) opslet_json_get_u32(dj, dlen, "chunk_size", &chunk_req);
-    (void) opslet_json_get_u32(dj, dlen, "segment_size", &seg_req);
-    (void) opslet_json_get_u32(dj, dlen, "window", &win_req);
-    (void) opslet_json_get_bool(dj, dlen, "overwrite", &overwrite);
+    jrc = opslet_json_get_u32(dj, dlen, "chunk_size", &chunk_req);
+    if (!file_xfer_json_opt_ok(ch_id, env, true, jrc, "chunk_size")) {
+        return;
+    }
+    jrc = opslet_json_get_u32(dj, dlen, "segment_size", &seg_req);
+    if (!file_xfer_json_opt_ok(ch_id, env, true, jrc, "segment_size")) {
+        return;
+    }
+    jrc = opslet_json_get_u32(dj, dlen, "window", &win_req);
+    if (!file_xfer_json_opt_ok(ch_id, env, true, jrc, "window")) {
+        return;
+    }
+    jrc = opslet_json_get_bool(dj, dlen, "overwrite", &overwrite);
+    if (!file_xfer_json_opt_ok(ch_id, env, true, jrc, "overwrite")) {
+        return;
+    }
 
     resume_id_in[0] = '\0';
-    (void) opslet_json_get_str(dj, dlen, "resume_id", resume_id_in, sizeof(resume_id_in));
+    jrc = opslet_json_get_str(dj, dlen, "resume_id", resume_id_in, sizeof(resume_id_in));
+    if (!file_xfer_json_opt_ok(ch_id, env, true, jrc, "resume_id")) {
+        return;
+    }
 
     if (file_xfer_put_path_in_use(final_path)) {
         (void) dispatcher_send_resp_err(ch_id, env->id, env->op,
@@ -2281,6 +2326,7 @@ void file_xfer_handle_get_init(uint64_t ch_id, const opslet_envelope_t *env) {
     uint64_t fsize = 0u;
     uint32_t fmode = 0u;
     uint64_t fmtime = 0u;
+    int jrc;
     int prc;
     FILE *fp;
     uint8_t *io_buf;
@@ -2318,14 +2364,33 @@ void file_xfer_handle_get_init(uint64_t ch_id, const opslet_envelope_t *env) {
         return;
     }
 
-    (void) opslet_json_get_u64(dj, dlen, "offset", &req_offset);
-    if (opslet_json_get_u64(dj, dlen, "expected_size", &expected_size) == OPSLET_OK) {
+    jrc = opslet_json_get_u64(dj, dlen, "offset", &req_offset);
+    if (!file_xfer_json_opt_ok(ch_id, env, true, jrc, "offset")) {
+        return;
+    }
+    jrc = opslet_json_get_u64(dj, dlen, "expected_size", &expected_size);
+    if (!file_xfer_json_opt_ok(ch_id, env, true, jrc, "expected_size")) {
+        return;
+    }
+    if (jrc == OPSLET_OK) {
         has_expected_size = true;
     }
-    (void) opslet_json_get_u64(dj, dlen, "expected_mtime_ms", &expected_mtime);
-    (void) opslet_json_get_u32(dj, dlen, "chunk_size", &chunk_req);
-    (void) opslet_json_get_u32(dj, dlen, "segment_size", &seg_req);
-    (void) opslet_json_get_u32(dj, dlen, "window", &win_req);
+    jrc = opslet_json_get_u64(dj, dlen, "expected_mtime_ms", &expected_mtime);
+    if (!file_xfer_json_opt_ok(ch_id, env, true, jrc, "expected_mtime_ms")) {
+        return;
+    }
+    jrc = opslet_json_get_u32(dj, dlen, "chunk_size", &chunk_req);
+    if (!file_xfer_json_opt_ok(ch_id, env, true, jrc, "chunk_size")) {
+        return;
+    }
+    jrc = opslet_json_get_u32(dj, dlen, "segment_size", &seg_req);
+    if (!file_xfer_json_opt_ok(ch_id, env, true, jrc, "segment_size")) {
+        return;
+    }
+    jrc = opslet_json_get_u32(dj, dlen, "window", &win_req);
+    if (!file_xfer_json_opt_ok(ch_id, env, true, jrc, "window")) {
+        return;
+    }
     chunk_req = clamp_chunk_size(chunk_req);
 
     s = alloc_slot();
@@ -2452,18 +2517,20 @@ void file_xfer_handle_seg_hash(uint64_t ch_id, const opslet_envelope_t *env) {
     }
     xfer_id[0] = '\0';
     sha_buf[0] = '\0';
-    (void) opslet_json_get_str(env->raw_data_json, env->raw_data_len, "xfer_id",
-                               xfer_id, sizeof(xfer_id));
-    (void) opslet_json_get_u32(env->raw_data_json, env->raw_data_len, "stream_id", &stream_id);
-    if (opslet_json_get_u32(env->raw_data_json, env->raw_data_len, "seg_idx", &seg_idx) != OPSLET_OK ||
+    if (!file_xfer_json_rc_opt_ok(opslet_json_get_str(env->raw_data_json, env->raw_data_len,
+                                                      "xfer_id", xfer_id, sizeof(xfer_id))) ||
+        !file_xfer_json_rc_opt_ok(opslet_json_get_u32(env->raw_data_json, env->raw_data_len,
+                                                      "stream_id", &stream_id)) ||
+        opslet_json_get_u32(env->raw_data_json, env->raw_data_len, "seg_idx", &seg_idx) != OPSLET_OK ||
         opslet_json_get_u64(env->raw_data_json, env->raw_data_len, "offset", &offset) != OPSLET_OK ||
         opslet_json_get_u32(env->raw_data_json, env->raw_data_len, "len", &len) != OPSLET_OK ||
         opslet_json_get_str(env->raw_data_json, env->raw_data_len, "sha256",
                             sha_buf, sizeof(sha_buf)) != OPSLET_OK ||
-        !opslet_sha256_valid_hex(sha_buf)) {
+        !opslet_sha256_valid_hex(sha_buf) ||
+        !file_xfer_json_rc_opt_ok(opslet_json_get_bool(env->raw_data_json, env->raw_data_len,
+                                                       "eof", &eof))) {
         return;
     }
-    (void) opslet_json_get_bool(env->raw_data_json, env->raw_data_len, "eof", &eof);
 
     if (stream_id != 0u) {
         s = find_by_stream(stream_id);
@@ -2502,13 +2569,15 @@ void file_xfer_handle_seg_ack(uint64_t ch_id, const opslet_envelope_t *env) {
         return;
     }
     xfer_id[0] = '\0';
-    (void) opslet_json_get_str(env->raw_data_json, env->raw_data_len, "xfer_id",
-                               xfer_id, sizeof(xfer_id));
-    (void) opslet_json_get_u32(env->raw_data_json, env->raw_data_len, "stream_id", &stream_id);
-    if (opslet_json_get_u32(env->raw_data_json, env->raw_data_len, "seg_idx", &seg_idx) != OPSLET_OK) {
+    if (!file_xfer_json_rc_opt_ok(opslet_json_get_str(env->raw_data_json, env->raw_data_len,
+                                                      "xfer_id", xfer_id, sizeof(xfer_id))) ||
+        !file_xfer_json_rc_opt_ok(opslet_json_get_u32(env->raw_data_json, env->raw_data_len,
+                                                      "stream_id", &stream_id)) ||
+        opslet_json_get_u32(env->raw_data_json, env->raw_data_len, "seg_idx", &seg_idx) != OPSLET_OK ||
+        !file_xfer_json_rc_opt_ok(opslet_json_get_u64(env->raw_data_json, env->raw_data_len,
+                                                      "confirmed_offset", &conf_off))) {
         return;
     }
-    (void) opslet_json_get_u64(env->raw_data_json, env->raw_data_len, "confirmed_offset", &conf_off);
 
     if (stream_id != 0u) {
         s = find_by_stream(stream_id);
@@ -2548,13 +2617,22 @@ void file_xfer_handle_abort(uint64_t ch_id, const opslet_envelope_t *env, bool s
 
     xfer_id[0] = '\0';
     resume_id[0] = '\0';
-    if (env->raw_data_json != NULL) {
-        (void) opslet_json_get_str(env->raw_data_json, env->raw_data_len, "xfer_id",
-                                   xfer_id, sizeof(xfer_id));
-        (void) opslet_json_get_str(env->raw_data_json, env->raw_data_len, "resume_id",
-                                   resume_id, sizeof(resume_id));
-        (void) opslet_json_get_u32(env->raw_data_json, env->raw_data_len, "stream_id",
-                                   &stream_id);
+    if (env->raw_data_json != NULL && env->raw_data_len > 0u) {
+        int jrc = opslet_json_get_str(env->raw_data_json, env->raw_data_len, "xfer_id",
+                                      xfer_id, sizeof(xfer_id));
+        if (!file_xfer_json_opt_ok(ch_id, env, send_resp, jrc, "xfer_id")) {
+            return;
+        }
+        jrc = opslet_json_get_str(env->raw_data_json, env->raw_data_len, "resume_id",
+                                  resume_id, sizeof(resume_id));
+        if (!file_xfer_json_opt_ok(ch_id, env, send_resp, jrc, "resume_id")) {
+            return;
+        }
+        jrc = opslet_json_get_u32(env->raw_data_json, env->raw_data_len, "stream_id",
+                                  &stream_id);
+        if (!file_xfer_json_opt_ok(ch_id, env, send_resp, jrc, "stream_id")) {
+            return;
+        }
     }
 
     if (xfer_id[0] != '\0') {

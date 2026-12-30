@@ -122,6 +122,18 @@ static void send_err_reply_close(struct mg_connection *c, int http_status,
     send_err_reply(c, http_status, req_ctx, include_server_ts, err_code, msg, true);
 }
 
+static bool file_http_json_opt_ok(struct mg_connection *c,
+                                  const opslet_sec_http_req_ctx_t *req_ctx,
+                                  int rc, const char *field) {
+    char msg[96];
+    if (rc == OPSLET_OK || rc == OPSLET_E_NOT_FOUND) {
+        return true;
+    }
+    opslet_snprintf(msg, sizeof(msg), "invalid %s", field);
+    send_err_reply(c, 400, req_ctx, false, OPSLET_ERR_BAD_REQUEST, msg, false);
+    return false;
+}
+
 static int map_xfer_err_to_http(int rc) {
     switch (rc) {
         case OPSLET_ERR_CONFLICT:          return 409;
@@ -233,6 +245,7 @@ void file_http_handle_upload_init(struct mg_connection *c, const char *req_body,
     uint64_t out_offset = 0u;
     uint32_t out_seg_size = 0u;
     char err_msg[128];
+    int jrc;
     int rc;
     char body[256];
 
@@ -245,17 +258,37 @@ void file_http_handle_upload_init(struct mg_connection *c, const char *req_body,
         send_err_reply(c, 400, req_ctx, false, OPSLET_ERR_BAD_REQUEST, "path is required", false);
         return;
     }
-    if (opslet_json_get_u64(req_body, req_body_len, "size", &size) == OPSLET_OK) {
+    jrc = opslet_json_get_u64(req_body, req_body_len, "size", &size);
+    if (!file_http_json_opt_ok(c, req_ctx, jrc, "size")) {
+        return;
+    }
+    if (jrc == OPSLET_OK) {
         has_size = true;
     }
-    (void) opslet_json_get_u64(req_body, req_body_len, "mtime_ms", &mtime_ms);
-    if (opslet_json_get_u32(req_body, req_body_len, "mode", &mode_val) == OPSLET_OK) {
+    jrc = opslet_json_get_u64(req_body, req_body_len, "mtime_ms", &mtime_ms);
+    if (!file_http_json_opt_ok(c, req_ctx, jrc, "mtime_ms")) {
+        return;
+    }
+    jrc = opslet_json_get_u32(req_body, req_body_len, "mode", &mode_val);
+    if (!file_http_json_opt_ok(c, req_ctx, jrc, "mode")) {
+        return;
+    }
+    if (jrc == OPSLET_OK) {
         has_mode = true;
     }
-    (void) opslet_json_get_bool(req_body, req_body_len, "overwrite", &overwrite);
-    (void) opslet_json_get_u32(req_body, req_body_len, "segment_size", &seg_size_req);
-    (void) opslet_json_get_str(req_body, req_body_len, "resume_id",
-                               resume_id_in, sizeof(resume_id_in));
+    jrc = opslet_json_get_bool(req_body, req_body_len, "overwrite", &overwrite);
+    if (!file_http_json_opt_ok(c, req_ctx, jrc, "overwrite")) {
+        return;
+    }
+    jrc = opslet_json_get_u32(req_body, req_body_len, "segment_size", &seg_size_req);
+    if (!file_http_json_opt_ok(c, req_ctx, jrc, "segment_size")) {
+        return;
+    }
+    jrc = opslet_json_get_str(req_body, req_body_len, "resume_id",
+                              resume_id_in, sizeof(resume_id_in));
+    if (!file_http_json_opt_ok(c, req_ctx, jrc, "resume_id")) {
+        return;
+    }
 
     rc = file_xfer_http_upload_init(path_raw, has_size, size, mtime_ms, has_mode, mode_val, overwrite,
                                     seg_size_req, resume_id_in[0] != '\0' ? resume_id_in : NULL,
@@ -281,6 +314,7 @@ void file_http_handle_upload_commit(struct mg_connection *c, const char *req_bod
     bool has_mtime = false;
     uint64_t out_size = 0u;
     char err_msg[128];
+    int jrc;
     int rc;
     char body[160];
 
@@ -289,7 +323,11 @@ void file_http_handle_upload_commit(struct mg_connection *c, const char *req_bod
         send_err_reply(c, 400, req_ctx, false, OPSLET_ERR_BAD_REQUEST, "size is required", false);
         return;
     }
-    if (opslet_json_get_u64(req_body, req_body_len, "mtime_ms", &final_mtime_ms) == OPSLET_OK) {
+    jrc = opslet_json_get_u64(req_body, req_body_len, "mtime_ms", &final_mtime_ms);
+    if (!file_http_json_opt_ok(c, req_ctx, jrc, "mtime_ms")) {
+        return;
+    }
+    if (jrc == OPSLET_OK) {
         has_mtime = true;
     }
 
@@ -328,6 +366,15 @@ static void finish_put_seg(struct mg_connection *c, file_http_conn_t **slot) {
     char actual_sha[65];
     char body[160];
     uint64_t new_offset;
+
+    if (st->bytes_received == 0u) {
+        file_xfer_http_upload_end_seg(st->upload_id, &st->put_h, false, st->seg_offset);
+        st->put_seg_active = false;
+        st->fp = NULL;
+        send_err_reply_close(c, 400, rctx, false, OPSLET_ERR_BAD_REQUEST, "invalid segment length");
+        free_http_conn(slot);
+        return;
+    }
 
     opslet_sha256_final_hex(&st->sha_ctx, actual_sha);
 
@@ -623,10 +670,19 @@ bool file_http_try_start_put(struct mg_connection *c, struct mg_http_message *hm
                      (unsigned long long) confirmed_offset);
             send_json_reply_close(c, 409, rctx, false, cbody);
         } else {
-            int st_code = (begin_rc == OPSLET_ERR_BAD_REQUEST && has_cl &&
-                           seg_size > 0u && content_len > (uint64_t) seg_size)
-                              ? 413
-                              : map_xfer_err_to_http(begin_rc);
+            int st_code = map_xfer_err_to_http(begin_rc);
+            if (begin_rc == OPSLET_ERR_BAD_REQUEST && has_cl && content_len > 0u) {
+                bool seg_overflow = (seg_size > 0u && content_len > (uint64_t) seg_size);
+                bool exp_overflow = (has_expected_size &&
+                                     (content_len > expected_size ||
+                                      confirmed_offset > expected_size - content_len));
+                bool max_overflow = (cfg != NULL && cfg->max_file_size > 0u &&
+                                     (content_len > cfg->max_file_size ||
+                                      confirmed_offset > cfg->max_file_size - content_len));
+                if (seg_overflow || exp_overflow || max_overflow) {
+                    st_code = 413;
+                }
+            }
             send_err_reply_close(c, st_code, rctx, false, begin_rc,
                                  err_msg[0] != '\0' ? err_msg : opslet_err_name(begin_rc));
         }
