@@ -1059,7 +1059,8 @@ static bool host_is_mqtt_scheme(const char *url) {
 static bool host_is_mqtt_compat_scheme(const char *url) {
     return host_is_mqtt_scheme(url) ||
            strncmp(url, "tcp://", 6) == 0 || strncmp(url, "tcps://", 7) == 0 ||
-           strncmp(url, "ssl://", 6) == 0 || strncmp(url, "tls://", 6) == 0;
+           strncmp(url, "ssl://", 6) == 0 || strncmp(url, "tls://", 6) == 0 ||
+           strncmp(url, "ws://", 5) == 0 || strncmp(url, "wss://", 6) == 0;
 }
 
 /* Four-stage CLI parser: (1) prescan -h/-V/-j/-c, (2) load -c config file,
@@ -1482,7 +1483,7 @@ int cli_args_parse(cli_args_t *args, int argc, char **argv, char *err_buf, size_
     if (args->proto == CLI_PROTO_MQTT) {
         if (!host_is_mqtt_compat_scheme(args->host)) {
             set_err(err_buf, err_cap,
-                    "--proto mqtt requires an mqtt://, mqtts://, tcp://, tcps://, ssl://, or tls:// host URL");
+                    "--proto mqtt requires an mqtt://, mqtts://, tcp://, tcps://, ssl://, tls://, ws://, or wss:// host URL");
             return -1;
         }
     } else if (!host_scheme_valid(args->host)) {

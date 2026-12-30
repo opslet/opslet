@@ -113,9 +113,9 @@ If you do not have a private broker yet, you can use EMQX's public test server f
 | :--- | :--- | :--- |
 | Broker | `broker.emqx.io` | — |
 | TCP port | `1883` | `opslet` / `opsctl` / `MqttBridge` via `mqtt://broker.emqx.io:1883` |
-| WebSocket port | `8083` | `web-console` / `MqttBridge` via `ws://broker.emqx.io:8083/mqtt` |
+| WebSocket port | `8083` | `opslet` / `opsctl --proto mqtt` / `web-console` / `MqttBridge` via `ws://broker.emqx.io:8083/mqtt` |
 | SSL/TLS port | `8883` | `opslet` / `opsctl` / `MqttBridge` via `mqtts://broker.emqx.io:8883` (with the CA cert below) |
-| WebSocket Secure port | `8084` | `web-console` / `MqttBridge` via `wss://broker.emqx.io:8084/mqtt` |
+| WebSocket Secure port | `8084` | `opslet` / `opsctl --proto mqtt` / `web-console` / `MqttBridge` via `wss://broker.emqx.io:8084/mqtt` |
 | QUIC port | `14567` | MQTT over QUIC is not currently supported by `opslet` or its control clients |
 | CA certificate | [broker.emqx.io-ca.crt](https://assets.emqx.com/data/broker.emqx.io-ca.crt) | Download and pass via `opslet --tls-client-ca` / `opsctl --tls-ca` (`OPENSSL` / `MBEDTLS` builds) |
 

@@ -15,6 +15,7 @@
 
 #include "opslet/dns.h"
 #include "opslet/log.h"
+#include "opslet/mqtt_ws.h"
 #include "opslet/pal.h"
 #include "opslet/sec.h"
 #include "opslet/tls_pem.h"
@@ -433,7 +434,7 @@ void cli_client_free(cli_client_t *cli) {
     if (cli->mqtt_conn != NULL) {
         if (cli->mqtt_broker_open && !cli->mqtt_conn->is_closing) {
             uint64_t deadline = pal_time_ms() + 100ULL;
-            mg_mqtt_disconnect(cli->mqtt_conn, NULL);
+            (void) opslet_mqtt_disconnect(cli->mqtt_conn);
             cli->mqtt_conn->pfn = NULL;
             cli->mqtt_conn->is_draining = 1;
             cli->mqtt_open = false;
@@ -447,6 +448,7 @@ void cli_client_free(cli_client_t *cli) {
             cli->mqtt_conn = NULL;
         }
     }
+    opslet_mqtt_ws_rx_reset(&cli->mqtt_ws_rx);
     opslet_sec_session_reset(&cli->mqtt_sec);
     opslet_sec_wipe(cli->mqtt_pass, sizeof(cli->mqtt_pass));
     if (cli->ws_conn != NULL) {

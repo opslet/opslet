@@ -102,7 +102,7 @@ English | [简体中文](cli-and-config.zh-CN.md)
 | `-V, --version` | — | — | — | Prints `opsctl <ver> (<os>/<arch>, tls=<backend>, log_max=<LEVEL>)` |
 | `-h, --help` | — | — | — | Prints usage and exits `0` |
 
-> `-H` / `--host` scheme rules: accepts `http://`, `https://`, `ws://`, `wss://`, `mqtt://`, `mqtts://`; when `--proto mqtt` is explicit, also accepts `tcp://`, `tcps://`, `ssl://`, `tls://`. `TLS=NONE` builds reject `https`/`wss`/`mqtts`/`ssl`/`tls`/`tcps`. With `--proto auto`, `mqtt(s)://` automatically selects MQTT.
+> `-H` / `--host` scheme rules: accepts `http://`, `https://`, `ws://`, `wss://`, `mqtt://`, `mqtts://`; when `--proto mqtt` is explicit, accepts `mqtt://`, `mqtts://`, `tcp://`, `tcps://`, `ssl://`, `tls://`, `ws://`, `wss://` (MQTT-over-WebSocket). `TLS=NONE` builds reject `https`/`wss`/`mqtts`/`ssl`/`tls`/`tcps`. With `--proto auto`, `mqtt(s)://` automatically selects MQTT and `ws(s)://` selects direct WebSocket.
 
 ### 2.2 Subcommands
 

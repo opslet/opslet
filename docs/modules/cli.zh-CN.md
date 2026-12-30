@@ -33,7 +33,7 @@
 
 ### 2.2 MQTT 接入
 
-- 当 `-H` 为 `mqtt://` / `mqtts://` 时，`--proto auto` 自动选定 MQTT（显式传 `--proto http|ws` 会报协议与 URL 不匹配）；`-n/--node-id` 必填，支持 `--mqtt-prefix`、`--mqtt-user`、`--mqtt-pass` 及对应环境变量。
+- 当 `-H` 为 `mqtt://` / `mqtts://` 时，`--proto auto` 自动选定 MQTT（显式传 `--proto http|ws` 会报协议与 URL 不匹配）；显式传 `--proto mqtt` 时亦支持 `tcp://`、`tcps://`、`ssl://`、`tls://` 与 `ws://`/`wss://`（MQTT over WebSocket）。`-n/--node-id` 必填，支持 `--mqtt-prefix`、`--mqtt-user`、`--mqtt-pass` 及对应环境变量。
 - **建连与握手流程**：DNS 解析 → MQTT 3.1.1 建连（`clean_session=true`，`keepalive=30s`）→ 订阅 `{prefix}/{node_id}/c/{ctrl_id}/ctrl/up` 与 `stream/up` 并校验 `SUBACK` 无 `0x80` → 以随机生成的 `ctrl_id` 主动发送 `AUTH_INIT`（`1.5s` 重试，超时返回超时错误），收到合法 `AUTH_RESP` 后激活安全会话。
 - **子命令与自愈**：全子命令（`info`、`ping`、`exec`、`put`、`get`、`status`、`log`、`kill`、`shell`）复用与 WS 相同的流式帧与滑动窗口分片逻辑，`put`/`get` 输出的 `proto` 为 `mqtt`；收到受控端限速下发且通过 `SK` 验签的 `AUTH_RESET` 时，自动重握手并透明重发当前幂等请求。
 

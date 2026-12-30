@@ -33,7 +33,7 @@ When the target URL uses `http(s)://` or `ws(s)://`, `opsctl` selects the protoc
 
 ### 2.2 MQTT Connection
 
-- When `-H` is `mqtt://` / `mqtts://`, `--proto auto` automatically selects MQTT (explicit `--proto http|ws` reports a protocol/URL mismatch). `-n/--node-id` is required; `--mqtt-prefix`, `--mqtt-user`, `--mqtt-pass`, and their corresponding environment variables are supported.
+- When `-H` is `mqtt://` / `mqtts://`, `--proto auto` automatically selects MQTT (explicit `--proto http|ws` reports a protocol/URL mismatch). With explicit `--proto mqtt`, `tcp://`, `tcps://`, `ssl://`, `tls://`, `ws://`, and `wss://` (MQTT-over-WebSocket) are also accepted. `-n/--node-id` is required; `--mqtt-prefix`, `--mqtt-user`, `--mqtt-pass`, and their corresponding environment variables are supported.
 - **Connect and handshake flow**: DNS resolution → MQTT 3.1.1 connect (`clean_session=true`, `keepalive=30s`) → subscribe to `{prefix}/{node_id}/c/{ctrl_id}/ctrl/up` and `stream/up` and verify `SUBACK` contains no `0x80` → send `AUTH_INIT` with a randomly generated `ctrl_id` (`1.5s` retry interval; returns timeout error on expiration) → activate security session upon receiving a valid `AUTH_RESP`.
 - **Subcommands and self-healing**: All subcommands (`info`, `ping`, `exec`, `put`, `get`, `status`, `log`, `kill`, `shell`) reuse the same streaming frame and sliding-window chunked logic as WS; `put`/`get` report `proto` as `mqtt`. Upon receiving a rate-limited, `SK`-verified `AUTH_RESET` from the agent, `opsctl` automatically re-handshakes and transparently resends the current idempotent request.
 

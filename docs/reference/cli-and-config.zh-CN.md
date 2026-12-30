@@ -102,7 +102,7 @@
 | `-V, --version` | — | — | — | 打印 `opsctl <ver> (<os>/<arch>, tls=<backend>, log_max=<LEVEL>)` |
 | `-h, --help` | — | — | — | 打印使用说明并退出 `0` |
 
-> `-H` / `--host` 协议约束：支持 `http://`、`https://`、`ws://`、`wss://`、`mqtt://`、`mqtts://`；显式指定 `--proto mqtt` 时亦兼容 `tcp://`、`tcps://`、`ssl://`、`tls://`。`TLS=NONE` 构建下拒绝 `https`/`wss`/`mqtts`/`ssl`/`tls`/`tcps`；`--proto auto` 且 `-H` 为 `mqtt(s)://` 时自动选定 MQTT。
+> `-H` / `--host` 协议约束：支持 `http://`、`https://`、`ws://`、`wss://`、`mqtt://`、`mqtts://`；显式指定 `--proto mqtt` 时支持 `mqtt://`、`mqtts://`、`tcp://`、`tcps://`、`ssl://`、`tls://`、`ws://`、`wss://`（MQTT over WebSocket）。`TLS=NONE` 构建下拒绝 `https`/`wss`/`mqtts`/`ssl`/`tls`/`tcps`；`--proto auto` 下 `mqtt(s)://` 自动选定 MQTT，`ws(s)://` 自动选定直连 WebSocket。
 
 ### 2.2 子命令全表
 

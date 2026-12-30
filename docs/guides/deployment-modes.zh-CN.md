@@ -113,9 +113,9 @@ opslet \
 | :--- | :--- | :--- |
 | Broker | `broker.emqx.io` | — |
 | TCP 端口 | `1883` | `opslet` / `opsctl` / `MqttBridge` 使用 `mqtt://broker.emqx.io:1883` |
-| WebSocket 端口 | `8083` | `web-console` / `MqttBridge` 使用 `ws://broker.emqx.io:8083/mqtt` |
+| WebSocket 端口 | `8083` | `opslet` / `opsctl --proto mqtt` / `web-console` / `MqttBridge` 使用 `ws://broker.emqx.io:8083/mqtt` |
 | SSL/TLS 端口 | `8883` | `opslet` / `opsctl` / `MqttBridge` 使用 `mqtts://broker.emqx.io:8883`（配合下方 CA 证书） |
-| WebSocket Secure 端口 | `8084` | `web-console` / `MqttBridge` 使用 `wss://broker.emqx.io:8084/mqtt` |
+| WebSocket Secure 端口 | `8084` | `opslet` / `opsctl --proto mqtt` / `web-console` / `MqttBridge` 使用 `wss://broker.emqx.io:8084/mqtt` |
 | QUIC 端口 | `14567` | 当前 `opslet` 受控端与各控制端暂不支持 MQTT over QUIC |
 | CA 证书文件 | [broker.emqx.io-ca.crt](https://assets.emqx.com/data/broker.emqx.io-ca.crt) | TLS 连接时下载并通过 `opslet --tls-client-ca` / `opsctl --tls-ca` 指定（`OPENSSL` / `MBEDTLS` 构建） |
 

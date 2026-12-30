@@ -5,6 +5,7 @@
 #include "opslet/config_defs.h"
 #include "opslet/log.h"
 #include "opslet/dns.h"
+#include "opslet/mqtt_ws.h"
 #include "opslet/pal.h"
 #include "opslet/protocol.h"
 #include "opslet/sec.h"
@@ -97,6 +98,7 @@ typedef struct {
     size_t                 tx_cap;
     uint8_t               *sec_buf;
     size_t                 sec_cap;
+    struct mg_iobuf        ws_rx;
 
     uint64_t               last_rx_ms;
     uint64_t               last_tx_ms;
@@ -378,7 +380,9 @@ static bool mqtt_publish_raw(const char *topic, const uint8_t *data, size_t len,
     pub.message = mg_str_n((const char *) data, len);
     pub.qos = qos;
     pub.retain = retain;
-    (void) mg_mqtt_pub(g_mq.conn, &pub);
+    if (opslet_mqtt_pub(g_mq.conn, &pub, NULL) != 0) {
+        return false;
+    }
     g_mq.last_tx_ms = pal_time_ms();
     return true;
 }
@@ -551,7 +555,9 @@ static int mqtt_send_ctrl(transport_channel_t *ch, const char *json_str, size_t 
         return -1;
     }
     pub.message = mg_str_n((const char *) g_mq.sec_buf, out_len);
-    g_mq.last_ctrl_pub_pid = mg_mqtt_pub(g_mq.conn, &pub);
+    if (opslet_mqtt_pub(g_mq.conn, &pub, &g_mq.last_ctrl_pub_pid) != 0) {
+        return -1;
+    }
     slot->last_active_ms = pal_time_ms();
     g_mq.last_tx_ms = slot->last_active_ms;
     if (need_rekey) {
@@ -624,7 +630,9 @@ static int mqtt_send_frame(transport_channel_t *ch, const opslet_frame_hdr_t *hd
         return -1;
     }
     pub.message = mg_str_n((const char *) g_mq.sec_buf, out_len);
-    (void) mg_mqtt_pub(g_mq.conn, &pub);
+    if (opslet_mqtt_pub(g_mq.conn, &pub, NULL) != 0) {
+        return -1;
+    }
     slot->last_active_ms = pal_time_ms();
     g_mq.last_tx_ms = slot->last_active_ms;
     if (need_rekey) {
@@ -938,9 +946,43 @@ static void mqtt_handle_auth_msg(const struct mg_mqtt_message *mm,
  * MQTT connection lifecycle
  * ========================================================================= */
 
+static bool mqtt_build_connect_opts(struct mg_mqtt_opts *opts,
+                                    uint8_t *lwt_pkt, size_t lwt_cap,
+                                    size_t *lwt_pkt_len) {
+    char lwt_msg[256];
+    int n;
+
+    n = snprintf(lwt_msg, sizeof(lwt_msg), "{\"node_id\":\"%s\",\"online\":false}",
+                 g_mq.cfg->node_id);
+    if (n <= 0 || (size_t) n >= sizeof(lwt_msg) ||
+        !mqtt_build_status_payload(lwt_msg, (size_t) n, lwt_pkt, lwt_cap, lwt_pkt_len)) {
+        OPSLET_LOGE("mqtt", "failed to seal LWT status payload (fail-closed)");
+        return false;
+    }
+
+    memset(opts, 0, sizeof(*opts));
+    opts->client_id = mg_str(g_mq.client_id);
+    opts->clean = true;
+    opts->version = 4; /* MQTT 3.1.1 */
+    opts->keepalive = MQTT_KEEPALIVE_SEC;
+    if (g_mq.cfg->mqtt_user[0] != '\0') {
+        opts->user = mg_str(g_mq.cfg->mqtt_user);
+    }
+    if (g_mq.cfg->mqtt_pass[0] != '\0') {
+        opts->pass = mg_str(g_mq.cfg->mqtt_pass);
+    }
+    /* Mongoose 7.16 LWT fields in mg_mqtt_opts */
+    opts->topic = mg_str(g_mq.topic_status);
+    opts->message = mg_str_n((const char *) lwt_pkt, *lwt_pkt_len);
+    opts->qos = 1;
+    opts->retain = true;
+    return true;
+}
+
 static void mqtt_ev_handler(struct mg_connection *c, int ev, void *ev_data) {
     if (g_mq.shutting_down) {
         if (ev == MG_EV_CLOSE && c == g_mq.conn) {
+            opslet_mqtt_ws_rx_reset(&g_mq.ws_rx);
             g_mq.conn = NULL;
             g_mq.connected = false;
             g_mq.sub_ready = false;
@@ -958,6 +1000,23 @@ static void mqtt_ev_handler(struct mg_connection *c, int ev, void *ev_data) {
                 return;
             }
         }
+    } else if (ev == MG_EV_WS_OPEN) {
+        struct mg_mqtt_opts opts;
+        uint8_t lwt_pkt[384];
+        size_t lwt_pkt_len = 0u;
+
+        if (c != g_mq.conn || c->is_closing || g_mq.cfg == NULL) {
+            return;
+        }
+        if (!mqtt_build_connect_opts(&opts, lwt_pkt, sizeof(lwt_pkt), &lwt_pkt_len) ||
+            opslet_mqtt_login(c, &opts) != 0) {
+            c->is_closing = 1;
+        }
+    } else if (ev == MG_EV_WS_MSG) {
+        if (c != g_mq.conn || c->is_closing) {
+            return;
+        }
+        opslet_mqtt_ws_process_msg(c, &g_mq.ws_rx, (const struct mg_ws_message *) ev_data);
     } else if (ev == MG_EV_MQTT_OPEN) {
         /* Note: mongoose 7.16 passes &mm.ack where mm.ack is uint8_t */
         uint8_t ack = (ev_data != NULL) ? (*(const uint8_t *) ev_data) : 1u;
@@ -987,12 +1046,16 @@ static void mqtt_ev_handler(struct mg_connection *c, int ev, void *ev_data) {
         memset(&sub, 0, sizeof(sub));
         sub.qos = 1;
         sub.topic = mg_str(g_mq.topic_sub_ctrl);
-        mg_mqtt_sub(c, &sub);
-        g_mq.sub_ctrl_pid = c->mgr->mqtt_id;
+        if (opslet_mqtt_sub(c, &sub, &g_mq.sub_ctrl_pid) != 0) {
+            c->is_closing = 1;
+            return;
+        }
 
         sub.topic = mg_str(g_mq.topic_sub_stream);
-        mg_mqtt_sub(c, &sub);
-        g_mq.sub_stream_pid = c->mgr->mqtt_id;
+        if (opslet_mqtt_sub(c, &sub, &g_mq.sub_stream_pid) != 0) {
+            c->is_closing = 1;
+            return;
+        }
     } else if (ev == MG_EV_MQTT_MSG) {
         const struct mg_mqtt_message *mm = (const struct mg_mqtt_message *) ev_data;
         uint64_t now_ms = pal_time_ms();
@@ -1034,6 +1097,7 @@ static void mqtt_ev_handler(struct mg_connection *c, int ev, void *ev_data) {
         if (c != g_mq.conn) {
             return;
         }
+        opslet_mqtt_ws_rx_reset(&g_mq.ws_rx);
         g_mq.conn = NULL;
         g_mq.connected = false;
         g_mq.sub_ready = false;
@@ -1061,40 +1125,23 @@ static void mqtt_ev_handler(struct mg_connection *c, int ev, void *ev_data) {
 /* Open MQTT 3.1.1 broker session with retained LWT online=false status. */
 static void mqtt_open_url(const char *connect_url) {
     struct mg_mqtt_opts opts;
-    char lwt_msg[256];
     uint8_t lwt_pkt[384];
     size_t lwt_pkt_len = 0u;
-    int n;
+    const struct mg_mqtt_opts *connect_opts = NULL;
 
-    n = snprintf(lwt_msg, sizeof(lwt_msg), "{\"node_id\":\"%s\",\"online\":false}",
-                 g_mq.cfg->node_id);
-    if (n <= 0 || (size_t) n >= sizeof(lwt_msg) ||
-        !mqtt_build_status_payload(lwt_msg, (size_t) n, lwt_pkt, sizeof(lwt_pkt), &lwt_pkt_len)) {
-        OPSLET_LOGE("mqtt", "failed to seal LWT status payload (fail-closed)");
-        mqtt_schedule_backoff(pal_time_ms());
-        return;
+    opslet_mqtt_ws_rx_reset(&g_mq.ws_rx);
+    if (!opslet_mqtt_url_is_ws(connect_url)) {
+        if (!mqtt_build_connect_opts(&opts, lwt_pkt, sizeof(lwt_pkt), &lwt_pkt_len)) {
+            mqtt_schedule_backoff(pal_time_ms());
+            return;
+        }
+        connect_opts = &opts;
     }
-
-    memset(&opts, 0, sizeof(opts));
-    opts.client_id = mg_str(g_mq.client_id);
-    opts.clean = true;
-    opts.version = 4; /* MQTT 3.1.1 */
-    opts.keepalive = MQTT_KEEPALIVE_SEC;
-    if (g_mq.cfg->mqtt_user[0] != '\0') {
-        opts.user = mg_str(g_mq.cfg->mqtt_user);
-    }
-    if (g_mq.cfg->mqtt_pass[0] != '\0') {
-        opts.pass = mg_str(g_mq.cfg->mqtt_pass);
-    }
-    /* Mongoose 7.16 LWT fields in mg_mqtt_connect */
-    opts.topic = mg_str(g_mq.topic_status);
-    opts.message = mg_str_n((const char *) lwt_pkt, lwt_pkt_len);
-    opts.qos = 1;
-    opts.retain = true;
 
     g_mq.connect_start_ms = pal_time_ms();
     OPSLET_LOGD("mqtt", "connecting client_id=%s", g_mq.client_id);
-    g_mq.conn = mg_mqtt_connect(g_mq.mgr, connect_url, &opts, mqtt_ev_handler, NULL);
+    g_mq.conn = opslet_mqtt_connect(g_mq.mgr, connect_url, g_mq.cfg->mqtt_url,
+                                    connect_opts, mqtt_ev_handler, NULL);
     if (g_mq.conn == NULL) {
         mqtt_schedule_backoff(pal_time_ms());
         OPSLET_LOGW("mqtt", "connect failed client_id=%s backoff_ms=%llu",
@@ -1212,10 +1259,11 @@ static void mqtt_client_tick(uint64_t now_ms) {
                     (now_ms - g_mq.last_rx_ms) >= MQTT_PING_INTERVAL_MS) ||
                    (now_ms >= g_mq.last_tx_ms &&
                     (now_ms - g_mq.last_tx_ms) >= MQTT_PING_INTERVAL_MS)) {
-            mg_mqtt_ping(g_mq.conn);
-            g_mq.ping_pending = true;
-            g_mq.ping_sent_ms = now_ms;
-            g_mq.last_tx_ms = now_ms;
+            if (opslet_mqtt_ping(g_mq.conn) == 0) {
+                g_mq.ping_pending = true;
+                g_mq.ping_sent_ms = now_ms;
+                g_mq.last_tx_ms = now_ms;
+            }
         }
     } else if (g_mq.conn != NULL) {
         if (now_ms >= g_mq.connect_start_ms &&
@@ -1289,11 +1337,10 @@ static void mqtt_client_shutdown(void) {
                 pub.message = mg_str_n((const char *) offline_pkt, offline_pkt_len);
                 pub.qos = 1;
                 pub.retain = true;
-                (void) mg_mqtt_pub(g_mq.conn, &pub);
-                offline_pub_ok = true;
+                offline_pub_ok = (opslet_mqtt_pub(g_mq.conn, &pub, NULL) == 0);
             }
             if (offline_pub_ok) {
-                mg_mqtt_disconnect(g_mq.conn, NULL);
+                (void) opslet_mqtt_disconnect(g_mq.conn);
                 /* Detach MQTT protocol callback so incoming QoS 1/2 frames cannot append PUBACK after DISCONNECT */
                 g_mq.conn->pfn = NULL;
                 g_mq.conn->is_draining = 1;
@@ -1312,6 +1359,7 @@ static void mqtt_client_shutdown(void) {
             g_mq.conn = NULL;
         }
     }
+    opslet_mqtt_ws_rx_reset(&g_mq.ws_rx);
     g_mq.connected = false;
     g_mq.sub_ready = false;
     free(g_mq.tx_buf);

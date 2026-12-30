@@ -300,6 +300,7 @@ set(_OPSLET_CORE_SOURCES
     src/hash.c
     src/http_chunk.c
     src/log.c
+    src/mqtt_ws.c
     src/protocol.c
     src/sec.c
     src/utf8_win.c

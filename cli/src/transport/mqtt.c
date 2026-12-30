@@ -14,6 +14,7 @@
 #include "client_internal.h"
 
 #include "opslet/log.h"
+#include "opslet/mqtt_ws.h"
 #include "opslet/pal.h"
 #include "opslet/sec.h"
 
@@ -40,9 +41,11 @@ int cli_mqtt_configure(cli_client_t *cli, const cli_args_t *args, cli_err_t *err
     memset(norm, 0, sizeof(norm));
     memset(url_buf, 0, sizeof(url_buf));
     snprintf(norm, sizeof(norm), "%s", args->host);
-    hlen = strlen(norm);
-    while (hlen > 0u && norm[hlen - 1u] == '/') {
-        norm[--hlen] = '\0';
+    if (!opslet_mqtt_url_is_ws(norm)) {
+        hlen = strlen(norm);
+        while (hlen > 0u && norm[hlen - 1u] == '/') {
+            norm[--hlen] = '\0';
+        }
     }
 
     if (strncmp(norm, "tcp://", 6) == 0) {
@@ -53,7 +56,8 @@ int cli_mqtt_configure(cli_client_t *cli, const cli_args_t *args, cli_err_t *err
         n = snprintf(url_buf, sizeof(url_buf), "mqtts://%s", norm + 6);
     } else if (strncmp(norm, "tls://", 6) == 0) {
         n = snprintf(url_buf, sizeof(url_buf), "mqtts://%s", norm + 6);
-    } else if (strncmp(norm, "mqtt://", 7) == 0 || strncmp(norm, "mqtts://", 8) == 0) {
+    } else if (strncmp(norm, "mqtt://", 7) == 0 || strncmp(norm, "mqtts://", 8) == 0 ||
+               opslet_mqtt_url_is_ws(norm)) {
         n = snprintf(url_buf, sizeof(url_buf), "%s", norm);
     } else {
         opslet_sec_wipe(norm, sizeof(norm));
@@ -145,45 +149,17 @@ static bool cli_mqtt_publish(cli_client_t *cli, const char *topic,
                              const uint8_t *data, size_t len,
                              uint8_t qos, bool retain) {
     struct mg_mqtt_opts pub;
-    size_t topic_len;
-    size_t rem_len;
-    size_t hdr_len;
-    size_t expected;
-    size_t old_len;
 
     if (cli->mqtt_conn == NULL || cli->mqtt_conn->is_closing || topic == NULL) {
         return false;
     }
-    topic_len = strlen(topic);
-    if (topic_len > 65535u) {
-        return false;
-    }
-    rem_len = 2u + topic_len + ((qos > 0u) ? 2u : 0u);
-    if (len > 268435455u - rem_len) {
-        return false;
-    }
-    rem_len += len;
-    hdr_len = 1u + ((rem_len < 128u) ? 1u
-                    : (rem_len < 16384u) ? 2u
-                    : (rem_len < 2097152u) ? 3u
-                    : 4u);
-    expected = hdr_len + rem_len;
-
     memset(&pub, 0, sizeof(pub));
-    pub.topic = mg_str_n(topic, topic_len);
+    pub.topic = mg_str(topic);
     pub.message = mg_str_n((const char *) data, len);
     pub.qos = qos;
     pub.retain = retain;
 
-    old_len = cli->mqtt_conn->send.len;
-    if (old_len > SIZE_MAX - expected) {
-        cli->mqtt_conn->is_closing = 1;
-        return false;
-    }
-    (void) mg_mqtt_pub(cli->mqtt_conn, &pub);
-    if (cli->mqtt_conn->send.len != old_len + expected) {
-        cli->mqtt_conn->send.len = old_len;
-        cli->mqtt_conn->is_closing = 1;
+    if (opslet_mqtt_pub(cli->mqtt_conn, &pub, NULL) != 0) {
         return false;
     }
     cli->mqtt_last_tx_ms = pal_time_ms();
@@ -376,6 +352,21 @@ static bool mqtt_suback_codes_ok(const struct mg_mqtt_message *mm) {
     return true;
 }
 
+static void cli_mqtt_fill_connect_opts(const cli_client_t *cli,
+                                       struct mg_mqtt_opts *opts) {
+    memset(opts, 0, sizeof(*opts));
+    opts->client_id = mg_str(cli->mqtt_client_id);
+    opts->clean = true;
+    opts->version = 4;
+    opts->keepalive = 30;
+    if (cli->mqtt_user[0] != '\0') {
+        opts->user = mg_str(cli->mqtt_user);
+    }
+    if (cli->mqtt_pass[0] != '\0') {
+        opts->pass = mg_str(cli->mqtt_pass);
+    }
+}
+
 static void mqtt_ev_handler(struct mg_connection *c, int ev, void *ev_data) {
     cli_client_t *cli = (cli_client_t *) c->fn_data;
     if (cli == NULL) {
@@ -395,6 +386,20 @@ static void mqtt_ev_handler(struct mg_connection *c, int ev, void *ev_data) {
                 return;
             }
         }
+    } else if (ev == MG_EV_WS_OPEN) {
+        struct mg_mqtt_opts opts;
+        if (c->is_closing) {
+            return;
+        }
+        cli_mqtt_fill_connect_opts(cli, &opts);
+        if (opslet_mqtt_login(c, &opts) != 0) {
+            c->is_closing = 1;
+        }
+    } else if (ev == MG_EV_WS_MSG) {
+        if (c->is_closing) {
+            return;
+        }
+        opslet_mqtt_ws_process_msg(c, &cli->mqtt_ws_rx, (const struct mg_ws_message *) ev_data);
     } else if (ev == MG_EV_MQTT_OPEN) {
         uint8_t ack = (ev_data != NULL) ? (*(const uint8_t *) ev_data) : 1u;
         if (ack != 0u) {
@@ -417,11 +422,15 @@ static void mqtt_ev_handler(struct mg_connection *c, int ev, void *ev_data) {
             memset(&sub, 0, sizeof(sub));
             sub.qos = 1;
             sub.topic = mg_str(cli->mqtt_topic_ctrl_up);
-            mg_mqtt_sub(c, &sub);
-            cli->mqtt_sub_ctrl_pid = c->mgr->mqtt_id;
+            if (opslet_mqtt_sub(c, &sub, &cli->mqtt_sub_ctrl_pid) != 0) {
+                c->is_closing = 1;
+                return;
+            }
             sub.topic = mg_str(cli->mqtt_topic_stream_up);
-            mg_mqtt_sub(c, &sub);
-            cli->mqtt_sub_stream_pid = c->mgr->mqtt_id;
+            if (opslet_mqtt_sub(c, &sub, &cli->mqtt_sub_stream_pid) != 0) {
+                c->is_closing = 1;
+                return;
+            }
         }
     } else if (ev == MG_EV_MQTT_CMD) {
         const struct mg_mqtt_message *mm = (const struct mg_mqtt_message *) ev_data;
@@ -626,6 +635,7 @@ static void mqtt_ev_handler(struct mg_connection *c, int ev, void *ev_data) {
         }
     } else if (ev == MG_EV_CLOSE) {
         c->fn_data = NULL;
+        opslet_mqtt_ws_rx_reset(&cli->mqtt_ws_rx);
         cli->mqtt_conn = NULL;
         cli->mqtt_open = false;
         cli->mqtt_broker_open = false;
@@ -669,10 +679,11 @@ void mqtt_poll_tick(cli_client_t *cli) {
                 (now_ms - cli->mqtt_last_rx_ms) >= 20000ULL) ||
                (now_ms >= cli->mqtt_last_tx_ms &&
                 (now_ms - cli->mqtt_last_tx_ms) >= 20000ULL)) {
-        mg_mqtt_ping(cli->mqtt_conn);
-        cli->mqtt_ping_pending = true;
-        cli->mqtt_ping_sent_ms = now_ms;
-        cli->mqtt_last_tx_ms = now_ms;
+        if (opslet_mqtt_ping(cli->mqtt_conn) == 0) {
+            cli->mqtt_ping_pending = true;
+            cli->mqtt_ping_sent_ms = now_ms;
+            cli->mqtt_last_tx_ms = now_ms;
+        }
     }
 }
 
@@ -684,6 +695,7 @@ void mqtt_abort_connection(cli_client_t *cli) {
         old->is_closing = 1;
         mg_mgr_poll(&cli->mgr, 1);
     }
+    opslet_mqtt_ws_rx_reset(&cli->mqtt_ws_rx);
     cli->mqtt_open = false;
     cli->mqtt_broker_open = false;
     cli->mqtt_sub_ctrl_pid = 0u;
@@ -763,19 +775,15 @@ int mqtt_ensure_connected_ex(cli_client_t *cli, uint32_t timeout_ms,
 
         {
             struct mg_mqtt_opts opts;
-            memset(&opts, 0, sizeof(opts));
-            opts.client_id = mg_str(cli->mqtt_client_id);
-            opts.clean = true;
-            opts.version = 4;
-            opts.keepalive = 30;
-            if (cli->mqtt_user[0] != '\0') {
-                opts.user = mg_str(cli->mqtt_user);
+            const struct mg_mqtt_opts *connect_opts = NULL;
+            if (!opslet_mqtt_url_is_ws(cli->connect_mqtt_url)) {
+                cli_mqtt_fill_connect_opts(cli, &opts);
+                connect_opts = &opts;
             }
-            if (cli->mqtt_pass[0] != '\0') {
-                opts.pass = mg_str(cli->mqtt_pass);
-            }
-            cli->mqtt_conn = mg_mqtt_connect(&cli->mgr, cli->connect_mqtt_url,
-                                             &opts, mqtt_ev_handler, cli);
+            opslet_mqtt_ws_rx_reset(&cli->mqtt_ws_rx);
+            cli->mqtt_conn = opslet_mqtt_connect(&cli->mgr, cli->connect_mqtt_url,
+                                                 cli->mqtt_url, connect_opts,
+                                                 mqtt_ev_handler, cli);
         }
         if (cli->mqtt_conn == NULL) {
             cli_invalidate_host_resolved(cli);

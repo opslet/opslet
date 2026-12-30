@@ -90,6 +90,7 @@ struct cli_client {
     char                  mqtt_aad_stream_up[400];
     char                  mqtt_channel_id[352];
     struct mg_connection *mqtt_conn;
+    struct mg_iobuf       mqtt_ws_rx;
     bool                  mqtt_open;
     bool                  mqtt_broker_open;
     uint16_t              mqtt_sub_ctrl_pid;
