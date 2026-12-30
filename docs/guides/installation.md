@@ -14,9 +14,13 @@ English | [简体中文](installation.zh-CN.md)
 curl -fsSL https://github.com/opslet/opslet/releases/latest/download/install.sh | sudo sh
 ```
 
-Or with `wget` (common on minimal Linux and OpenWrt):
+On minimal Linux or OpenWrt, use `uclient-fetch` (default on OpenWrt; requires HTTPS support in firmware, i.e., `libustream` + `ca-bundle`—for minimal firmware without HTTPS, see Section 6 offline installation) or `wget`:
 
 ```sh
+# OpenWrt
+uclient-fetch -qO- https://github.com/opslet/opslet/releases/latest/download/install.sh | sh
+
+# Minimal Linux / environments with full wget
 wget -qO- https://github.com/opslet/opslet/releases/latest/download/install.sh | sh
 ```
 
@@ -54,9 +58,9 @@ Running either installer without extra options performs the following steps:
 
 ## 3. Common Installation Examples
 
-### Install `opslet` + `opsctl` with Mbed TLS and Reverse WebSocket
+### Install `opslet` + `opsctl` with Mbed TLS and Reverse WebSocket / MQTT
 
-Linux / OpenWrt (environment variables):
+Linux (environment variables, Reverse WebSocket):
 
 ```sh
 curl -fsSL https://github.com/opslet/opslet/releases/latest/download/install.sh \
@@ -70,7 +74,7 @@ curl -fsSL https://github.com/opslet/opslet/releases/latest/download/install.sh 
     sh
 ```
 
-Linux / OpenWrt (CLI options via `sh -s --`, with dedicated low-privilege user and MQTT):
+Linux (CLI options via `sh -s --`, dedicated `systemd` low-privilege user and MQTT):
 
 ```sh
 curl -fsSL https://github.com/opslet/opslet/releases/latest/download/install.sh \
@@ -79,6 +83,18 @@ curl -fsSL https://github.com/opslet/opslet/releases/latest/download/install.sh 
     --install-cli \
     --user opslet \
     --node-id edge-01 \
+    --mqtt mqtts://broker.example.com:8883 \
+    --tls-client-ca /etc/opslet/ca.pem \
+    --token replace-with-strong-token
+```
+
+OpenWrt (runs as `root` by default using `uclient-fetch`, no `sudo`; installs agent only—add `--install-cli` if `opsctl` is also needed; `--user` is ignored under `procd`, and online download requires HTTPS support in firmware—otherwise see Section 6 offline installation):
+
+```sh
+uclient-fetch -qO- https://github.com/opslet/opslet/releases/latest/download/install.sh \
+  | sh -s -- \
+    --tls mbedtls \
+    --node-id router-01 \
     --mqtt mqtts://broker.example.com:8883 \
     --tls-client-ca /etc/opslet/ca.pem \
     --token replace-with-strong-token
@@ -230,10 +246,15 @@ For full configuration semantics and validation rules, see [../reference/cli-and
 
 - **Incremental config update (no download)**: Pass `--update-config` (`-UpdateConfig` / `OPSLET_INSTALL_UPDATE_CONFIG=1`) to update specific keys in an existing `key=value` `opslet.conf`, keep all other settings (including your `token` and comments), automatically save a timestamped backup (`<config>.bak.<YYYYMMDDHHMMSS>`), and restart the service:
   ```sh
-  # Linux / OpenWrt: keep existing token, switch from default listen to reverse WebSocket
+  # Linux: keep existing token, switch from default listen to reverse WebSocket
   curl -fsSL https://github.com/opslet/opslet/releases/latest/download/install.sh \
     | sudo sh -s -- --update-config --unset listen --console wss://console.example.com:8443/v1/agent/ws
 
+  # OpenWrt
+  uclient-fetch -qO- https://github.com/opslet/opslet/releases/latest/download/install.sh \
+    | sh -s -- --update-config --unset listen --console wss://console.example.com:8443/v1/agent/ws
+  ```
+  ```powershell
   # Windows (elevated PowerShell): update log level only
   $env:OPSLET_INSTALL_UPDATE_CONFIG = '1'
   $env:OPSLET_LOG_LEVEL = 'debug'
@@ -246,11 +267,15 @@ For full configuration semantics and validation rules, see [../reference/cli-and
 - **Custom mirror / internal server**: Pass `--base-url <url>` (or `OPSLET_INSTALL_BASE_URL`) pointing to a host mirroring `<base-url>/download/<version>/opslet-<version>-<os>-<arch>.<ext>` and `SHA256SUMS.txt`. When using a static mirror without `/latest` redirect support, pass `--version <tag>` explicitly.
 - **Self-signed HTTPS mirrors / minimal hosts without CA bundles**: Only in trusted networks where installing CA certificates is impractical, pass `--insecure` (`-Insecure` / `OPSLET_INSTALL_INSECURE=1`) to skip HTTPS certificate verification during installer downloads (and add `-k` / `--no-check-certificate` / `-SkipCertificateCheck` to the outer command fetching the script itself). This does not modify `tls_insecure` in `opslet.conf`:
   ```sh
-  # Linux / OpenWrt (curl)
+  # Linux (curl)
   curl -fsSLk https://mirror.internal/opslet/releases/latest/download/install.sh \
     | sudo sh -s -- --insecure --base-url https://mirror.internal/opslet/releases
 
-  # OpenWrt / minimal Linux (wget)
+  # OpenWrt (uclient-fetch)
+  uclient-fetch --no-check-certificate -qO- https://mirror.internal/opslet/releases/latest/download/install.sh \
+    | sh -s -- --insecure --base-url https://mirror.internal/opslet/releases
+
+  # Minimal Linux (wget)
   wget --no-check-certificate -qO- https://mirror.internal/opslet/releases/latest/download/install.sh \
     | sh -s -- --insecure --base-url https://mirror.internal/opslet/releases
   ```
@@ -262,9 +287,9 @@ For full configuration semantics and validation rules, see [../reference/cli-and
   Remove-Item Env:OPSLET_INSTALL_INSECURE, Env:OPSLET_INSTALL_BASE_URL -ErrorAction SilentlyContinue
   ```
   On Windows PowerShell 5.1 (`Invoke-RestMethod` does not support `-SkipCertificateCheck`), download the script first (e.g. with `curl.exe -fsSLk -o install.ps1 https://mirror.internal/opslet/releases/latest/download/install.ps1`) and then run `.\install.ps1 -Insecure -BaseUrl https://mirror.internal/opslet/releases`.
-- **Offline archive**: Transfer the release `.tar.gz` or `.zip` file to the target host and pass `--archive <path>` (or `OPSLET_INSTALL_ARCHIVE`):
+- **Offline archive**: Transfer the release `.tar.gz` or `.zip` file to the target host and pass `--archive <path>` (or `OPSLET_INSTALL_ARCHIVE`; OpenWrt runs as `root` by default, so `sudo` is not needed):
   ```sh
-  sudo sh install.sh --archive ./opslet-v0.1.0-linux-mipsle.tar.gz --tls builtin
+  sh install.sh --archive ./opslet-v0.1.0-linux-mipsle.tar.gz --tls builtin
   ```
 
 ---
@@ -274,9 +299,14 @@ For full configuration semantics and validation rules, see [../reference/cli-and
 Remove the service and installed binaries while keeping `opslet.conf`:
 
 ```sh
-# Linux / OpenWrt / macOS
+# Linux / macOS
 curl -fsSL https://github.com/opslet/opslet/releases/latest/download/install.sh | sudo sh -s -- --uninstall
 
+# OpenWrt
+uclient-fetch -qO- https://github.com/opslet/opslet/releases/latest/download/install.sh | sh -s -- --uninstall
+```
+
+```powershell
 # Windows (elevated PowerShell)
 $env:OPSLET_INSTALL_UNINSTALL = '1'
 irm https://github.com/opslet/opslet/releases/latest/download/install.ps1 | iex
@@ -286,12 +316,62 @@ Remove-Item Env:OPSLET_INSTALL_UNINSTALL -ErrorAction SilentlyContinue
 To also remove `opslet.conf`, any `<config>.bak.*` backups, and the empty parent directory, add `--purge` (`OPSLET_INSTALL_PURGE=1`):
 
 ```sh
-# Linux / OpenWrt / macOS
+# Linux / macOS
 curl -fsSL https://github.com/opslet/opslet/releases/latest/download/install.sh | sudo sh -s -- --uninstall --purge
 
+# OpenWrt
+uclient-fetch -qO- https://github.com/opslet/opslet/releases/latest/download/install.sh | sh -s -- --uninstall --purge
+```
+
+```powershell
 # Windows (elevated PowerShell)
 $env:OPSLET_INSTALL_UNINSTALL = '1'
 $env:OPSLET_INSTALL_PURGE = '1'
 irm https://github.com/opslet/opslet/releases/latest/download/install.ps1 | iex
 Remove-Item Env:OPSLET_INSTALL_UNINSTALL, Env:OPSLET_INSTALL_PURGE -ErrorAction SilentlyContinue
 ```
+
+### Uninstalling Custom-Path and `opsctl`-Only Installs
+
+If you customized `--bin-dir`, `--service-name`, or `--config` during installation, pass the same options when uninstalling. For a user-directory `opsctl`-only install (no system service), uninstalling likewise requires no `root` or administrator privileges:
+
+```sh
+# Linux / macOS (remove opsctl from ~/.local/bin)
+curl -fsSL https://github.com/opslet/opslet/releases/latest/download/install.sh \
+  | sh -s -- --uninstall --bin-dir "$HOME/.local/bin"
+```
+
+```powershell
+# Windows (remove opsctl.exe from %LOCALAPPDATA%\opslet\bin)
+$env:OPSLET_INSTALL_UNINSTALL = '1'
+$env:OPSLET_INSTALL_BIN_DIR = "$env:LOCALAPPDATA\opslet\bin"
+irm https://github.com/opslet/opslet/releases/latest/download/install.ps1 | iex
+Remove-Item Env:OPSLET_INSTALL_UNINSTALL, Env:OPSLET_INSTALL_BIN_DIR -ErrorAction SilentlyContinue
+```
+
+If you extracted a release archive and ran binaries manually (without registering a service via the installer), stop the running process and delete the extracted directory along with any config files you created.
+
+---
+
+## 8. Release Assets & Binaries
+
+Each GitHub Release publishes the following top-level assets:
+
+| Release Asset | Description |
+| :--- | :--- |
+| `install.sh` | One-click install & uninstall script for Linux / OpenWrt / macOS (POSIX `sh`) |
+| `install.ps1` | One-click install & uninstall script for Windows (PowerShell) |
+| `SHA256SUMS.txt` | SHA-256 checksums covering all release archives and installer scripts |
+| `opslet-<version>-<os>-<arch>.tar.gz` | Standalone release archives for Linux static musl (`amd64` / `386` / `arm64` / `armv7` / `mipsle` / `mips` / `riscv64`) and macOS (`darwin-arm64` / `darwin-amd64`) |
+| `opslet-<version>-windows-<arch>.zip` | Standalone release archives for Windows (`amd64` / `386` / `arm64`) |
+
+Each release archive extracts flatly to 4 standalone binaries plus license and third-party notices (Linux musl is fully static; Windows and macOS depend only on OS system libraries and statically link Mbed TLS):
+
+| Archive File (`.exe` on Windows) | Description & Recommended Use |
+| :--- | :--- |
+| `opsctl` | Full-featured CLI control client (statically linked Mbed TLS + mTLS); automatically adapts to plaintext or encrypted agents based on URL scheme and works with all `opslet` variants below |
+| `opslet-<os>-<arch>-tls-none` | Full-protocol agent without TLS; smallest footprint, suited for private LANs, tunnels, or TLS-terminating reverse proxies |
+| `opslet-<os>-<arch>-tls-builtin` | Full-protocol agent with built-in lightweight TLS 1.3 and zero external dependencies; encryption only, no CA chain verification or mTLS (server private keys limited to SEC1 `secp256r1`) |
+| `opslet-<os>-<arch>-tls-mbedtls` | Full-protocol agent with full Mbed TLS + mTLS; supports CA/SAN verification and mutual authentication, recommended for public/production networks |
+
+For smaller single-protocol binaries (such as `direct` / `edge-http` / `edge-ws` / `iot-mqtt`), see [Build & Profiles](./build-and-profiles.md).

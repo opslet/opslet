@@ -14,9 +14,13 @@
 curl -fsSL https://github.com/opslet/opslet/releases/latest/download/install.sh | sudo sh
 ```
 
-或使用 `wget`（常见于精简 Linux 与 OpenWrt）：
+在精简 Linux 或 OpenWrt 上，可使用 `uclient-fetch`（OpenWrt 默认工具，需固件具备 HTTPS 支持，即 `libustream` + `ca-bundle`；无 HTTPS 支持时见第 6 节离线安装）或 `wget`：
 
 ```sh
+# OpenWrt
+uclient-fetch -qO- https://github.com/opslet/opslet/releases/latest/download/install.sh | sh
+
+# 精简 Linux / 已安装完整版 wget 的环境
 wget -qO- https://github.com/opslet/opslet/releases/latest/download/install.sh | sh
 ```
 
@@ -54,9 +58,9 @@ irm https://github.com/opslet/opslet/releases/latest/download/install.ps1 | iex
 
 ## 3. 常用安装示例
 
-### 安装 `opslet` + `opsctl`（Mbed TLS + 反向 WebSocket 接入）
+### 安装 `opslet` + `opsctl`（Mbed TLS + 反向 WebSocket / MQTT 接入）
 
-Linux / OpenWrt（通过环境变量控制）：
+Linux（通过环境变量控制，接入反向 WebSocket）：
 
 ```sh
 curl -fsSL https://github.com/opslet/opslet/releases/latest/download/install.sh \
@@ -70,7 +74,7 @@ curl -fsSL https://github.com/opslet/opslet/releases/latest/download/install.sh 
     sh
 ```
 
-Linux / OpenWrt（通过 `sh -s --` 传递参数，指定低权限用户并接入 MQTT）：
+Linux（通过 `sh -s --` 传递参数，指定 `systemd` 低权限用户并接入 MQTT）：
 
 ```sh
 curl -fsSL https://github.com/opslet/opslet/releases/latest/download/install.sh \
@@ -79,6 +83,18 @@ curl -fsSL https://github.com/opslet/opslet/releases/latest/download/install.sh 
     --install-cli \
     --user opslet \
     --node-id edge-01 \
+    --mqtt mqtts://broker.example.com:8883 \
+    --tls-client-ca /etc/opslet/ca.pem \
+    --token replace-with-strong-token
+```
+
+OpenWrt（默认 `root` 执行，使用 `uclient-fetch`，无需 `sudo`；仅安装受控端，如需同时安装 `opsctl` 可追加 `--install-cli`；`procd` 下忽略 `--user`，在线下载需固件支持 HTTPS，否则见第 6 节离线安装）：
+
+```sh
+uclient-fetch -qO- https://github.com/opslet/opslet/releases/latest/download/install.sh \
+  | sh -s -- \
+    --tls mbedtls \
+    --node-id router-01 \
     --mqtt mqtts://broker.example.com:8883 \
     --tls-client-ca /etc/opslet/ca.pem \
     --token replace-with-strong-token
@@ -230,10 +246,15 @@ curl -fsSL https://github.com/opslet/opslet/releases/latest/download/install.sh 
 
 - **增量修改配置（免重新下载）**：传入 `--update-config`（`-UpdateConfig` / `OPSLET_INSTALL_UPDATE_CONFIG=1`），仅更新或删除指定配置键，保留注释及其他已有配置（包括原 `token`），自动在同目录备份旧文件（`<配置文件>.bak.<年月日时分秒>`）并重启服务：
   ```sh
-  # Linux / OpenWrt：保留原 token，移除默认 listen 并切换为反向 WebSocket
+  # Linux：保留原 token，移除默认 listen 并切换为反向 WebSocket
   curl -fsSL https://github.com/opslet/opslet/releases/latest/download/install.sh \
     | sudo sh -s -- --update-config --unset listen --console wss://console.example.com:8443/v1/agent/ws
 
+  # OpenWrt
+  uclient-fetch -qO- https://github.com/opslet/opslet/releases/latest/download/install.sh \
+    | sh -s -- --update-config --unset listen --console wss://console.example.com:8443/v1/agent/ws
+  ```
+  ```powershell
   # Windows（管理员 PowerShell）：仅调整日志级别并重启服务
   $env:OPSLET_INSTALL_UPDATE_CONFIG = '1'
   $env:OPSLET_LOG_LEVEL = 'debug'
@@ -246,11 +267,15 @@ curl -fsSL https://github.com/opslet/opslet/releases/latest/download/install.sh 
 - **自定义镜像 / 内网源**：传入 `--base-url <url>`（或 `OPSLET_INSTALL_BASE_URL`），目标地址按 `<base-url>/download/<version>/opslet-<version>-<os>-<arch>.<ext>` 与 `SHA256SUMS.txt` 提供文件即可。若静态镜像不支持 `/latest` 重定向，需同时指定 `--version <tag>`。
 - **自签证书内网源 / 缺少 CA 根证书的精简设备**：仅建议在可信内网且不便安装 CA 证书时使用，传入 `--insecure`（`-Insecure` / `OPSLET_INSTALL_INSECURE=1`）跳过安装脚本下载阶段的 HTTPS 校验（外层拉取脚本本身需配合 `-k` / `--no-check-certificate` / `-SkipCertificateCheck`）。该选项不会影响 `opslet.conf` 中的 `tls_insecure`：
   ```sh
-  # Linux / OpenWrt（curl）
+  # Linux（curl）
   curl -fsSLk https://mirror.internal/opslet/releases/latest/download/install.sh \
     | sudo sh -s -- --insecure --base-url https://mirror.internal/opslet/releases
 
-  # OpenWrt / 精简 Linux（wget）
+  # OpenWrt（uclient-fetch）
+  uclient-fetch --no-check-certificate -qO- https://mirror.internal/opslet/releases/latest/download/install.sh \
+    | sh -s -- --insecure --base-url https://mirror.internal/opslet/releases
+
+  # 精简 Linux（wget）
   wget --no-check-certificate -qO- https://mirror.internal/opslet/releases/latest/download/install.sh \
     | sh -s -- --insecure --base-url https://mirror.internal/opslet/releases
   ```
@@ -262,9 +287,9 @@ curl -fsSL https://github.com/opslet/opslet/releases/latest/download/install.sh 
   Remove-Item Env:OPSLET_INSTALL_INSECURE, Env:OPSLET_INSTALL_BASE_URL -ErrorAction SilentlyContinue
   ```
   在 Windows PowerShell 5.1 下（`Invoke-RestMethod` 不支持 `-SkipCertificateCheck`），可先下载脚本到本地（如 `curl.exe -fsSLk -o install.ps1 https://mirror.internal/opslet/releases/latest/download/install.ps1`），再执行 `.\install.ps1 -Insecure -BaseUrl https://mirror.internal/opslet/releases`。
-- **离线归档安装**：将发布压缩包拷贝至目标主机后，通过 `--archive <path>`（或 `OPSLET_INSTALL_ARCHIVE`）直接安装：
+- **离线归档安装**：将发布压缩包拷贝至目标主机后，通过 `--archive <path>`（或 `OPSLET_INSTALL_ARCHIVE`）直接安装（OpenWrt 默认以 `root` 运行，无需 `sudo`）：
   ```sh
-  sudo sh install.sh --archive ./opslet-v0.1.0-linux-mipsle.tar.gz --tls builtin
+  sh install.sh --archive ./opslet-v0.1.0-linux-mipsle.tar.gz --tls builtin
   ```
 
 ---
@@ -274,9 +299,14 @@ curl -fsSL https://github.com/opslet/opslet/releases/latest/download/install.sh 
 卸载服务与已安装二进制文件（默认保留 `opslet.conf`）：
 
 ```sh
-# Linux / OpenWrt / macOS
+# Linux / macOS
 curl -fsSL https://github.com/opslet/opslet/releases/latest/download/install.sh | sudo sh -s -- --uninstall
 
+# OpenWrt
+uclient-fetch -qO- https://github.com/opslet/opslet/releases/latest/download/install.sh | sh -s -- --uninstall
+```
+
+```powershell
 # Windows（管理员 PowerShell）
 $env:OPSLET_INSTALL_UNINSTALL = '1'
 irm https://github.com/opslet/opslet/releases/latest/download/install.ps1 | iex
@@ -286,12 +316,62 @@ Remove-Item Env:OPSLET_INSTALL_UNINSTALL -ErrorAction SilentlyContinue
 如需连同配置文件、`<config>.bak.*` 备份及空配置目录一并清理，额外传入 `--purge`（`OPSLET_INSTALL_PURGE=1`）：
 
 ```sh
-# Linux / OpenWrt / macOS
+# Linux / macOS
 curl -fsSL https://github.com/opslet/opslet/releases/latest/download/install.sh | sudo sh -s -- --uninstall --purge
 
+# OpenWrt
+uclient-fetch -qO- https://github.com/opslet/opslet/releases/latest/download/install.sh | sh -s -- --uninstall --purge
+```
+
+```powershell
 # Windows（管理员 PowerShell）
 $env:OPSLET_INSTALL_UNINSTALL = '1'
 $env:OPSLET_INSTALL_PURGE = '1'
 irm https://github.com/opslet/opslet/releases/latest/download/install.ps1 | iex
 Remove-Item Env:OPSLET_INSTALL_UNINSTALL, Env:OPSLET_INSTALL_PURGE -ErrorAction SilentlyContinue
 ```
+
+### 卸载自定义路径安装与仅 `opsctl` 安装
+
+若安装时自定义了 `--bin-dir`、`--service-name` 或 `--config`，卸载时传入相同参数即可。仅在用户目录安装 `opsctl`（无系统服务）时，卸载同样无需 `root` 或管理员权限：
+
+```sh
+# Linux / macOS（移除 ~/.local/bin 中的 opsctl）
+curl -fsSL https://github.com/opslet/opslet/releases/latest/download/install.sh \
+  | sh -s -- --uninstall --bin-dir "$HOME/.local/bin"
+```
+
+```powershell
+# Windows（移除 %LOCALAPPDATA%\opslet\bin 中的 opsctl.exe）
+$env:OPSLET_INSTALL_UNINSTALL = '1'
+$env:OPSLET_INSTALL_BIN_DIR = "$env:LOCALAPPDATA\opslet\bin"
+irm https://github.com/opslet/opslet/releases/latest/download/install.ps1 | iex
+Remove-Item Env:OPSLET_INSTALL_UNINSTALL, Env:OPSLET_INSTALL_BIN_DIR -ErrorAction SilentlyContinue
+```
+
+若是手动解压发布压缩包运行（未通过安装脚本注册系统服务），停止进程后直接删除解压目录及自行创建的配置文件即可。
+
+---
+
+## 8. 发布资产与二进制程序说明
+
+每次 GitHub Release 发布以下顶层资产：
+
+| 发布资产 | 说明 |
+| :--- | :--- |
+| `install.sh` | Linux / OpenWrt / macOS 一键安装与卸载脚本（POSIX `sh`） |
+| `install.ps1` | Windows 一键安装与卸载脚本（PowerShell） |
+| `SHA256SUMS.txt` | 同版本所有发布压缩包与安装脚本的 SHA-256 校验清单 |
+| `opslet-<version>-<os>-<arch>.tar.gz` | Linux 静态 musl（`amd64` / `386` / `arm64` / `armv7` / `mipsle` / `mips` / `riscv64`）与 macOS（`darwin-arm64` / `darwin-amd64`）独立发布压缩包 |
+| `opslet-<version>-windows-<arch>.zip` | Windows（`amd64` / `386` / `arm64`）独立发布压缩包 |
+
+每个发布压缩包平铺包含 4 个独立可执行文件（另附许可与第三方声明文件；Linux musl 为全静态二进制，Windows 与 macOS 仅依赖操作系统库并静态链接 Mbed TLS）：
+
+| 压缩包内文件（Windows 带 `.exe`） | 用途与适用场景 |
+| :--- | :--- |
+| `opsctl` | 全功能命令行控制端（静态链接 Mbed TLS + mTLS）；按 URL 协议自动适配明文与加密受控端，可对接下方全部 `opslet` 变体 |
+| `opslet-<os>-<arch>-tls-none` | 全协议受控端（无 TLS）；体积最小，适合内网、隧道或由反向代理终结 TLS 的场景 |
+| `opslet-<os>-<arch>-tls-builtin` | 全协议受控端（内置轻量 TLS 1.3，零外部依赖）；仅加密，不做 CA 证书链校验或 mTLS，服务端私钥仅限 SEC1 `secp256r1` |
+| `opslet-<os>-<arch>-tls-mbedtls` | 全协议受控端（完整 Mbed TLS + mTLS）；支持 CA / SAN 校验与双向认证，适合公网与生产环境 |
+
+如需更小体积的单协议裁剪版本（如 `direct` / `edge-http` / `edge-ws` / `iot-mqtt`），见[编译与裁剪](./build-and-profiles.zh-CN.md)。

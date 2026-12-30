@@ -2,7 +2,7 @@
 
 [English](README.md) | 简体中文
 
-- [一键安装](./installation.zh-CN.md)：Linux / OpenWrt / macOS / Windows 一键脚本安装、参数与环境变量参考、服务托管、升级与卸载
+- [一键安装](./installation.zh-CN.md)：Linux / OpenWrt / macOS / Windows 一键脚本安装、参数与环境变量参考、服务托管、升级、卸载与发布资产说明
 - [远程升级指南](./upgrade.zh-CN.md)：为何不内置自升级的设计说明，以及跨平台远程升级编排指南（`reload` + `restart`）
 - [快速上手](./quick-start.zh-CN.md)：下载二进制程序、部署受控端到使用 `opsctl` 和 Web 控制台的入门流程
 - [编译与裁剪](./build-and-profiles.zh-CN.md)：本地编译、静态交叉编译、按协议裁剪体积与发布压缩包说明
