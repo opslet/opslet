@@ -1643,12 +1643,16 @@ FILE *pal_file_open_excl(const char *path) {
 }
 
 FILE *pal_file_open_rw_existing(const char *path) {
-    int flags = O_RDWR;
+    int flags = O_RDWR | O_NONBLOCK;
     int fd;
+    int fl;
     struct stat st;
     FILE *fp;
 #ifdef O_CLOEXEC
     flags |= O_CLOEXEC;
+#endif
+#ifdef O_NOCTTY
+    flags |= O_NOCTTY;
 #endif
 #ifdef O_NOFOLLOW
     flags |= O_NOFOLLOW;
@@ -1657,8 +1661,20 @@ FILE *pal_file_open_rw_existing(const char *path) {
         errno = EINVAL;
         return NULL;
     }
-    fd = open(path, flags);
+    do {
+        fd = open(path, flags);
+    } while (fd < 0 && errno == EINTR);
     if (fd < 0) {
+#if defined(EMLINK)
+        if (errno == EMLINK) {
+            errno = ELOOP;
+        }
+#endif
+#if defined(EFTYPE)
+        if (errno == EFTYPE) {
+            errno = ELOOP;
+        }
+#endif
         return NULL;
     }
     if (fstat(fd, &st) != 0) {
@@ -1670,6 +1686,13 @@ FILE *pal_file_open_rw_existing(const char *path) {
     if (!S_ISREG(st.st_mode)) {
         close(fd);
         errno = S_ISDIR(st.st_mode) ? EISDIR : EINVAL;
+        return NULL;
+    }
+    fl = fcntl(fd, F_GETFL, 0);
+    if (fl < 0 || ((fl & O_NONBLOCK) != 0 && fcntl(fd, F_SETFL, fl & ~O_NONBLOCK) != 0)) {
+        int saved = errno;
+        close(fd);
+        errno = saved;
         return NULL;
     }
     fp = fdopen(fd, "r+b");

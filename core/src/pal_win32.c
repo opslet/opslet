@@ -1904,6 +1904,7 @@ FILE *pal_file_open_rw_existing(const char *path) {
     wchar_t *wpath;
     HANDLE probe;
     HANDLE h;
+    DWORD reopen_flags;
     BY_HANDLE_FILE_INFORMATION bhfi;
     int fd;
     FILE *fp;
@@ -1932,9 +1933,15 @@ FILE *pal_file_open_rw_existing(const char *path) {
         errno = pal_map_win_err(GetLastError());
         return NULL;
     }
-    if (GetFileType(probe) != FILE_TYPE_DISK || !GetFileInformationByHandle(probe, &bhfi)) {
+    if (GetFileType(probe) != FILE_TYPE_DISK) {
         CloseHandle(probe);
         errno = EINVAL;
+        return NULL;
+    }
+    if (!GetFileInformationByHandle(probe, &bhfi)) {
+        DWORD err = GetLastError();
+        CloseHandle(probe);
+        errno = pal_map_win_err(err);
         return NULL;
     }
     if ((bhfi.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0 &&
@@ -1948,12 +1955,26 @@ FILE *pal_file_open_rw_existing(const char *path) {
         errno = EISDIR;
         return NULL;
     }
+    if ((bhfi.dwFileAttributes & FILE_ATTRIBUTE_DEVICE) != 0) {
+        CloseHandle(probe);
+        errno = EINVAL;
+        return NULL;
+    }
+    reopen_flags = ((bhfi.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) == 0)
+                   ? FILE_FLAG_OPEN_REPARSE_POINT : 0u;
     h = ReOpenFile(probe, GENERIC_READ | GENERIC_WRITE,
                    FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
-                   FILE_ATTRIBUTE_NORMAL);
-    CloseHandle(probe);
+                   reopen_flags);
     if (h == INVALID_HANDLE_VALUE) {
-        errno = pal_map_win_err(GetLastError());
+        DWORD err = GetLastError();
+        CloseHandle(probe);
+        errno = pal_map_win_err(err);
+        return NULL;
+    }
+    CloseHandle(probe);
+    if (GetFileType(h) != FILE_TYPE_DISK) {
+        CloseHandle(h);
+        errno = EINVAL;
         return NULL;
     }
     fd = _open_osfhandle((intptr_t) h, _O_RDWR | _O_BINARY);
