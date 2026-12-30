@@ -2131,25 +2131,22 @@ static void pal_probe_report_errno(int fd, int err_val) {
     (void) r;
 }
 
-static void pal_reap_probe_child(pid_t pid, bool child_exited, bool force_kill, int *out_status) {
+static void pal_reap_probe_child(pid_t pid, bool force_kill, int *out_status) {
     int status = 0;
     if (pid <= 0) {
         return;
     }
     if (force_kill) {
-        /* Always kill the child session's process group (including escaped descendants). */
+        /* Kill the child session's process group (including escaped descendants)
+         * before reaping pid so the PID/PGID cannot be reused while killing. */
         (void) kill(-pid, SIGKILL);
-        if (!child_exited) {
-            (void) kill(pid, SIGKILL);
-        }
+        (void) kill(pid, SIGKILL);
     }
-    if (!child_exited) {
-        while (waitpid(pid, &status, 0) < 0) {
-            if (errno == EINTR) {
-                continue;
-            }
-            break;
+    while (waitpid(pid, &status, 0) < 0) {
+        if (errno == EINTR) {
+            continue;
         }
+        break;
     }
     if (out_status != NULL) {
         *out_status = status;
@@ -2175,7 +2172,6 @@ int pal_run_probe(const char *exe_path,
     size_t err_pos = 0u;
     uint32_t eff_timeout_ms = (timeout_ms > 0u) ? timeout_ms : 10000u;
     uint64_t deadline_ms;
-    bool child_exited = false;
     int status = 0;
 
     if (stdout_buf != NULL && stdout_cap > 0u) {
@@ -2319,7 +2315,7 @@ int pal_run_probe(const char *exe_path,
         if (sync_read_err != 0 || got > 0u) {
             pal_close_fd(&out_pipe[0]);
             pal_close_fd(&err_pipe[0]);
-            pal_reap_probe_child(pid, false, sync_read_err != 0, NULL);
+            pal_reap_probe_child(pid, sync_read_err != 0, NULL);
             if (sync_read_err != 0) {
                 errno = sync_read_err;
                 if (err_buf != NULL && err_cap > 0u) {
@@ -2365,41 +2361,11 @@ int pal_run_probe(const char *exe_path,
         if (pal_flag_get(cancel_flag)) {
             pal_close_fd(&out_pipe[0]);
             pal_close_fd(&err_pipe[0]);
-            pal_reap_probe_child(pid, child_exited, true, NULL);
+            pal_reap_probe_child(pid, true, NULL);
             if (err_buf != NULL && err_cap > 0u) {
                 snprintf(err_buf, err_cap, "probe canceled");
             }
             return PAL_PROBE_CANCELED;
-        }
-
-        now_ms = pal_time_ms();
-        if (now_ms >= deadline_ms) {
-            pal_close_fd(&out_pipe[0]);
-            pal_close_fd(&err_pipe[0]);
-            pal_reap_probe_child(pid, child_exited, true, NULL);
-            errno = ETIMEDOUT;
-            if (err_buf != NULL && err_cap > 0u) {
-                snprintf(err_buf, err_cap, "probe timed out after %u ms",
-                         (unsigned) eff_timeout_ms);
-            }
-            return PAL_PROBE_TIMEOUT;
-        }
-
-        if (!child_exited) {
-            pid_t w = waitpid(pid, &status, WNOHANG);
-            if (w == pid) {
-                child_exited = true;
-            } else if (w < 0 && errno == ECHILD) {
-                /* Fail-closed: never treat lost child status as exit 0. */
-                pal_close_fd(&out_pipe[0]);
-                pal_close_fd(&err_pipe[0]);
-                (void) kill(-pid, SIGKILL);
-                errno = ECHILD;
-                if (err_buf != NULL && err_cap > 0u) {
-                    snprintf(err_buf, err_cap, "probe child status lost (ECHILD)");
-                }
-                return PAL_PROBE_ERR;
-            }
         }
 
         if (out_pipe[0] >= 0) {
@@ -2417,13 +2383,44 @@ int pal_run_probe(const char *exe_path,
             nfds++;
         }
 
-        if (nfds == 0 && child_exited) {
-            break;
+        /* Only reap once both pipes have reached EOF so the child zombie keeps
+         * pid/pgid pinned against OS reuse if a timeout or cancel kills -pid. */
+        if (nfds == 0) {
+            pid_t w;
+            do {
+                w = waitpid(pid, &status, WNOHANG);
+            } while (w < 0 && errno == EINTR);
+            if (w == pid) {
+                break;
+            }
+            if (w < 0 && errno == ECHILD) {
+                /* Fail-closed: never treat lost child status as exit 0, and never
+                 * kill -pid once the child is no longer in our wait table. */
+                errno = ECHILD;
+                if (err_buf != NULL && err_cap > 0u) {
+                    snprintf(err_buf, err_cap, "probe child status lost (ECHILD)");
+                }
+                return PAL_PROBE_ERR;
+            }
+        }
+
+        now_ms = pal_time_ms();
+        if (now_ms >= deadline_ms) {
+            pal_close_fd(&out_pipe[0]);
+            pal_close_fd(&err_pipe[0]);
+            pal_reap_probe_child(pid, true, NULL);
+            errno = ETIMEDOUT;
+            if (err_buf != NULL && err_cap > 0u) {
+                snprintf(err_buf, err_cap, "probe timed out after %u ms",
+                         (unsigned) eff_timeout_ms);
+            }
+            return PAL_PROBE_TIMEOUT;
         }
 
         {
             uint64_t rem = deadline_ms - now_ms;
-            wait_ms = (rem > 50u) ? 50 : (int) rem;
+            uint64_t cap_ms = (nfds > 0) ? 50u : 10u;
+            wait_ms = (rem > cap_ms) ? (int) cap_ms : (int) rem;
         }
 
         if (nfds > 0) {
@@ -2472,7 +2469,7 @@ int pal_run_probe(const char *exe_path,
                 }
             }
         } else {
-            pal_sleep_ms((uint32_t) (wait_ms > 0 ? wait_ms : 10));
+            pal_sleep_ms((uint32_t) (wait_ms > 0 ? wait_ms : 1));
         }
     }
 
