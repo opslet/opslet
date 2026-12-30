@@ -397,12 +397,15 @@ void ws_server_handle_event(struct mg_connection *c, int ev, void *ev_data) {
         }
     } else if (ev == MG_EV_CLOSE) {
         uint64_t ch_id = slot->ch.id;
+        slot->conn = NULL;
+        slot->sec_authed = false;
+        slot->closing_sent = true;
         opslet_sec_session_reset(&slot->sec);
-        memset(slot, 0, sizeof(*slot));
         if (ch_id != 0u) {
             OPSLET_LOGI("ws-srv", "session closed channel=%llu", (unsigned long long) ch_id);
             transport_mgr_unregister_channel(ch_id, true);
         }
+        memset(slot, 0, sizeof(*slot));
     }
 }
 
@@ -620,13 +623,17 @@ void ws_server_stop_ingress_slots(void) {
 void ws_server_cleanup_slots(void) {
     size_t i;
     for (i = 0; i < WS_SRV_MAX_CONNS; i++) {
-        if (g_wss.slots[i].in_use) {
-            uint64_t ch_id = g_wss.slots[i].ch.id;
-            opslet_sec_session_reset(&g_wss.slots[i].sec);
-            memset(&g_wss.slots[i], 0, sizeof(g_wss.slots[i]));
+        ws_srv_slot_t *slot = &g_wss.slots[i];
+        if (slot->in_use) {
+            uint64_t ch_id = slot->ch.id;
+            slot->conn = NULL;
+            slot->sec_authed = false;
+            slot->closing_sent = true;
+            opslet_sec_session_reset(&slot->sec);
             if (ch_id != 0u) {
                 transport_mgr_unregister_channel(ch_id, true);
             }
+            memset(slot, 0, sizeof(*slot));
         }
     }
     g_wss.cfg = NULL;
