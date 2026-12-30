@@ -203,65 +203,6 @@ uint64_t pal_wall_time_ms(void) {
     return (uint64_t) ts.tv_sec * 1000ULL + (uint64_t) (ts.tv_nsec / 1000000L);
 }
 
-/* Read CSPRNG bytes via Linux getrandom(2) with /dev/urandom fallback. */
-int pal_random_bytes(void *buf, size_t len) {
-    unsigned char *p = (unsigned char *) buf;
-    size_t rem = len;
-    int fd;
-
-    if (len == 0) {
-        return 0;
-    }
-    if (buf == NULL) {
-        return -1;
-    }
-
-#if defined(__linux__) && defined(SYS_getrandom)
-    while (rem > 0) {
-        long n = syscall(SYS_getrandom, p, rem, 0U);
-        if (n > 0) {
-            p += (size_t) n;
-            rem -= (size_t) n;
-            continue;
-        }
-        if (n < 0 && errno == EINTR) {
-            continue;
-        }
-        if (n < 0 && errno == ENOSYS) {
-            break; /* Fallback to /dev/urandom */
-        }
-        return -1;
-    }
-    if (rem == 0) {
-        return 0;
-    }
-#endif
-
-#if defined(O_CLOEXEC)
-    fd = open("/dev/urandom", O_RDONLY | O_CLOEXEC);
-#else
-    fd = open("/dev/urandom", O_RDONLY);
-#endif
-    if (fd < 0) {
-        return -1;
-    }
-    while (rem > 0) {
-        ssize_t n = read(fd, p, rem);
-        if (n > 0) {
-            p += (size_t) n;
-            rem -= (size_t) n;
-            continue;
-        }
-        if (n < 0 && errno == EINTR) {
-            continue;
-        }
-        close(fd);
-        return -1;
-    }
-    close(fd);
-    return 0;
-}
-
 unsigned long pal_getpid(void) {
     return (unsigned long) getpid();
 }

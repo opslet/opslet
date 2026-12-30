@@ -130,18 +130,6 @@ bool opslet_sec_valid_lower_hex(const char *s, size_t len, size_t expected_len) 
     return true;
 }
 
-#if MG_ENABLE_CUSTOM_RANDOM
-bool mg_random(void *buf, size_t len) {
-    if (len == 0u) {
-        return true;
-    }
-    if (buf == NULL) {
-        return false;
-    }
-    return pal_random_bytes(buf, len) == 0;
-}
-#endif
-
 bool opslet_sec_valid_node_id(const char *s, size_t len) {
     size_t i;
     if (s == NULL || len == 0u || len > OPSLET_SEC_MAX_NODE_ID_LEN) {

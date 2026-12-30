@@ -27,7 +27,6 @@
 #include <string.h>
 #include <sys/stat.h>
 #include <windows.h>
-#include <bcrypt.h>
 
 #ifndef IO_REPARSE_TAG_MOUNT_POINT
 #define IO_REPARSE_TAG_MOUNT_POINT (0xA0000003L)
@@ -267,27 +266,6 @@ uint64_t pal_wall_time_ms(void) {
         return 0;
     }
     return (ui.QuadPart - EPOCH_DIFF_100NS) / 10000ULL;
-}
-
-int pal_random_bytes(void *buf, size_t len) {
-    unsigned char *p = (unsigned char *) buf;
-    size_t rem = len;
-
-    if (len == 0) {
-        return 0;
-    }
-    if (buf == NULL) {
-        return -1;
-    }
-    while (rem > 0) {
-        ULONG chunk = (rem > 0x7FFFFFFFUL) ? 0x7FFFFFFFUL : (ULONG) rem;
-        if (BCryptGenRandom(NULL, (PUCHAR) p, chunk, BCRYPT_USE_SYSTEM_PREFERRED_RNG) != 0) {
-            return -1;
-        }
-        p += (size_t) chunk;
-        rem -= (size_t) chunk;
-    }
-    return 0;
 }
 
 unsigned long pal_getpid(void) {

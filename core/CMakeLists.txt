@@ -4,6 +4,18 @@ configure_file(
     @ONLY
 )
 
+# Standalone OS CSPRNG & Mongoose custom random hook (leaf target to avoid
+# a circular static-library dependency between opslet_core and opslet_deps).
+add_library(opslet_random STATIC src/pal_random.c)
+target_include_directories(opslet_random PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/include")
+if("MG_ENABLE_CUSTOM_RANDOM=1" IN_LIST OPSLET_MONGOOSE_DEFS)
+    target_compile_definitions(opslet_random PRIVATE MG_ENABLE_CUSTOM_RANDOM=1)
+endif()
+target_link_libraries(opslet_random PRIVATE opslet_warnings opslet_size_opts)
+if(WIN32)
+    target_link_libraries(opslet_random PUBLIC bcrypt)
+endif()
+
 # Third-party single-file dependencies compiled separately to isolate warning flags
 set(_OPSLET_DEPS_SOURCES
     "${CMAKE_SOURCE_DIR}/third_party/mongoose/mongoose.c"
@@ -15,7 +27,10 @@ set(_OPSLET_DEPS_INCLUDES
 add_library(opslet_deps STATIC ${_OPSLET_DEPS_SOURCES})
 target_include_directories(opslet_deps PUBLIC ${_OPSLET_DEPS_INCLUDES})
 target_compile_definitions(opslet_deps PUBLIC ${OPSLET_MONGOOSE_DEFS})
-target_link_libraries(opslet_deps PRIVATE opslet_size_opts)
+target_link_libraries(opslet_deps
+    PUBLIC opslet_random
+    PRIVATE opslet_size_opts
+)
 
 set(_OPSLET_IS_BIG_ENDIAN FALSE)
 if(CMAKE_C_BYTE_ORDER)
@@ -325,7 +340,7 @@ target_include_directories(opslet_core PUBLIC
     "${CMAKE_CURRENT_BINARY_DIR}/include"
 )
 target_link_libraries(opslet_core
-    PUBLIC opslet_deps
+    PUBLIC opslet_deps opslet_random
     PRIVATE opslet_warnings opslet_size_opts
 )
 
