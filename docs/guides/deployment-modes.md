@@ -60,7 +60,7 @@ opslet \
   --tls-client-ca /etc/opslet/ca.pem
 ```
 
-> Note: `--tls-client-ca` in this example and in the reverse HTTP / MQTT examples below applies to `OPENSSL` / `MBEDTLS` builds. For `BUILTIN` builds (such as `opslet-<os>-<arch>-tls-builtin` from release archives), `--tls-client-ca` is not supported—omit it (outbound TLS connections automatically skip server certificate verification and log a `WARN` without needing `--tls-insecure`).
+> Note: `--tls-client-ca` in this example and in the reverse HTTP / MQTT examples below applies to `OPENSSL` / `MBEDTLS` builds. For `BUILTIN` builds (such as `opslet-<os>-<arch>-tls-builtin` from release archives), `--tls-client-ca` is unsupported—omit it (if passed, it is skipped with a `WARN` log; outbound TLS connections automatically skip server certificate verification and log a `WARN` without needing `--tls-insecure`).
 
 Connection behavior:
 - Automatically reports node metadata and active transport capabilities upon connecting.

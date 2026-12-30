@@ -39,7 +39,7 @@
 | `--tls-server-cert <path>` | `tls_server_cert` | `OPSLET_TLS_SERVER_CERT` | 空 | 服务端 TLS 证书 PEM 路径（上限 `2 MiB`）；仅作用于 `--listen https://` / `wss://`，须与 `--tls-server-key` 成对指定 |
 | `--tls-server-key <path>` | `tls_server_key` | `OPSLET_TLS_SERVER_KEY` | 空 | 服务端 TLS 私钥 PEM 路径（上限 `2 MiB`）；仅作用于 `--listen https://` / `wss://`，须与 `--tls-server-cert` 成对指定；`BUILTIN` 构建仅支持 SEC1 `EC PRIVATE KEY`（secp256r1） |
 | `--tls-server-ca <path>` | `tls_server_ca` | `OPSLET_TLS_SERVER_CA` | 空 | 服务端 mTLS 客户端 CA PEM 路径（上限 `2 MiB`）；传入即强制校验来访客户端证书（要求 `OPSLET_ENABLE_MTLS=ON` 且非 `BUILTIN` 后端） |
-| `--tls-client-ca <path>` | `tls_client_ca` | `OPSLET_TLS_CLIENT_CA` | 空 | 出站客户端校验上游服务端证书的 CA PEM 路径（上限 `2 MiB`）；作用于 `--console` 与 `--mqtt` 的加密链路（`OPENSSL` / `MBEDTLS` 出站 TLS 必填，除非设 `--tls-insecure`；`BUILTIN` 构建下直接拒绝；单文件支持拼接多个根证书） |
+| `--tls-client-ca <path>` | `tls_client_ca` | `OPSLET_TLS_CLIENT_CA` | 空 | 出站客户端校验上游服务端证书的 CA PEM 路径（上限 `2 MiB`）；作用于 `--console` 与 `--mqtt` 的加密链路（`OPENSSL` / `MBEDTLS` 出站 TLS 必填，除非设 `--tls-insecure`；`BUILTIN` 构建下跳过加载并打印 `WARN` 日志忽略；单文件支持拼接多个根证书） |
 | `--tls-client-cert <path>` | `tls_client_cert` | `OPSLET_TLS_CLIENT_CERT` | 空 | 出站客户端 mTLS 证书 PEM 路径（上限 `2 MiB`）；作用于 `--console` 与 `--mqtt`，须与 `--tls-client-key` 成对指定 |
 | `--tls-client-key <path>` | `tls_client_key` | `OPSLET_TLS_CLIENT_KEY` | 空 | 出站客户端 mTLS 私钥 PEM 路径（上限 `2 MiB`）；作用于 `--console` 与 `--mqtt`，须与 `--tls-client-cert` 成对指定；`BUILTIN` 构建仅支持 SEC1 `EC PRIVATE KEY`（secp256r1） |
 | `--tls-insecure` | `tls_insecure` | `OPSLET_TLS_INSECURE` | `false` | 显式跳过出站客户端（`--console` / `--mqtt`）的上游服务端证书校验（仅作用于客户端链路，优先级高于 `--tls-client-ca`，共存时忽略 `--tls-client-ca`，并允许与 `--tls-server-ca` 共存）；`BUILTIN` 构建下存在出站 TLS 链路时自动启用并打印 `WARN` 日志 |
@@ -91,7 +91,7 @@
 | `--mqtt-user <str>` | `mqtt_user` | `OPSLET_MQTT_USER` | 无 | MQTT Broker 认证用户名（可选） |
 | `--mqtt-pass <str>` | `mqtt_pass` | `OPSLET_MQTT_PASS` | 无 | MQTT Broker 认证密码（可选，退出时执行内存擦除） |
 | `--timeout <sec>` | `timeout` | `OPSLET_TIMEOUT` | `60` | 请求/传输空闲超时秒数，范围 `1..86400`（MQTT 模式下亦作为握手/命令超时上限，单轮握手探测间隔 `1.5s`） |
-| `--tls-ca <path>` | `tls_ca` | `OPSLET_TLS_CA` | 无 | CA PEM 文件（上限 `2 MiB`）；`OPENSSL` / `MBEDTLS` 连接 `https://`/`wss://`/`mqtts://` 时必填（除非显式 `--tls-insecure`）；`BUILTIN` 构建下直接拒绝 |
+| `--tls-ca <path>` | `tls_ca` | `OPSLET_TLS_CA` | 无 | CA PEM 文件（上限 `2 MiB`）；`OPENSSL` / `MBEDTLS` 连接 `https://`/`wss://`/`mqtts://` 时必填（除非显式 `--tls-insecure`）；`BUILTIN` 构建下跳过加载并打印 `WARN` 日志忽略 |
 | `--tls-cert <path>` | `tls_cert` | `OPSLET_TLS_CERT` | 无 | 客户端证书 PEM（上限 `2 MiB`），须与 `--tls-key` 成对指定 |
 | `--tls-key <path>` | `tls_key` | `OPSLET_TLS_KEY` | 无 | 客户端私钥 PEM（上限 `2 MiB`），须与 `--tls-cert` 成对指定；`BUILTIN` 构建仅支持 SEC1 `EC PRIVATE KEY`（secp256r1） |
 | `--tls-insecure` | `tls_insecure` | `OPSLET_TLS_INSECURE` | `false` | 显式跳过服务端 TLS 证书校验（优先级高于 `--tls-ca`，共存时忽略 `--tls-ca`，仅限测试；配置/环境变量严格校验 `1/0/true/false/yes/no/on/off`）；`BUILTIN` 构建下连接 TLS 端点时默认跳过证书校验并打印 `WARN` 日志，无需手动传入 |

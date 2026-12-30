@@ -44,7 +44,7 @@ CMake 默认启用全部 5 类传输适配器：
 
 `OPSLET_TLS_BACKEND` 各取值说明：
 - `NONE`：关闭 TLS。
-- `BUILTIN`：Mongoose 内置轻量 TLS 1.3；不支持 CA 校验（`opslet --tls-server-ca` / `--tls-client-ca`、`opsctl --tls-ca`）与 mTLS，存在出站 TLS 链路时客户端默认跳过证书校验并打印 `WARN` 日志，私钥仅支持 SEC1 `secp256r1`（不支持 RSA / PKCS#8）。
+- `BUILTIN`：Mongoose 内置轻量 TLS 1.3；不支持 CA 校验与 mTLS（`opslet --tls-server-ca` 直接拒绝，`opslet --tls-client-ca` 与 `opsctl --tls-ca` 跳过加载并打印 `WARN` 日志忽略），存在出站 TLS 链路时客户端默认跳过证书校验并打印 `WARN` 日志，私钥仅支持 SEC1 `secp256r1`（不支持 RSA / PKCS#8）。
 - `MBEDTLS`：链接系统 Mbed TLS（`>= 2.28`），支持完整证书链校验与 mTLS，推荐用于 OpenWrt / Alpine 静态分发。
 - `OPENSSL`：链接系统 OpenSSL（`>= 1.1.1`，通过 `find_package(OpenSSL)` 探测），支持完整证书链校验与 mTLS，推荐用于通用 Linux / 容器环境。
 

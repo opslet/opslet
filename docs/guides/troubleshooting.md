@@ -18,7 +18,7 @@ English | [简体中文](troubleshooting.zh-CN.md)
 ## 3. Startup or Connection Errors with `BUILTIN` TLS Backend
 
 - **Private key rejected**: `BUILTIN` only accepts SEC1 `EC PRIVATE KEY` (`secp256r1`) keys; RSA and PKCS#8 private keys are not supported. Use an `OPENSSL` or `MBEDTLS` build for standard certificates.
-- **Errors when passing `--tls-client-ca` / `--tls-server-ca` / `opsctl --tls-ca`**: `BUILTIN` does not support CA certificate chain verification or mTLS. Switch to an `OPENSSL` or `MBEDTLS` build when certificate verification is required.
+- **Error on `--tls-server-ca` or `WARN` ignoring `--tls-client-ca` / `opsctl --tls-ca`**: `BUILTIN` does not support CA certificate chain verification or mTLS (`--tls-server-ca` is rejected at startup, while outbound `--tls-client-ca` / `opsctl --tls-ca` are skipped with a `WARN` log and default to skipping server verification). Switch to an `OPENSSL` or `MBEDTLS` build when certificate verification or mTLS is required.
 
 ## 4. Cannot Control Node or Disconnected Immediately After MQTT Connect
 

@@ -61,7 +61,7 @@ elseif(OPSLET_TLS_BACKEND_UPPER STREQUAL "BUILTIN")
     set(OPSLET_MG_TLS_MACRO "MG_TLS_BUILTIN")
     message(WARNING
         "OPSLET_TLS_BACKEND=BUILTIN provides lightweight TLS 1.3 encryption only: "
-        "it does NOT verify CA certificate chains (client connections skip certificate verification by default and reject --tls-client-ca / --tls-server-ca) "
+        "it does NOT verify CA certificate chains (client connections skip certificate verification by default and ignore --tls-client-ca / --tls-ca with a WARN log; --tls-server-ca is rejected) "
         "and only supports SEC1 EC PRIVATE KEY (secp256r1; RSA and PKCS#8 keys are unsupported). "
         "Use OPSLET_TLS_BACKEND=MBEDTLS or OPENSSL for production certificate verification.")
 elseif(OPSLET_TLS_BACKEND_UPPER STREQUAL "MBEDTLS")

@@ -34,7 +34,7 @@ TLS 能力由编译选项 `OPSLET_TLS_BACKEND` 决定（完整选项与限制见
 | 生产公网 / 跨网传输，需 CA 校验或双向认证 | `OPENSSL` / `MBEDTLS` | 支持 TLS 1.2+ 完整证书链校验、SNI/IP SAN 与可选 mTLS（生产推荐；通用 Linux 源码编译常用 `OPENSSL`，OpenWrt 与官方发行包使用 `MBEDTLS`） |
 
 ### 部署建议与注意事项
-1. **生产环境禁止 `--tls-insecure`**：在 `OPENSSL` / `MBEDTLS` 构建下，客户端连接 TLS 端点必须校验服务端证书——`opslet` 出站（`--console` / `--mqtt`）通过 `--tls-client-ca <ca.pem>` 指定 CA（单个文件支持拼接多个根证书），`opsctl` 使用 `--tls-ca <ca.pem>`；`--tls-insecure` 仅限临时排查使用。`BUILTIN` 构建不支持 CA 校验（也不允许传入 CA 参数），出站连接会自动跳过证书校验并打印 `WARN` 日志，不适合有防中间人攻击要求的公网环境。
+1. **生产环境禁止 `--tls-insecure`**：在 `OPENSSL` / `MBEDTLS` 构建下，客户端连接 TLS 端点必须校验服务端证书——`opslet` 出站（`--console` / `--mqtt`）通过 `--tls-client-ca <ca.pem>` 指定 CA（单个文件支持拼接多个根证书），`opsctl` 使用 `--tls-ca <ca.pem>`；`--tls-insecure` 仅限临时排查使用。`BUILTIN` 构建不支持 CA 校验与 mTLS（`--tls-server-ca` 会直接拒绝，`--tls-client-ca` / `opsctl --tls-ca` 会跳过加载并打印 `WARN` 日志忽略），出站连接会自动跳过证书校验并打印 `WARN` 日志，不适合有防中间人攻击要求的公网环境。
 2. **服务端与客户端 TLS 独立配置（含 mTLS）**：
    - 编译期启用服务端 mTLS 需同时开启 `OPSLET_ENABLE_MTLS=ON`（如 `make build TLS_BACKEND=OPENSSL MTLS=ON` 或 `TLS_BACKEND=MBEDTLS MTLS=ON`）。
    - `opslet` 的服务端与客户端 TLS 凭据互相独立，单进程可同时配置“单向 HTTPS/WSS 监听 + 校验上游 CA 的 MQTTS/WSS 出站”：

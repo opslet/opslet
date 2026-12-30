@@ -60,7 +60,7 @@ opslet \
   --tls-client-ca /etc/opslet/ca.pem
 ```
 
-> 注：以上及下文反向 HTTP / MQTT 示例中的 `--tls-client-ca` 适用于 `OPENSSL` / `MBEDTLS` 构建；若使用 `BUILTIN` 构建（如发行包中的 `opslet-<os>-<arch>-tls-builtin`），不支持 `--tls-client-ca`，省略即可（客户端连接 TLS 端点默认跳过服务端证书校验并打印 `WARN` 日志，无需手动传 `--tls-insecure`）。
+> 注：以上及下文反向 HTTP / MQTT 示例中的 `--tls-client-ca` 适用于 `OPENSSL` / `MBEDTLS` 构建；若使用 `BUILTIN` 构建（如发行包中的 `opslet-<os>-<arch>-tls-builtin`），不支持 `--tls-client-ca`，省略即可（即使传入也会跳过加载并打印 `WARN` 日志忽略；客户端连接 TLS 端点默认跳过服务端证书校验并打印 `WARN` 日志，无需手动传 `--tls-insecure`）。
 
 连接特性：
 - 建连后自动上报节点元数据与已启用的传输能力列表。
