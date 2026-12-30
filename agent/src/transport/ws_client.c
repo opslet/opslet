@@ -79,10 +79,10 @@ static void ws_cli_send_auth_init(uint64_t now_ms) {
 }
 
 static int ws_cli_send_ctrl(transport_channel_t *ch, const char *json_str, size_t len) {
-    ws_client_state_t *st = (ws_client_state_t *) ch->impl;
+    ws_client_state_t *st = (ch != NULL) ? (ws_client_state_t *) ch->impl : NULL;
     bool need_rekey = false;
     int rc;
-    if (st == NULL || !st->connected || st->conn == NULL || !st->sec_ready) {
+    if (st == NULL || !st->connected || st->conn == NULL || !st->sec_ready || ch->id == 0u) {
         return -1;
     }
     rc = opslet_ws_send_sec_ctrl(st->conn, &st->sec,
@@ -96,10 +96,10 @@ static int ws_cli_send_ctrl(transport_channel_t *ch, const char *json_str, size_
 
 static int ws_cli_send_frame(transport_channel_t *ch, const opslet_frame_hdr_t *hdr,
                              const void *payload) {
-    ws_client_state_t *st = (ws_client_state_t *) ch->impl;
+    ws_client_state_t *st = (ch != NULL) ? (ws_client_state_t *) ch->impl : NULL;
     bool need_rekey = false;
     int rc;
-    if (st == NULL || !st->connected || st->conn == NULL || !st->sec_ready) {
+    if (st == NULL || !st->connected || st->conn == NULL || !st->sec_ready || ch->id == 0u) {
         return -1;
     }
     rc = opslet_ws_send_sec_frame(st->conn, &st->sec,
@@ -112,14 +112,14 @@ static int ws_cli_send_frame(transport_channel_t *ch, const opslet_frame_hdr_t *
 }
 
 static bool ws_cli_can_write(transport_channel_t *ch) {
-    ws_client_state_t *st = (ws_client_state_t *) ch->impl;
-    if (st == NULL || !st->connected || st->conn == NULL) {
+    ws_client_state_t *st = (ch != NULL) ? (ws_client_state_t *) ch->impl : NULL;
+    if (st == NULL || !st->connected || st->conn == NULL || !st->sec_ready || ch->id == 0u) {
         return false;
     }
     return ws_common_can_write(st->conn);
 }
 
-static void ws_cli_activate_channel_and_hello(void) {
+static int ws_cli_activate_channel_and_hello(bool is_rekey) {
     size_t hlen = 0u;
     char *hello;
 
@@ -133,16 +133,32 @@ static void ws_cli_activate_channel_and_hello(void) {
         g_wsc.ch.send_ctrl = ws_cli_send_ctrl;
         g_wsc.ch.send_frame = ws_cli_send_frame;
         g_wsc.ch.can_write = ws_cli_can_write;
-        (void) transport_mgr_register_channel(&g_wsc.ch);
+        if (transport_mgr_register_channel(&g_wsc.ch) == 0u) {
+            OPSLET_LOGW("ws-cli", "channel registration failed url=%s",
+                        ws_cli_url_redacted());
+            return -1;
+        }
     }
 
-    OPSLET_LOGI("ws-cli", "connected url=%s channel=%llu",
-                ws_cli_url_redacted(), (unsigned long long) g_wsc.ch.id);
+    g_wsc.sec_ready = true;
+    if (!is_rekey) {
+        g_wsc.backoff_ms = WS_CLI_BACKOFF_MIN_MS;
+        OPSLET_LOGI("ws-cli", "connected url=%s channel=%llu",
+                    ws_cli_url_redacted(), (unsigned long long) g_wsc.ch.id);
+    } else {
+        OPSLET_LOGI("ws-cli", "rekeyed url=%s channel=%llu",
+                    ws_cli_url_redacted(), (unsigned long long) g_wsc.ch.id);
+    }
+
+    /* Send sys.hello on both initial auth and rekey: on rekey it also serves as
+     * the seq=1 DATA_CTRL record that immediately promotes the console's 15s
+     * pending rekey slot to active, preventing key desync if the link goes idle. */
     hello = dispatcher_build_hello_event(&hlen);
     if (hello != NULL) {
         (void) ws_cli_send_ctrl(&g_wsc.ch, hello, hlen);
         free(hello);
     }
+    return 0;
 }
 
 /* Outbound reverse-WebSocket event handler: initializes TLS on connect, runs
@@ -164,7 +180,6 @@ static void ws_cli_ev_handler(struct mg_connection *c, int ev, void *ev_data) {
         uint64_t now_ms = pal_time_ms();
 
         g_wsc.connected = true;
-        g_wsc.backoff_ms = WS_CLI_BACKOFF_MIN_MS;
         g_wsc.last_rx_ms = now_ms;
         g_wsc.ping_pending = false;
 
@@ -204,6 +219,7 @@ static void ws_cli_ev_handler(struct mg_connection *c, int ev, void *ev_data) {
             }
 
             if (hdr.flags == (uint8_t) OPSLET_SEC_REC_AUTH_RESP && g_wsc.sec.hs_in_flight) {
+                bool was_ready = g_wsc.sec_ready;
                 if (opslet_sec_session_handle_resp_at(
                         &g_wsc.sec,
                         g_wsc.cfg->token, strlen(g_wsc.cfg->token),
@@ -216,8 +232,10 @@ static void ws_cli_ev_handler(struct mg_connection *c, int ev, void *ev_data) {
                 }
                 g_wsc.last_rx_ms = now_ms;
                 g_wsc.ping_pending = false;
-                g_wsc.sec_ready = true;
-                ws_cli_activate_channel_and_hello();
+                if (ws_cli_activate_channel_and_hello(was_ready) != 0) {
+                    g_wsc.sec_ready = false;
+                    c->is_closing = 1;
+                }
                 return;
             }
 
@@ -289,6 +307,7 @@ static void ws_cli_ev_handler(struct mg_connection *c, int ev, void *ev_data) {
         if (g_wsc.ch.id != 0u) {
             uint64_t old_id = g_wsc.ch.id;
             transport_mgr_unregister_channel(old_id, true);
+            g_wsc.ch.id = 0u;
         }
         ws_cli_schedule_backoff(now_ms);
         OPSLET_LOGW("ws-cli", "connection closed url=%s backoff_ms=%llu",
@@ -440,6 +459,7 @@ static void ws_client_shutdown(void) {
     }
     if (g_wsc.ch.id != 0u) {
         transport_mgr_unregister_channel(g_wsc.ch.id, true);
+        g_wsc.ch.id = 0u;
     }
     if (g_wsc.conn != NULL) {
         g_wsc.conn->is_closing = 1;
