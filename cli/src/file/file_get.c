@@ -222,7 +222,7 @@ static bool load_get_sidecar(const char *sidecar_path, const char *local_path,
     free(buf);
     if (!is_valid_get_tmp_name(local_base, tmp_name) ||
         strcmp(sc_remote, remote_path) != 0 ||
-        out->offset == 0u || out->offset > out->size) {
+        out->offset == 0u || out->offset >= out->size) {
         return false;
     }
     if (dir_len > 0u) {
@@ -252,6 +252,7 @@ static void save_get_sidecar(const char *sidecar_path, const char *remote_path,
     FILE *fp;
 
     if (sidecar_path == NULL || sidecar_path[0] == '\0' ||
+        offset == 0u || offset >= size ||
         !split_local_path(tmp_path, NULL, &tmp_name)) {
         return;
     }
@@ -865,6 +866,7 @@ static int file_get_http_ranged(cli_client_t *cli, const char *url, const char *
     bool have_total = false;
     bool have_mtime = false;
     uint64_t file_mtime_ms = 0u;
+    bool remote_verified = false;
     bool invalidate_checkpoint = false;
     int ret = CLI_E_IO;
 
@@ -910,6 +912,13 @@ static int file_get_http_ranged(cli_client_t *cli, const char *url, const char *
 
         if (have_total) {
             if (offset >= total_size) {
+                if (!remote_verified) {
+                    invalidate_checkpoint = true;
+                    set_cli_err(err, OPSLET_ERR_CONFLICT,
+                                "cannot complete resumed download without remote verification");
+                    ret = CLI_E_PROTO;
+                    goto fail;
+                }
                 break;
             }
             req_end = (total_size - offset > CLI_HTTP_RANGE_CHUNK_BYTES)
@@ -1127,10 +1136,11 @@ static int file_get_http_ranged(cli_client_t *cli, const char *url, const char *
             }
             offset += ctx.bytes_received;
             last_prog_ms = ctx.last_prog_ms;
-            if (resume && has_sidecar) {
+            if (resume && has_sidecar && offset > 0u && offset < total_size) {
                 save_get_sidecar(sidecar_path, remote_path, tmp_path, total_size,
                                  have_mtime, file_mtime_ms, offset);
             }
+            remote_verified = true;
             range_ok = true;
             break;
         }
@@ -1142,6 +1152,14 @@ static int file_get_http_ranged(cli_client_t *cli, const char *url, const char *
         if (offset >= total_size) {
             break;
         }
+    }
+
+    if (!remote_verified) {
+        invalidate_checkpoint = true;
+        set_cli_err(err, OPSLET_ERR_INTERNAL_ERROR,
+                    "HTTP ranged download completed without remote verification");
+        ret = CLI_E_PROTO;
+        goto fail;
     }
 
     if (fflush(fp) != 0) {
@@ -1175,7 +1193,8 @@ static int file_get_http_ranged(cli_client_t *cli, const char *url, const char *
 fail:
     {
         bool preserve = resume && !invalidate_checkpoint &&
-                        has_sidecar && have_total && offset > 0u;
+                        has_sidecar && have_total &&
+                        offset > 0u && offset < total_size;
         if (fp != NULL) {
             if (preserve) {
                 (void) fflush(fp);
@@ -1443,6 +1462,7 @@ typedef struct {
     uint64_t            last_rx_ms;
 
     bool                eof_received;
+    bool                eof_verified;
     bool                done_event;
     bool                failed;
     bool                recoverable_err;
@@ -1595,8 +1615,8 @@ static void ws_get_try_verify_seg(cli_client_t *cli, ws_get_ctx_t *gc) {
 
         ws_send_file_seg_ack(cli, gc->xfer_id, gc->stream_id, gc->seg_idx, gc->confirmed_offset);
 
-        if (gc->save_sidecar && gc->has_expected_size &&
-            gc->confirmed_offset > 0u &&
+        if (!is_eof && gc->save_sidecar && gc->has_expected_size &&
+            gc->confirmed_offset > 0u && gc->confirmed_offset < gc->expected_size &&
             gc->tmp_path != NULL && gc->tmp_path[0] != '\0') {
             save_get_sidecar(gc->sidecar_path, gc->remote_path, gc->tmp_path, gc->expected_size,
                              gc->has_expected_mtime, gc->expected_mtime_ms, gc->confirmed_offset);
@@ -1615,6 +1635,7 @@ static void ws_get_try_verify_seg(cli_client_t *cli, ws_get_ctx_t *gc) {
             gc->unacked_chunks = 0u;
             gc->has_unacked_seq = false;
             gc->first_unacked_ms = 0u;
+            gc->eof_verified = true;
             return;
         }
     }
@@ -1975,8 +1996,9 @@ static void ws_get_combined_cb(cli_client_t *cli, const struct mg_ws_message *wm
                     uint64_t req_confirmed = w->gc->confirmed_offset;
                     bool got_size = (opslet_json_get_u64(env.raw_data_json, env.raw_data_len, "size",
                                                          &resp_size) == OPSLET_OK);
-                    bool got_mtime = (opslet_json_get_u64(env.raw_data_json, env.raw_data_len, "mtime_ms",
-                                                          &resp_mtime) == OPSLET_OK);
+                    int mtime_rc = opslet_json_get_u64(env.raw_data_json, env.raw_data_len, "mtime_ms",
+                                                       &resp_mtime);
+                    bool got_mtime = (mtime_rc == OPSLET_OK);
 
                     int off_rc;
 
@@ -2003,8 +2025,33 @@ static void ws_get_combined_cb(cli_client_t *cli, const struct mg_ws_message *wm
                         ws_get_early_free(w);
                         return;
                     }
+                    if (!got_size) {
+                        w->gc->failed = true;
+                        w->gc->err_code = OPSLET_ERR_BAD_REQUEST;
+                        opslet_snprintf(w->gc->err_msg, sizeof(w->gc->err_msg), "%s",
+                                 "missing size in file.get.init response");
+                        ws_get_early_free(w);
+                        return;
+                    }
+                    if (mtime_rc != OPSLET_OK && mtime_rc != OPSLET_E_NOT_FOUND) {
+                        w->gc->failed = true;
+                        w->gc->err_code = OPSLET_ERR_BAD_REQUEST;
+                        opslet_snprintf(w->gc->err_msg, sizeof(w->gc->err_msg), "%s",
+                                 "invalid mtime_ms in file.get.init response");
+                        ws_get_early_free(w);
+                        return;
+                    }
+                    if (resp_size < req_confirmed) {
+                        w->gc->failed = true;
+                        w->gc->invalidate_checkpoint = true;
+                        w->gc->err_code = OPSLET_ERR_CONFLICT;
+                        opslet_snprintf(w->gc->err_msg, sizeof(w->gc->err_msg), "%s",
+                                 "remote file size smaller than resume offset");
+                        ws_get_early_free(w);
+                        return;
+                    }
                     if (req_confirmed > 0u) {
-                        if ((w->gc->has_expected_size && (!got_size || resp_size != w->gc->expected_size)) ||
+                        if ((w->gc->has_expected_size && resp_size != w->gc->expected_size) ||
                             (w->gc->has_expected_mtime && got_mtime &&
                              w->gc->expected_mtime_ms > 0u && resp_mtime != w->gc->expected_mtime_ms)) {
                             w->gc->failed = true;
@@ -2016,10 +2063,8 @@ static void ws_get_combined_cb(cli_client_t *cli, const struct mg_ws_message *wm
                             return;
                         }
                     }
-                    if (got_size) {
-                        w->gc->expected_size = resp_size;
-                        w->gc->has_expected_size = true;
-                    }
+                    w->gc->expected_size = resp_size;
+                    w->gc->has_expected_size = true;
                     if (got_mtime) {
                         w->gc->expected_mtime_ms = resp_mtime;
                         w->gc->has_expected_mtime = true;
@@ -2247,7 +2292,7 @@ static int file_get_ws(cli_client_t *cli, const char *remote_path, const char *l
         }
         free(req_str);
 
-        while (!gc.failed && !(gc.eof_received && gc.done_event &&
+        while (!gc.failed && !(gc.eof_received && gc.eof_verified && gc.done_event &&
                                gc.confirmed_offset == gc.expected_size)) {
             uint64_t now_ms = pal_time_ms();
 
@@ -2327,7 +2372,8 @@ static int file_get_ws(cli_client_t *cli, const char *remote_path, const char *l
             goto attempt_done;
         }
 
-        if (gc.bytes_received != gc.expected_size || gc.confirmed_offset != gc.expected_size) {
+        if (!gc.eof_verified || gc.bytes_received != gc.expected_size ||
+            gc.confirmed_offset != gc.expected_size) {
             gc.invalidate_checkpoint = true;
             set_cli_err(err, OPSLET_ERR_CHECKSUM_MISMATCH, "downloaded file size mismatch");
             ret = CLI_E_CHECKSUM;
@@ -2419,7 +2465,8 @@ attempt_done:
 final_fail:
     {
         bool preserve = resume && !invalidate_checkpoint &&
-                        has_sidecar && have_expected_size && confirmed_offset > 0u;
+                        has_sidecar && have_expected_size &&
+                        confirmed_offset > 0u && confirmed_offset < expected_size;
         if (fp != NULL) {
             if (preserve) {
                 (void) fflush(fp);
