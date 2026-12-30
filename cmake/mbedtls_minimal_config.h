@@ -9,7 +9,7 @@
  *
  * Preserved capabilities:
  *   - Roles & parsing : SSL_CLI_C, SSL_SRV_C, X509_CRT_PARSE_C, PEM_PARSE_C, PK_PARSE_C
- *   - Protocols       : TLS 1.2 (required by Mongoose skip-verify cap & min version),
+ *   - Protocols       : TLS 1.2 (interoperability fallback),
  *                       TLS 1.3 (with PSA crypto & ephemeral mode), SNI
  *   - Ciphers / hashes: AES (GCM & CBC), CHACHA20-POLY1305, SHA-256, SHA-384/512
  *   - Certs / KEX     : ECDHE-RSA, ECDHE-ECDSA, RSA (PKCS#1 v1.5 + v2.1/PSS),
@@ -22,6 +22,7 @@
 /* Debug, human-readable error/OID info strings, version strings, and self-tests */
 #undef MBEDTLS_DEBUG_C
 #undef MBEDTLS_ERROR_C
+#define MBEDTLS_ERROR_STRERROR_DUMMY
 #undef MBEDTLS_SELF_TEST
 #undef MBEDTLS_SSL_DEBUG_ALL
 #undef MBEDTLS_VERSION_FEATURES
@@ -131,5 +132,13 @@
 #define MBEDTLS_ECP_WINDOW_SIZE 2
 #undef MBEDTLS_MPI_WINDOW_SIZE
 #define MBEDTLS_MPI_WINDOW_SIZE 1
+
+/* TLS 1.3 interoperability: disable outgoing RFC 8446 section 5.2 record
+ * zero-padding. Mongoose built-in TLS 1.3 reads the last inner plaintext byte
+ * as content_type without stripping trailing 0x00 padding bytes; setting
+ * granularity to 1 omits outgoing padding while incoming padded records are
+ * still accepted. */
+#undef MBEDTLS_SSL_CID_TLS1_3_PADDING_GRANULARITY
+#define MBEDTLS_SSL_CID_TLS1_3_PADDING_GRANULARITY 1
 
 #endif /* OPSLET_MBEDTLS_MINIMAL_CONFIG_H */

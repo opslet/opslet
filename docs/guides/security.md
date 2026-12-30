@@ -30,7 +30,7 @@ TLS support is determined at compile time by `OPSLET_TLS_BACKEND` (see [../refer
 | Deployment requirement | Recommended `OPSLET_TLS_BACKEND` | Notes |
 | :--- | :--- | :--- |
 | Private LAN / VPN tunnel only | `NONE` (default) | Smallest binary; plaintext transport, rejects `https://` / `wss://` / `mqtts://` URLs at startup |
-| Constrained edge devices needing encryption only | `BUILTIN` | Built-in lightweight TLS 1.3; no CA verification or mTLS; private keys restricted to SEC1 `EC PRIVATE KEY` (`secp256r1`) |
+| Constrained edge devices needing encryption only | `BUILTIN` | Built-in lightweight TLS 1.3; no CA verification, mTLS, or outbound SNI; requires synced system clock and valid peer certificates; local private keys restricted to SEC1 `EC PRIVATE KEY` (`secp256r1`) |
 | Production public / cross-network requiring CA verification or mTLS | `OPENSSL` / `MBEDTLS` | Full TLS 1.2+ certificate chain verification, SNI/IP SAN, and optional mTLS (recommended for production; `OPENSSL` is common for Linux source builds, `MBEDTLS` for OpenWrt and official release archives) |
 
 ### Deployment Recommendations & Caveats

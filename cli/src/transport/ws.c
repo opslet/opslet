@@ -213,8 +213,7 @@ static void ws_ev_handler(struct mg_connection *c, int ev, void *ev_data) {
             uint8_t op = (uint8_t) (wm->flags & 0x0Fu);
             bool is_final = (wm->flags & 0x80u) != 0u;
             bool is_ctrl = (op & 0x08u) != 0u;
-            if ((op == WEBSOCKET_OP_CONTINUE && c->pfn_data == NULL) ||
-                (is_ctrl && (!is_final || wm->data.len > 125u))) {
+            if (is_ctrl && (!is_final || wm->data.len > 125u)) {
                 if (!cli->ws_sec_ready) {
                     cli->ws_handshake_status = 401;
                 }

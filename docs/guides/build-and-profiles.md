@@ -124,7 +124,7 @@ Cross-compilation uses the repository's built-in toolchain files (Linux and Wind
 
 ### 3.1 System TLS Backends (OpenSSL / Mbed TLS), OpenWrt & GitHub Release Archives
 
-This repository does not vendor third-party cryptographic library sources. Both `OPENSSL` (`>= 1.1.1`) and `MBEDTLS` (`>= 2.28`, compatible with `2.x` and `3.x`) detect development libraries (headers and libraries) installed on the host or target sysroot during CMake configure, failing immediately if missing or incompatible:
+This repository does not vendor third-party cryptographic library sources. Both `OPENSSL` (`>= 3.0`) and `MBEDTLS` (`>= 2.28`, compatible with `2.x` and `3.x`) detect development libraries (headers and libraries) installed on the host or target sysroot during CMake configure, failing immediately if missing or incompatible:
 
 ```bash
 # General Linux / container environments: system OpenSSL + mTLS (requires libssl-dev / openssl-dev)

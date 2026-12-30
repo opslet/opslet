@@ -10,7 +10,7 @@
 
 `core` 通过 CMake 构建为两层静态库，并依据 `cmake/options.cmake` 生成编译期配置头文件：
 
-- **第三方依赖隔离层（`opslet_deps`）**：单独编译 Mongoose，隔离第三方源码编译告警并注入 Mongoose 裁剪宏；按 `OPSLET_TLS_BACKEND` 探测并链接系统 Mbed TLS（`>= 2.28`）或系统 OpenSSL（`>= 1.1.1`），包含配置期版本/特性探测与 `-static` 构建下的动态库拦截检查；按平台链接线程库及 Windows 所需的 `ws2_32`、`bcrypt`。
+- **第三方依赖隔离层（`opslet_deps`）**：单独编译 Mongoose，隔离第三方源码编译告警并注入 Mongoose 裁剪宏；按 `OPSLET_TLS_BACKEND` 探测并链接系统 Mbed TLS（`>= 2.28`）或系统 OpenSSL（`>= 3.0`），包含配置期版本/特性探测与 `-static` 构建下的动态库拦截检查；按平台链接线程库及 Windows 所需的 `ws2_32`、`bcrypt`。
 - **核心公共库（`opslet_core`）**：向上提供协议、哈希、安全、配置解析、HTTP Chunked 解码、WS 安全帧收发、结构化日志、Windows UTF-8/代码页归一化状态机、DNS 解析、TLS 加载校验与 PAL 跨平台接口。
 
 ---

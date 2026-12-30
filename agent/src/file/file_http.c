@@ -761,20 +761,20 @@ static void pump_get_send(struct mg_connection *c, file_http_conn_t **slot) {
         nread = fread(s_io_buf, 1, want, st->fp);
         if (nread != want) {
             free_http_conn(slot);
-            c->is_resp = 0;
+            c->pfn_data = NULL;
             c->is_closing = 1;
             return;
         }
         if (st->crypto_active &&
             opslet_chacha20_update(&st->chacha, s_io_buf, s_io_buf, nread) != 0) {
             free_http_conn(slot);
-            c->is_resp = 0;
+            c->pfn_data = NULL;
             c->is_closing = 1;
             return;
         }
         if (!mg_send(c, s_io_buf, nread)) {
             free_http_conn(slot);
-            c->is_resp = 0;
+            c->pfn_data = NULL;
             c->is_closing = 1;
             return;
         }
@@ -784,7 +784,7 @@ static void pump_get_send(struct mg_connection *c, file_http_conn_t **slot) {
 
     if (st->get_remaining == 0u) {
         free_http_conn(slot);
-        c->is_resp = 0;
+        c->pfn_data = NULL;
         c->is_draining = 1;
     }
 }
@@ -806,7 +806,7 @@ static void send_get_headers_and_start(struct mg_connection *c, file_http_conn_t
                                      false, st->crypto_active ? st->get_resp_nonce : NULL,
                                      NULL, sig_hdrs, sizeof(sig_hdrs)) <= 0) {
         free_http_conn(slot);
-        c->is_resp = 0;
+        c->pfn_data = NULL;
         mg_http_reply(c, 500, "Connection: close\r\n", "internal error\n");
         c->is_draining = 1;
         return;
@@ -848,14 +848,14 @@ static void send_get_headers_and_start(struct mg_connection *c, file_http_conn_t
 
     if (st->get_send_len == 0u) {
         free_http_conn(slot);
-        c->is_resp = 0;
+        c->pfn_data = NULL;
         c->is_draining = 1;
         return;
     }
 
     st->get_remaining = st->get_send_len;
     prehash_set_active(st, false);
-    c->is_resp = 1;
+    c->pfn_data = c;
     pump_get_send(c, slot);
 }
 
@@ -879,7 +879,7 @@ static void pump_get_prehash(struct mg_connection *c, file_http_conn_t **slot) {
         nread = fread(s_io_buf, 1, want, st->fp);
         if (nread != want) {
             const opslet_sec_http_req_ctx_t *rctx = st->has_req_ctx ? &st->req_ctx : NULL;
-            c->is_resp = 0;
+            c->pfn_data = NULL;
             send_err_reply_close(c, 500, rctx, false, OPSLET_ERR_INTERNAL_ERROR,
                                  "file read error during prehash");
             free_http_conn(slot);
@@ -888,7 +888,7 @@ static void pump_get_prehash(struct mg_connection *c, file_http_conn_t **slot) {
         if (st->crypto_active &&
             opslet_chacha20_update(&st->chacha, s_io_buf, s_io_buf, nread) != 0) {
             const opslet_sec_http_req_ctx_t *rctx = st->has_req_ctx ? &st->req_ctx : NULL;
-            c->is_resp = 0;
+            c->pfn_data = NULL;
             send_err_reply_close(c, 500, rctx, false, OPSLET_ERR_INTERNAL_ERROR,
                                  "crypto error during prehash");
             free_http_conn(slot);
@@ -906,7 +906,7 @@ static void pump_get_prehash(struct mg_connection *c, file_http_conn_t **slot) {
         clearerr(st->fp);
         if (pal_file_seek(st->fp, st->get_rstart) != 0) {
             const opslet_sec_http_req_ctx_t *rctx = st->has_req_ctx ? &st->req_ctx : NULL;
-            c->is_resp = 0;
+            c->pfn_data = NULL;
             send_err_reply_close(c, 500, rctx, false, OPSLET_ERR_INTERNAL_ERROR, "seek failed");
             free_http_conn(slot);
             return;
@@ -1090,7 +1090,7 @@ void file_http_start_get(struct mg_connection *c, struct mg_http_message *hm,
     prehash_set_active(st, true);
     st->get_hash_remaining = send_len;
     opslet_sha256_init(&st->sha_ctx);
-    c->is_resp = 1;
+    c->pfn_data = c;
     pump_get_prehash(c, slot);
 }
 
@@ -1121,7 +1121,7 @@ void file_http_handle_event(struct mg_connection *c, int ev, file_http_conn_t **
             uint64_t now_ms = pal_time_ms();
             if (now_ms >= st->last_active_ms && (now_ms - st->last_active_ms) > FILE_HTTP_IDLE_MS) {
                 free_http_conn(slot);
-                c->is_resp = 0;
+                c->pfn_data = NULL;
                 c->is_closing = 1;
             }
         }

@@ -209,7 +209,7 @@ void http_server_reply_json_signed(struct mg_connection *c, int http_status,
         if (ct_buf != NULL && ct_buf != stack_ct) {
             free(ct_buf);
         }
-        c->is_resp = 0;
+        c->pfn_data = NULL;
         if (close_conn) {
             c->is_draining = 1;
         }
@@ -533,7 +533,7 @@ static void handle_http_msg(struct mg_connection *c, http_conn_state_t *st,
             dispatcher_handle_ctrl(ch_id, body_ptr, body_len);
             free(dec_alloc);
         }
-        /* If still registered, response is deferred (sync exec.run); c->is_resp remains 1. */
+        /* If still registered, response is deferred (sync exec.run); c->pfn_data remains non-NULL. */
         return;
     }
 

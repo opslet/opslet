@@ -44,9 +44,9 @@ CMake 默认启用全部 5 类传输适配器：
 
 `OPSLET_TLS_BACKEND` 各取值说明：
 - `NONE`：关闭 TLS。
-- `BUILTIN`：Mongoose 内置轻量 TLS 1.3；不支持 CA 校验与 mTLS（`opslet --tls-server-ca` 直接拒绝，`opslet --tls-client-ca` 与 `opsctl --tls-ca` 跳过加载并打印 `WARN` 日志忽略），存在出站 TLS 链路时客户端默认跳过证书校验并打印 `WARN` 日志，私钥仅支持 SEC1 `secp256r1`（不支持 RSA / PKCS#8）。
+- `BUILTIN`：Mongoose 内置轻量 TLS 1.3；不支持 CA 校验与 mTLS（`opslet --tls-server-ca` 直接拒绝，`opslet --tls-client-ca` 与 `opsctl --tls-ca` 跳过加载并打印 `WARN` 日志忽略），出站 TLS 客户端默认跳过证书校验并打印 `WARN` 日志、不发送 TLS SNI，且要求本机系统时钟准确、对端证书未过期并受内置解析器支持；本地私钥仅支持 SEC1 `secp256r1`（不支持 RSA / PKCS#8）。
 - `MBEDTLS`：链接系统 Mbed TLS（`>= 2.28`），支持完整证书链校验与 mTLS，推荐用于 OpenWrt / Alpine 静态分发。
-- `OPENSSL`：链接系统 OpenSSL（`>= 1.1.1`，通过 `find_package(OpenSSL)` 探测），支持完整证书链校验与 mTLS，推荐用于通用 Linux / 容器环境。
+- `OPENSSL`：链接系统 OpenSSL（`>= 3.0`，通过 `find_package(OpenSSL)` 探测），支持完整证书链校验与 mTLS，推荐用于通用 Linux / 容器环境。
 
 ### 1.4 CMake 配置校验规则
 
@@ -55,7 +55,7 @@ CMake 默认启用全部 5 类传输适配器：
 1. `OPSLET_TLS_BACKEND` 不是 `NONE`、`BUILTIN`、`MBEDTLS`、`OPENSSL`（大小写不敏感）。
 2. `OPSLET_ENABLE_MTLS=ON` 且 `OPSLET_TLS_BACKEND` 不是 `MBEDTLS` 或 `OPENSSL`。
 3. `OPSLET_TLS_BACKEND=MBEDTLS` 时，未找到系统 Mbed TLS、版本 `< 2.28` 或缺少 SSL/X.509/PEM/PK/SNI 编译开关；或 `-static` 全静态构建匹配到动态共享库。
-4. `OPSLET_TLS_BACKEND=OPENSSL` 时，未找到系统 OpenSSL、版本 `< 1.1.1` 或未通过 TLS/X.509/主机名与 IP 校验探针；或 `-static` 全静态构建匹配到动态共享库。
+4. `OPSLET_TLS_BACKEND=OPENSSL` 时，未找到系统 OpenSSL、版本 `< 3.0` 或未通过 TLS/X.509/主机名与 IP 校验探针；或 `-static` 全静态构建匹配到动态共享库。
 5. `OPSLET_BUILD_AGENT=ON` 且 5 个传输开关（`HTTP_SERVER`、`WS_SERVER`、`HTTP_CLIENT`、`WS_CLIENT`、`MQTT`）全部为 `OFF`。
 6. `OPSLET_BUILD_AGENT=ON` 且 `OPSLET_ENABLE_EXEC=OFF` 且 `OPSLET_ENABLE_FILE_XFER=OFF`。
 7. `OPSLET_LOG_MAX_LEVEL` 不是 `OFF`、`ERROR`、`WARN`、`INFO`、`DEBUG`（大小写不敏感）。
@@ -69,7 +69,6 @@ CMake 默认启用全部 5 类传输适配器：
 | 宏定义 | 值 | 说明 |
 | :--- | :--- | :--- |
 | `MG_TLS` | `MG_TLS_NONE` / `MG_TLS_BUILTIN` / `MG_TLS_MBED` / `MG_TLS_OPENSSL` | 由 `OPSLET_TLS_BACKEND` 映射 |
-| `MG_ENABLE_DIRLIST` | `0` | 禁用目录列表以减小体积 |
 | `MG_ENABLE_SSI` | `0` | 禁用 SSI 模板 |
 | `MG_ENABLE_LOG` | `0` | 关闭 Mongoose 内部调试日志 |
 | `MG_ENABLE_CUSTOM_RANDOM` | `1` | 委托 `core` 的 OS CSPRNG 封装提供随机数 |

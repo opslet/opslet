@@ -10,7 +10,7 @@ English | [简体中文](core.zh-CN.md)
 
 `core` is built by CMake as two static library layers and generates a compile-time configuration header from `cmake/options.cmake`:
 
-- **Third-party dependency isolation layer (`opslet_deps`)**: Compiles Mongoose separately to isolate third-party compiler warnings and inject Mongoose trimming macros; probes and links system Mbed TLS (`>= 2.28`) or system OpenSSL (`>= 1.1.1`) based on `OPSLET_TLS_BACKEND`, including configure-time version/feature checks and shared-library rejection under `-static` builds; links platform thread libraries plus `ws2_32` and `bcrypt` on Windows.
+- **Third-party dependency isolation layer (`opslet_deps`)**: Compiles Mongoose separately to isolate third-party compiler warnings and inject Mongoose trimming macros; probes and links system Mbed TLS (`>= 2.28`) or system OpenSSL (`>= 3.0`) based on `OPSLET_TLS_BACKEND`, including configure-time version/feature checks and shared-library rejection under `-static` builds; links platform thread libraries plus `ws2_32` and `bcrypt` on Windows.
 - **Core common library (`opslet_core`)**: Exposes protocol codecs, hashing, security primitives, config parsing, HTTP chunked decoding, secure WS frame I/O, structured logging, the Windows UTF-8/code-page normalization state machine, DNS resolution, TLS loading/validation, and PAL cross-platform interfaces.
 
 ---

@@ -19,6 +19,7 @@
 
 - **私钥被拒绝**：`BUILTIN` 仅支持 SEC1 格式的 `EC PRIVATE KEY`（`secp256r1`），不支持 RSA 或 PKCS#8 私钥；如使用通用证书请改用 `OPENSSL` 或 `MBEDTLS` 版本。
 - **传入 `--tls-server-ca` 报错，或 `--tls-client-ca` / `opsctl --tls-ca` 打印 `WARN` 被忽略**：`BUILTIN` 不支持 CA 证书链校验与 mTLS（`--tls-server-ca` 会在启动时直接拒绝；出站 `--tls-client-ca` / `opsctl --tls-ca` 会跳过加载并打印 `WARN` 日志，默认跳过服务端证书校验）；如需校验服务端或客户端证书，请改用 `OPENSSL` 或 `MBEDTLS` 版本。
+- **出站 TLS 握手失败（证书解析失败、超时或命中默认虚拟主机）**：`BUILTIN` 出站连接不发送 TLS SNI，且要求本机系统时钟准确以校验对端证书有效期，同时仅支持未过期且算法受内置解析器支持的对端证书（如 RSA / ECDSA P-256 + SHA-256 / SHA-384；不支持 Ed25519、SHA-512 或已过期证书）。如需 SNI、应对时钟未同步环境或兼容更多证书类型，请改用 `OPENSSL` 或 `MBEDTLS` 版本。
 
 ## 4. MQTT 建连后无法控制节点或直接断开
 

@@ -66,11 +66,11 @@ elseif(OPSLET_TLS_BACKEND_UPPER STREQUAL "BUILTIN")
         "Use OPSLET_TLS_BACKEND=MBEDTLS or OPENSSL for production certificate verification.")
 elseif(OPSLET_TLS_BACKEND_UPPER STREQUAL "MBEDTLS")
     set(OPSLET_TLS_MBEDTLS 1)
-    # mongoose 7.16 uses MG_TLS_MBED (value 1) for mbedTLS
+    # mongoose 7.24 uses MG_TLS_MBED (value 1) for mbedTLS
     set(OPSLET_MG_TLS_MACRO "MG_TLS_MBED")
 elseif(OPSLET_TLS_BACKEND_UPPER STREQUAL "OPENSSL")
     set(OPSLET_TLS_OPENSSL 1)
-    # mongoose 7.16 uses MG_TLS_OPENSSL (value 2) for OpenSSL
+    # mongoose 7.24 uses MG_TLS_OPENSSL (value 2) for OpenSSL
     set(OPSLET_MG_TLS_MACRO "MG_TLS_OPENSSL")
 else()
     message(FATAL_ERROR
@@ -100,11 +100,11 @@ if(OPSLET_BUILD_AGENT)
 endif()
 
 # --- Mongoose compile-time pruning definitions ---
-# Note: mongoose 7.16 uses MG_ENABLE_DIRLIST (not MG_ENABLE_DIRECTORY_LISTING),
-# and relies on -ffunction-sections / --gc-sections to strip unused MQTT symbols.
+# Note: directory listing is disabled by default in mongoose 7.24
+# (MG_ENABLE_DIRLIST was removed), and unused MQTT symbols are stripped
+# via -ffunction-sections / --gc-sections.
 set(OPSLET_MONGOOSE_DEFS
     MG_TLS=${OPSLET_MG_TLS_MACRO}
-    MG_ENABLE_DIRLIST=0
     MG_ENABLE_SSI=0
     MG_ENABLE_LOG=0
     MG_ENABLE_CUSTOM_RANDOM=1

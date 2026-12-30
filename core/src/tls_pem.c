@@ -92,8 +92,8 @@ int opslet_tls_load_pem_file(const char *path, char **out_buf, size_t *out_len,
     fclose(fp);
     buf[nread] = '\0';
 
-    /* Strip leading UTF-8 BOM / whitespace and advance to first PEM header so
-     * Mongoose's str.buf[0] == '-' PEM detection works on BOM or comment-prefixed files. */
+    /* Strip leading UTF-8 BOM / whitespace and advance to first PEM header for
+     * consistent PEM validation and parsing across TLS backends. */
     skip = 0u;
     if (nread >= 3u &&
         (unsigned char) buf[0] == 0xEFu &&
@@ -152,10 +152,32 @@ int opslet_tls_load_pem_file(const char *path, char **out_buf, size_t *out_len,
     return 0;
 }
 
+#if !OPSLET_TLS_BUILTIN
+static bool is_ip_literal(struct mg_str host) {
+    struct mg_addr addr;
+    size_t i;
+    bool digits_or_dots = host.len > 0u;
+
+    for (i = 0u; i < host.len; i++) {
+        char ch = host.buf[i];
+        if (ch == ':') {
+            return true; /* IPv6 literal */
+        }
+        if ((ch < '0' || ch > '9') && ch != '.') {
+            digits_or_dots = false;
+        }
+    }
+    return digits_or_dots && mg_aton(host, &addr);
+}
+#endif
+
 int opslet_tls_init_conn(struct mg_connection *c, const char *url,
                          const opslet_tls_conn_cfg_t *cfg,
                          char *sni_out, size_t sni_cap) {
     struct mg_tls_opts opts;
+#if !OPSLET_TLS_BUILTIN
+    struct mg_str host = mg_str_n(NULL, 0u);
+#endif
 
     if (sni_out != NULL && sni_cap > 0u) {
         sni_out[0] = '\0';
@@ -187,27 +209,41 @@ int opslet_tls_init_conn(struct mg_connection *c, const char *url,
             return -1;
         }
     } else {
+#if OPSLET_TLS_BUILTIN
+        (void) url;
+        /* Mongoose 7.24 mg_tls_recv_cert() checks peer cert validity dates via
+         * mg_now() (= mg_millis() + mg_boot_timestamp_ms) and opts.name even
+         * when skip_verification=1. Seed mg_boot_timestamp_ms from OS wall
+         * clock and leave opts.name empty for encryption-only BUILTIN links. */
+        {
+            uint64_t wall_ms = pal_wall_time_ms();
+            uint64_t mono_ms = mg_millis();
+            if (wall_ms > mono_ms) {
+                mg_boot_timestamp_ms = wall_ms - mono_ms;
+            }
+        }
+        opts.ca = mg_str_n(NULL, 0u);
+        opts.skip_verification = 1;
+#else
         if (url != NULL) {
-            struct mg_str host = mg_url_host(url);
+            host = mg_url_host(url);
             if (host.len >= 2u && host.buf[0] == '[' && host.buf[host.len - 1u] == ']') {
                 host.buf++;
                 host.len -= 2u;
             }
+        }
+        if (cfg->insecure) {
+            /* Leave opts.name empty so Mongoose skips hostname checks when no
+             * CA is configured; SNI is set explicitly after mg_tls_init(). */
+            opts.ca = mg_str_n(NULL, 0u);
+            opts.skip_verification = 1;
+        } else if (cfg->ca_buf != NULL && cfg->ca_len > 0u) {
+            opts.ca = mg_str_n(cfg->ca_buf, cfg->ca_len);
             opts.name = host;
             if (sni_out != NULL && host.len > 0u && host.len < sni_cap) {
                 memcpy(sni_out, host.buf, host.len);
                 sni_out[host.len] = '\0';
             }
-        }
-#if OPSLET_TLS_BUILTIN
-        opts.ca = mg_str_n(NULL, 0u);
-        opts.skip_verification = 1;
-#else
-        if (cfg->insecure) {
-            opts.ca = mg_str_n(NULL, 0u);
-            opts.skip_verification = 1;
-        } else if (cfg->ca_buf != NULL && cfg->ca_len > 0u) {
-            opts.ca = mg_str_n(cfg->ca_buf, cfg->ca_len);
         } else {
             mg_error(c, "TLS CA certificate required");
             return -1;
@@ -216,7 +252,43 @@ int opslet_tls_init_conn(struct mg_connection *c, const char *url,
     }
 
     mg_tls_init(c, &opts);
-    return c->is_closing ? -1 : 0;
+    if (c->is_closing || c->tls == NULL) {
+        return -1;
+    }
+
+#if OPSLET_TLS_MBEDTLS && defined(MBEDTLS_VERSION_NUMBER) && MBEDTLS_VERSION_NUMBER < 0x03000000
+    {
+        /* Mbed TLS 2.28 defaults min version to TLS 1.0; enforce TLS 1.2+. */
+        struct mg_tls *tls = (struct mg_tls *) c->tls;
+        mbedtls_ssl_conf_min_version(&tls->conf, MBEDTLS_SSL_MAJOR_VERSION_3,
+                                     MBEDTLS_SSL_MINOR_VERSION_3);
+    }
+#endif
+
+#if !OPSLET_TLS_BUILTIN
+    if (!cfg->is_server && cfg->insecure && host.len > 0u) {
+        /* Send SNI for DNS hostnames even under --tls-insecure (skipping IP
+         * literals per RFC 6066) without enabling hostname verification. */
+        char host_buf[256];
+        if (!is_ip_literal(host) && host.len < sizeof(host_buf)) {
+            struct mg_tls *tls = (struct mg_tls *) c->tls;
+            memcpy(host_buf, host.buf, host.len);
+            host_buf[host.len] = '\0';
+#if OPSLET_TLS_OPENSSL
+            if (tls->ssl != NULL) {
+                (void) SSL_set_tlsext_host_name(tls->ssl, host_buf);
+            }
+#elif OPSLET_TLS_MBEDTLS
+            (void) mbedtls_ssl_set_hostname(&tls->ssl, host_buf);
+#endif
+            if (sni_out != NULL && host.len < sni_cap) {
+                memcpy(sni_out, host_buf, host.len + 1u);
+            }
+        }
+    }
+#endif
+
+    return 0;
 }
 
 #if OPSLET_TLS_BUILTIN

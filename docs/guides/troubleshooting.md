@@ -19,6 +19,7 @@ English | [简体中文](troubleshooting.zh-CN.md)
 
 - **Private key rejected**: `BUILTIN` only accepts SEC1 `EC PRIVATE KEY` (`secp256r1`) keys; RSA and PKCS#8 private keys are not supported. Use an `OPENSSL` or `MBEDTLS` build for standard certificates.
 - **Error on `--tls-server-ca` or `WARN` ignoring `--tls-client-ca` / `opsctl --tls-ca`**: `BUILTIN` does not support CA certificate chain verification or mTLS (`--tls-server-ca` is rejected at startup, while outbound `--tls-client-ca` / `opsctl --tls-ca` are skipped with a `WARN` log and default to skipping server verification). Switch to an `OPENSSL` or `MBEDTLS` build when certificate verification or mTLS is required.
+- **Outbound TLS handshake fails (certificate parse error, timeout, or wrong virtual host)**: `BUILTIN` outbound client connections do not send TLS SNI, require an accurate system clock to check peer certificate validity dates, and only accept unexpired peer certificates using algorithms supported by the built-in parser (e.g., RSA / ECDSA P-256 with SHA-256 / SHA-384; Ed25519, SHA-512, or expired certificates are rejected). Switch to an `OPENSSL` or `MBEDTLS` build when SNI, unsynced clocks, or broader certificate compatibility is required.
 
 ## 4. Cannot Control Node or Disconnected Immediately After MQTT Connect
 

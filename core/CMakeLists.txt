@@ -32,20 +32,6 @@ target_link_libraries(opslet_deps
     PRIVATE opslet_size_opts
 )
 
-set(_OPSLET_IS_BIG_ENDIAN FALSE)
-if(CMAKE_C_BYTE_ORDER)
-    if(CMAKE_C_BYTE_ORDER STREQUAL "BIG_ENDIAN")
-        set(_OPSLET_IS_BIG_ENDIAN TRUE)
-    endif()
-else()
-    include(TestBigEndian)
-    test_big_endian(_OPSLET_IS_BIG_ENDIAN)
-endif()
-if(_OPSLET_IS_BIG_ENDIAN)
-    # Prevent Mongoose chacha-portable from misdetecting big-endian hosts via musl's LITTLE_ENDIAN macro.
-    target_compile_definitions(opslet_deps PRIVATE TEST_SLOW_PATH=1)
-endif()
-
 function(_opslet_assert_static_lib _backend _lib_path _label)
     if(_lib_path)
         string(TOLOWER "${_lib_path}" _lib_lower)
@@ -167,6 +153,7 @@ if(OPSLET_TLS_MBEDTLS)
         #include <mbedtls/pk.h>
         #include <mbedtls/net_sockets.h>
         #include <mbedtls/debug.h>
+        #include <mbedtls/error.h>
         #include <mbedtls/ssl_ticket.h>
         #if !defined(MBEDTLS_VERSION_NUMBER) || MBEDTLS_VERSION_NUMBER < 0x021C0000
         #error \"Mbed TLS >= 2.28.0 is required\"
@@ -188,8 +175,10 @@ if(OPSLET_TLS_MBEDTLS)
         #endif
         int main(void) {
             mbedtls_ssl_context ssl;
+            char err_buf[16];
             mbedtls_ssl_init(&ssl);
             mbedtls_ssl_free(&ssl);
+            mbedtls_strerror(0, err_buf, sizeof(err_buf));
         #if MBEDTLS_VERSION_NUMBER >= 0x03000000 && defined(MBEDTLS_PSA_CRYPTO_C)
             (void) psa_crypto_init();
         #endif
@@ -205,7 +194,7 @@ if(OPSLET_TLS_MBEDTLS)
         unset(OPSLET_SYSTEM_MBEDTLS_COMPATIBLE CACHE)
         message(FATAL_ERROR
             "System Mbed TLS (${_opslet_mbedtls_via}) failed version/feature compatibility probe. "
-            "Requires Mbed TLS >= 2.28 with SSL client/server, X.509/PEM/PK parsing, SNI, and TLS 1.2/1.3 enabled.")
+            "Requires Mbed TLS >= 2.28 with SSL client/server, X.509/PEM/PK parsing, SNI, TLS 1.2/1.3, and mbedtls_strerror (MBEDTLS_ERROR_C or MBEDTLS_ERROR_STRERROR_DUMMY) enabled.")
     endif()
 
     set(_opslet_mbedtls_ver "unknown")
@@ -264,9 +253,8 @@ elseif(OPSLET_TLS_OPENSSL)
         #include <openssl/opensslv.h>
         #include <openssl/ssl.h>
         #include <openssl/err.h>
-        #include <openssl/x509v3.h>
-        #if !defined(OPENSSL_VERSION_NUMBER) || OPENSSL_VERSION_NUMBER < 0x10101000L
-        #error \"OpenSSL >= 1.1.1 is required\"
+        #if !defined(OPENSSL_VERSION_NUMBER) || OPENSSL_VERSION_NUMBER < 0x30000000L
+        #error \"OpenSSL >= 3.0.0 is required\"
         #endif
         int main(void) {
             const SSL_METHOD *cm = TLS_client_method();
@@ -275,7 +263,6 @@ elseif(OPSLET_TLS_OPENSSL)
             SSL *ssl = ctx ? SSL_new(ctx) : NULL;
             if (ssl != NULL) {
                 (void) SSL_set1_host(ssl, \"localhost\");
-                (void) X509_VERIFY_PARAM_set1_ip_asc(SSL_get0_param(ssl), \"127.0.0.1\");
                 (void) SSL_set_tlsext_host_name(ssl, \"localhost\");
                 SSL_free(ssl);
             }
@@ -293,7 +280,7 @@ elseif(OPSLET_TLS_OPENSSL)
         unset(OPSLET_SYSTEM_OPENSSL_COMPATIBLE CACHE)
         message(FATAL_ERROR
             "System OpenSSL (${OPENSSL_INCLUDE_DIR}) failed version/feature compatibility probe. "
-            "Requires OpenSSL >= 1.1.1 with TLS client/server, X.509/PEM parsing, hostname/IP verification, and SNI support.")
+            "Requires OpenSSL >= 3.0.0 with TLS client/server, X.509/PEM parsing, hostname/IP verification, and SNI support.")
     endif()
 
     set(_opslet_openssl_ver "unknown")

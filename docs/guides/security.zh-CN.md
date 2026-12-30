@@ -30,7 +30,7 @@ TLS 能力由编译选项 `OPSLET_TLS_BACKEND` 决定（完整选项与限制见
 | 场景需求 | 推荐 `OPSLET_TLS_BACKEND` | 说明 |
 | :--- | :--- | :--- |
 | 仅跑在内网/VPN 隧道内 | `NONE`（默认） | 体积最小；明文传输，启动时拒绝 `https://` / `wss://` / `mqtts://` 地址 |
-| 资源受限边缘设备，仅需链路加密 | `BUILTIN` | 内置轻量 TLS 1.3；不支持 CA 校验与 mTLS，私钥仅支持 SEC1 `EC PRIVATE KEY`（`secp256r1`） |
+| 资源受限边缘设备，仅需链路加密 | `BUILTIN` | 内置轻量 TLS 1.3；不支持 CA 校验、mTLS 与出站 SNI；要求本机时钟准确且对端证书有效；本地私钥仅支持 SEC1 `EC PRIVATE KEY`（`secp256r1`） |
 | 生产公网 / 跨网传输，需 CA 校验或双向认证 | `OPENSSL` / `MBEDTLS` | 支持 TLS 1.2+ 完整证书链校验、SNI/IP SAN 与可选 mTLS（生产推荐；通用 Linux 源码编译常用 `OPENSSL`，OpenWrt 与官方发行包使用 `MBEDTLS`） |
 
 ### 部署建议与注意事项

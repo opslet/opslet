@@ -107,7 +107,7 @@ int opslet_mqtt_login(struct mg_connection *c, const struct mg_mqtt_opts *opts) 
         return -1;
     }
 
-    /* Mongoose 7.16 mg_mqtt_login() calls mg_random_str(buf, 20) for empty
+    /* Mongoose mg_mqtt_login() calls mg_random_str(buf, 20) for empty
      * client_id, which writes 19 chars + NUL. */
     cid_len = (eff->client_id.len > 0u) ? eff->client_id.len : 19u;
     if (cid_len > 65535u || eff->user.len > 65535u || eff->pass.len > 65535u ||
@@ -393,10 +393,6 @@ void opslet_mqtt_ws_process_ctl(struct mg_connection *c,
     op = (uint8_t) (wm->flags & 0x0fu);
     is_final = (wm->flags & 0x80u) != 0u;
     is_ctrl = (op & 0x08u) != 0u;
-    if (op == (uint8_t) WEBSOCKET_OP_CONTINUE && c->pfn_data == NULL) {
-        mg_error(c, "unexpected WS continuation frame");
-        return;
-    }
     if (is_ctrl && (!is_final || wm->data.len > 125u)) {
         mg_error(c, "invalid WS control frame");
         return;

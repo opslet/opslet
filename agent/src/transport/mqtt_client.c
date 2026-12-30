@@ -971,7 +971,7 @@ static bool mqtt_build_connect_opts(struct mg_mqtt_opts *opts,
     if (g_mq.cfg->mqtt_pass[0] != '\0') {
         opts->pass = mg_str(g_mq.cfg->mqtt_pass);
     }
-    /* Mongoose 7.16 LWT fields in mg_mqtt_opts */
+    /* Mongoose LWT fields in mg_mqtt_opts */
     opts->topic = mg_str(g_mq.topic_status);
     opts->message = mg_str_n((const char *) lwt_pkt, *lwt_pkt_len);
     opts->qos = 1;
@@ -1023,7 +1023,7 @@ static void mqtt_ev_handler(struct mg_connection *c, int ev, void *ev_data) {
         }
         opslet_mqtt_ws_process_ctl(c, (const struct mg_ws_message *) ev_data);
     } else if (ev == MG_EV_MQTT_OPEN) {
-        /* Note: mongoose 7.16 passes &mm.ack where mm.ack is uint8_t */
+        /* Note: Mongoose passes &mm.ack where mm.ack is uint8_t */
         uint8_t ack = (ev_data != NULL) ? (*(const uint8_t *) ev_data) : 1u;
         uint64_t now_ms = pal_time_ms();
         struct mg_mqtt_opts sub;

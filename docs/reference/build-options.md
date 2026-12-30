@@ -44,9 +44,9 @@ CMake enables all 5 transport adapters by default:
 
 `OPSLET_TLS_BACKEND` values:
 - `NONE`: Disables TLS.
-- `BUILTIN`: Mongoose built-in lightweight TLS 1.3. Does not support CA verification or mTLS (`opslet --tls-server-ca` is rejected; `opslet --tls-client-ca` and `opsctl --tls-ca` are skipped with a `WARN` log); outbound TLS client links skip server certificate verification by default with a `WARN` log; private keys only support SEC1 `secp256r1` (RSA / PKCS#8 unsupported).
+- `BUILTIN`: Mongoose built-in lightweight TLS 1.3. Does not support CA verification or mTLS (`opslet --tls-server-ca` is rejected; `opslet --tls-client-ca` and `opsctl --tls-ca` are skipped with a `WARN` log); outbound TLS client links skip server certificate verification by default with a `WARN` log, do not send TLS SNI, and require a synced system clock along with valid, unexpired peer certificates supported by the built-in parser; local private keys only support SEC1 `secp256r1` (RSA / PKCS#8 unsupported).
 - `MBEDTLS`: Links system Mbed TLS (`>= 2.28`), supporting full certificate chain verification and mTLS; recommended for OpenWrt / Alpine static distributions.
-- `OPENSSL`: Links system OpenSSL (`>= 1.1.1`, discovered via `find_package(OpenSSL)`), supporting full certificate chain verification and mTLS; recommended for general Linux / container environments.
+- `OPENSSL`: Links system OpenSSL (`>= 3.0`, discovered via `find_package(OpenSSL)`), supporting full certificate chain verification and mTLS; recommended for general Linux / container environments.
 
 ### 1.4 CMake Configuration Validation Rules
 
@@ -55,7 +55,7 @@ The following invalid combinations trigger `FATAL_ERROR` at `cmake` configure ti
 1. `OPSLET_TLS_BACKEND` is not one of `NONE`, `BUILTIN`, `MBEDTLS`, `OPENSSL` (case-insensitive).
 2. `OPSLET_ENABLE_MTLS=ON` while `OPSLET_TLS_BACKEND` is neither `MBEDTLS` nor `OPENSSL`.
 3. `OPSLET_TLS_BACKEND=MBEDTLS`, but system Mbed TLS is missing, version `< 2.28`, lacks SSL/X.509/PEM/PK/SNI compile flags, or a `-static` full static build resolves to shared libraries.
-4. `OPSLET_TLS_BACKEND=OPENSSL`, but system OpenSSL is missing, version `< 1.1.1`, fails TLS/X.509/hostname-and-IP verification probes, or a `-static` full static build resolves to shared libraries.
+4. `OPSLET_TLS_BACKEND=OPENSSL`, but system OpenSSL is missing, version `< 3.0`, fails TLS/X.509/hostname-and-IP verification probes, or a `-static` full static build resolves to shared libraries.
 5. `OPSLET_BUILD_AGENT=ON` with all 5 transport switches (`HTTP_SERVER`, `WS_SERVER`, `HTTP_CLIENT`, `WS_CLIENT`, `MQTT`) set to `OFF`.
 6. `OPSLET_BUILD_AGENT=ON` with both `OPSLET_ENABLE_EXEC=OFF` and `OPSLET_ENABLE_FILE_XFER=OFF`.
 7. `OPSLET_LOG_MAX_LEVEL` is not one of `OFF`, `ERROR`, `WARN`, `INFO`, `DEBUG` (case-insensitive).
@@ -69,7 +69,6 @@ The following invalid combinations trigger `FATAL_ERROR` at `cmake` configure ti
 | Macro | Value | Description |
 | :--- | :--- | :--- |
 | `MG_TLS` | `MG_TLS_NONE` / `MG_TLS_BUILTIN` / `MG_TLS_MBED` / `MG_TLS_OPENSSL` | Mapped from `OPSLET_TLS_BACKEND` |
-| `MG_ENABLE_DIRLIST` | `0` | Disables directory listing to reduce binary size |
 | `MG_ENABLE_SSI` | `0` | Disables SSI templates |
 | `MG_ENABLE_LOG` | `0` | Disables Mongoose internal debug logging |
 | `MG_ENABLE_CUSTOM_RANDOM` | `1` | Delegates randomness to `core`'s OS CSPRNG wrapper |

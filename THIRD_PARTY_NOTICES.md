@@ -4,10 +4,10 @@ This repository (`opslet`) includes or links against the following third-party o
 
 ## Vendored Dependencies
 
-### Mongoose (v7.16)
+### Mongoose (v7.24)
 
 - **Path**: `third_party/mongoose/`
-- **Copyright**: Copyright (c) 2004-2013 Sergey Lyubka; Copyright (c) 2013-2024 Cesanta Software Limited
+- **Copyright**: Copyright (c) 2004-2013 Sergey Lyubka; Copyright (c) 2013-2025 Cesanta Software Limited
 - **License**: `GPL-2.0-only` (dual-licensed under GPL-2.0-only or commercial license)
 - **Project**: https://github.com/cesanta/mongoose
 
@@ -25,7 +25,7 @@ Prebuilt GitHub Release archives (`opsctl` and `opslet-<os>-<arch>-tls-mbedtls`)
 
 ### OpenSSL (Optional `OPSLET_TLS_BACKEND=OPENSSL`)
 
-- **License**: `Apache-2.0` (OpenSSL 3.x) / Dual OpenSSL and SSLeay License (OpenSSL 1.1.1)
+- **License**: `Apache-2.0` (OpenSSL 3.x)
 - **Project**: https://www.openssl.org/
 
 `opslet` supports compiling against a system-installed OpenSSL for local/private deployments. Prebuilt GitHub Release archives do **not** bundle OpenSSL. If you redistribute binaries linked with OpenSSL, you are responsible for ensuring license compliance with `GPL-2.0-only` (or obtaining a commercial Mongoose license).

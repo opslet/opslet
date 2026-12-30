@@ -124,7 +124,7 @@ cmake --build build/custom -j
 
 ### 3.1 系统 TLS 后端（OpenSSL / Mbed TLS）、OpenWrt 与 GitHub Release 发行包
 
-本仓库不内置第三方加密库源码；`OPENSSL`（要求 `>= 1.1.1`）与 `MBEDTLS`（要求 `>= 2.28`，兼容 `2.x` 与 `3.x`）后端均在配置阶段检测系统或目标 sysroot 已安装的开发库（头文件与库文件），缺失或不兼容时报错退出：
+本仓库不内置第三方加密库源码；`OPENSSL`（要求 `>= 3.0`）与 `MBEDTLS`（要求 `>= 2.28`，兼容 `2.x` 与 `3.x`）后端均在配置阶段检测系统或目标 sysroot 已安装的开发库（头文件与库文件），缺失或不兼容时报错退出：
 
 ```bash
 # 通用 Linux / 容器环境：使用系统 OpenSSL + mTLS（需安装 libssl-dev / openssl-dev）

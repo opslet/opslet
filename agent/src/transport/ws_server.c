@@ -381,12 +381,6 @@ void ws_server_handle_event(struct mg_connection *c, int ev, void *ev_data) {
             uint8_t op = (uint8_t) (wm->flags & 0x0Fu);
             bool is_final = (wm->flags & 0x80u) != 0u;
             bool is_ctrl = (op & 0x08u) != 0u;
-            if (op == WEBSOCKET_OP_CONTINUE && c->pfn_data == NULL) {
-                OPSLET_LOGW("ws-srv", "unexpected ws continuation frame conn=%llu",
-                            (unsigned long long) c->id);
-                c->is_closing = 1;
-                return;
-            }
             if (is_ctrl && (!is_final || wm->data.len > 125u)) {
                 OPSLET_LOGW("ws-srv", "invalid ws control frame conn=%llu op=%u fin=%u len=%llu",
                             (unsigned long long) c->id, (unsigned) op,

@@ -294,12 +294,6 @@ static void ws_cli_ev_handler(struct mg_connection *c, int ev, void *ev_data) {
             uint8_t op = (uint8_t) (wm->flags & 0x0Fu);
             bool is_final = (wm->flags & 0x80u) != 0u;
             bool is_ctrl = (op & 0x08u) != 0u;
-            if (op == WEBSOCKET_OP_CONTINUE && c->pfn_data == NULL) {
-                OPSLET_LOGW("ws-cli", "unexpected ws continuation frame url=%s",
-                            ws_cli_url_redacted());
-                c->is_closing = 1;
-                return;
-            }
             if (is_ctrl && (!is_final || wm->data.len > 125u)) {
                 OPSLET_LOGW("ws-cli", "invalid ws control frame url=%s op=%u fin=%u len=%llu",
                             ws_cli_url_redacted(), (unsigned) op,
