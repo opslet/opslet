@@ -981,6 +981,7 @@ typedef struct {
     uint64_t    done_size;
     bool        done;
     bool        failed;
+    bool        abort_rx;
     bool        err_ack_rx;
     uint64_t    err_ack_ms;
     int         err_code;
@@ -1015,7 +1016,7 @@ static void ws_put_msg_cb(cli_client_t *cli, const struct mg_ws_message *wm, voi
             pc->last_rx_ms = pal_time_ms();
             if ((frame.hdr.flags & OPSLET_FLAG_ERR) != 0u) {
                 /* Wait briefly for file.abort to supply exact error code/reason */
-                if (!pc->err_ack_rx) {
+                if (!pc->abort_rx && !pc->err_ack_rx) {
                     pc->err_ack_rx = true;
                     pc->err_ack_ms = pc->last_rx_ms;
                 }
@@ -1068,6 +1069,8 @@ static void ws_put_msg_cb(cli_client_t *cli, const struct mg_ws_message *wm, voi
                         opslet_snprintf(pc->err_msg, sizeof(pc->err_msg), "%s", "remote aborted transfer");
                     }
                     pc->err_code = ec;
+                    pc->abort_rx = true;
+                    pc->err_ack_rx = false;
                     pc->failed = true;
                 }
             }
@@ -1491,7 +1494,7 @@ static int file_put_ws(cli_client_t *cli, FILE *fp, const char *local_path,
             if (pc.err_code == OPSLET_ERR_CHECKSUM_MISMATCH) {
                 ret = CLI_E_CHECKSUM;
                 retry_resume = true;
-            } else if (transient_bad_req || pc.err_ack_rx) {
+            } else if (transient_bad_req || (!pc.abort_rx && pc.err_ack_rx)) {
                 ret = CLI_E_NET;
                 retry_resume = true;
             } else {
