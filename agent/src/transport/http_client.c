@@ -1003,6 +1003,20 @@ static void pull_pop_front(void) {
     memset(&g_hc.pull_q[g_hc.pull_count], 0, sizeof(file_pull_job_t));
 }
 
+static void pull_rotate_front(void) {
+    file_pull_job_t tmp;
+    if (g_hc.pull_count <= 1u) {
+        return;
+    }
+    opslet_chacha20_wipe(&g_hc.pull_q[0].chacha);
+    g_hc.pull_q[0].crypto_active = false;
+    tmp = g_hc.pull_q[0];
+    memmove(&g_hc.pull_q[0], &g_hc.pull_q[1],
+            (g_hc.pull_count - 1u) * sizeof(file_pull_job_t));
+    g_hc.pull_q[g_hc.pull_count - 1u] = tmp;
+    opslet_sec_wipe(&tmp, sizeof(tmp));
+}
+
 static bool pull_conn_matches_front(void) {
     return g_hc.pull_count > 0u &&
            g_hc.pull_conn_xfer_id[0] != '\0' &&
@@ -1141,10 +1155,12 @@ static void pull_finish_slice(struct mg_connection *c, file_pull_job_t *job, boo
     if (done) {
         (void) file_xfer_http_pull_finish(job->xfer_id);
         pull_pop_front();
+        g_hc.pull_conn_xfer_id[0] = '\0';
     } else {
         job->headers_done = false;
+        g_hc.pull_conn_xfer_id[0] = '\0';
+        pull_rotate_front();
     }
-    g_hc.pull_conn_xfer_id[0] = '\0';
 
     if (can_keep_alive) {
         /* Defer c->pfn restore to start_next_pull_req() so Mongoose's post-HDRS

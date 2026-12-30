@@ -151,6 +151,7 @@ typedef struct {
     uint32_t               http_direct_active;
     uint32_t               next_xfer_num;
     uint64_t               last_idle_check_ms;
+    size_t                 http_get_rr_cursor;
 } file_xfer_state_t;
 
 static file_xfer_state_t g_fx;
@@ -2756,8 +2757,26 @@ void file_xfer_handle_ack_frame(uint64_t ch_id, const opslet_frame_view_t *frame
  * Reverse-HTTP file pull/push bridge helpers
  * ========================================================================= */
 
+static void touch_queued_http_bridge_peers(uint64_t channel_id, file_xfer_dir_t dir,
+                                           uint32_t exclude_stream_id, uint64_t now_ms) {
+    size_t i;
+    for (i = 0; i < FILE_XFER_POOL_CAP; i++) {
+        file_xfer_slot_t *peer = &g_fx.slots[i];
+        if (!peer->in_use || !peer->http_bridge ||
+            peer->channel_id != channel_id || peer->dir != dir ||
+            peer->stream_id == exclude_stream_id) {
+            continue;
+        }
+        if (dir == FILE_DIR_GET && peer->http_batch_in_flight) {
+            continue;
+        }
+        peer->last_active_ms = now_ms;
+    }
+}
+
 int file_xfer_http_pull_write(const char *xfer_id, const void *data, size_t len) {
     file_xfer_slot_t *s = find_by_xfer_id(xfer_id);
+    uint64_t now_ms;
     if (s == NULL || s->dir != FILE_DIR_PUT || s->fp == NULL) {
         return -1;
     }
@@ -2776,12 +2795,17 @@ int file_xfer_http_pull_write(const char *xfer_id, const void *data, size_t len)
         }
         s->bytes_done += dlen;
     }
-    s->last_active_ms = pal_time_ms();
+    now_ms = pal_time_ms();
+    s->last_active_ms = now_ms;
+    if (len > 0u && s->http_bridge) {
+        touch_queued_http_bridge_peers(s->channel_id, FILE_DIR_PUT, s->stream_id, now_ms);
+    }
     return 0;
 }
 
 int file_xfer_http_pull_commit_slice(const char *xfer_id, uint64_t confirmed_offset) {
     file_xfer_slot_t *s = find_by_xfer_id(xfer_id);
+    uint64_t now_ms;
     if (s == NULL || s->dir != FILE_DIR_PUT || s->fp == NULL) {
         return -1;
     }
@@ -2790,7 +2814,11 @@ int file_xfer_http_pull_commit_slice(const char *xfer_id, uint64_t confirmed_off
     }
     s->confirmed_offset = confirmed_offset;
     s->bytes_done = confirmed_offset;
-    s->last_active_ms = pal_time_ms();
+    now_ms = pal_time_ms();
+    s->last_active_ms = now_ms;
+    if (s->http_bridge) {
+        touch_queued_http_bridge_peers(s->channel_id, FILE_DIR_PUT, s->stream_id, now_ms);
+    }
     return 0;
 }
 
@@ -2860,10 +2888,12 @@ int file_xfer_http_get_next_batch(uint8_t **out_buf, size_t *out_len,
                               : OPSLET_DEFAULT_HTTP_PULL_CHUNK_SZ;
 
     for (i = 0; i < FILE_XFER_POOL_CAP; i++) {
-        if (g_fx.slots[i].in_use && g_fx.slots[i].dir == FILE_DIR_GET &&
-            g_fx.slots[i].http_bridge && !g_fx.slots[i].http_batch_in_flight &&
-            !g_fx.slots[i].eof_sent) {
-            s = &g_fx.slots[i];
+        size_t idx = (g_fx.http_get_rr_cursor + i) % FILE_XFER_POOL_CAP;
+        if (g_fx.slots[idx].in_use && g_fx.slots[idx].dir == FILE_DIR_GET &&
+            g_fx.slots[idx].http_bridge && !g_fx.slots[idx].http_batch_in_flight &&
+            !g_fx.slots[idx].eof_sent) {
+            s = &g_fx.slots[idx];
+            g_fx.http_get_rr_cursor = (idx + 1u) % FILE_XFER_POOL_CAP;
             break;
         }
     }
@@ -3003,12 +3033,17 @@ int file_xfer_http_get_next_batch(uint8_t **out_buf, size_t *out_len,
 
 void file_xfer_http_get_batch_acked(uint32_t stream_id, uint32_t last_seq, bool eof) {
     file_xfer_slot_t *s = find_by_stream(stream_id);
+    uint64_t now_ms;
     if (s == NULL || s->dir != FILE_DIR_GET) {
         return;
     }
+    now_ms = pal_time_ms();
     s->http_batch_in_flight = false;
     s->last_acked_seq = (int64_t) last_seq;
-    s->last_active_ms = pal_time_ms();
+    s->last_active_ms = now_ms;
+    if (s->http_bridge) {
+        touch_queued_http_bridge_peers(s->channel_id, FILE_DIR_GET, s->stream_id, now_ms);
+    }
 
     if (eof) {
         send_done_event(s->channel_id, s->xfer_id, s->stream_id, s->file_size, s->src_mtime_ms);
@@ -3096,4 +3131,5 @@ void file_xfer_shutdown(void) {
         }
     }
     g_fx.http_direct_active = 0u;
+    g_fx.http_get_rr_cursor = 0u;
 }
