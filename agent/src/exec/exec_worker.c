@@ -21,12 +21,13 @@
 #include <stdlib.h>
 #include <string.h>
 
-#define EXEC_READ_CHUNK_SIZE    8192u
-#define EXEC_STDIN_WRITE_SLICE  16384u
-#define EXEC_READ_TIMEOUT_MS    200
-#define EXEC_FALLBACK_POLL_MS   20
-#define EXEC_FALLBACK_BURST_MAX 8u
-#define EXEC_EXIT_GRACE_MS      500ULL
+#define EXEC_READ_CHUNK_SIZE      8192u
+#define EXEC_STDIN_WRITE_SLICE    16384u
+#define EXEC_READ_TIMEOUT_MS      200
+#define EXEC_FALLBACK_POLL_MS     20
+#define EXEC_FALLBACK_BURST_MAX   8u
+#define EXEC_EXIT_GRACE_MS        500ULL
+#define EXEC_EXIT_GRACE_MAX_BYTES ((size_t) (2u * 1024u * 1024u))
 
 static volatile sig_atomic_t g_worker_shutting_down = 0;
 
@@ -435,10 +436,23 @@ void exec_stdin_q_destroy(exec_stdin_q_t *q) {
 typedef struct {
     pal_mutex_t    *mu;
     bool            proc_exited;
-    bool            force_stop;
-    uint64_t        grace_deadline_ms;
+    bool            hard_stop;
+    uint64_t        exited_at_ms;
     exec_stdin_q_t *stdin_q;
 } exec_drain_ctrl_t;
+
+typedef struct {
+    uint64_t post_exit_read_ms;
+    size_t   post_exit_bytes;
+    bool     abort_grace_started;
+    uint64_t abort_grace_deadline;
+} exec_stream_grace_t;
+
+typedef enum {
+    DRAIN_ACTION_CONTINUE    = 0,
+    DRAIN_ACTION_STOP_STREAM = 1,
+    DRAIN_ACTION_STOP_ALL    = 2,
+} exec_drain_action_t;
 
 typedef struct {
     pal_proc_t        *proc;
@@ -448,28 +462,57 @@ typedef struct {
     exec_drain_ctrl_t *ctrl;
 } exec_reader_arg_t;
 
-static void drain_ctrl_mark_stop(exec_drain_ctrl_t *ctrl) {
+static void drain_ctrl_mark_hard_stop(exec_drain_ctrl_t *ctrl) {
     if (ctrl == NULL || ctrl->mu == NULL) {
         return;
     }
     pal_mutex_lock(ctrl->mu);
-    ctrl->force_stop = true;
+    ctrl->hard_stop = true;
     pal_mutex_unlock(ctrl->mu);
 }
 
-static void drain_ctrl_mark_exited(exec_drain_ctrl_t *ctrl, bool force_now) {
+static void drain_ctrl_mark_exited(exec_drain_ctrl_t *ctrl, bool hard_stop_now) {
     if (ctrl == NULL || ctrl->mu == NULL) {
         return;
     }
     pal_mutex_lock(ctrl->mu);
     if (!ctrl->proc_exited) {
         ctrl->proc_exited = true;
-        ctrl->grace_deadline_ms = pal_time_ms() + EXEC_EXIT_GRACE_MS;
+        ctrl->exited_at_ms = pal_time_ms();
     }
-    if (force_now) {
-        ctrl->force_stop = true;
+    if (hard_stop_now) {
+        ctrl->hard_stop = true;
     }
     pal_mutex_unlock(ctrl->mu);
+}
+
+static void drain_ctrl_snapshot(exec_drain_ctrl_t *ctrl,
+                                bool *out_proc_exited,
+                                uint64_t *out_exited_at_ms,
+                                bool *out_hard_stop) {
+    bool proc_exited = false;
+    uint64_t exited_at_ms = 0u;
+    bool hard_stop = (g_worker_shutting_down != 0);
+
+    if (ctrl != NULL && ctrl->mu != NULL) {
+        pal_mutex_lock(ctrl->mu);
+        proc_exited = ctrl->proc_exited;
+        exited_at_ms = ctrl->exited_at_ms;
+        if (ctrl->hard_stop) {
+            hard_stop = true;
+        }
+        pal_mutex_unlock(ctrl->mu);
+    }
+
+    if (out_proc_exited != NULL) {
+        *out_proc_exited = proc_exited;
+    }
+    if (out_exited_at_ms != NULL) {
+        *out_exited_at_ms = exited_at_ms;
+    }
+    if (out_hard_stop != NULL) {
+        *out_hard_stop = hard_stop;
+    }
 }
 
 static int emit_output_chunk(uint32_t stream_id, uint8_t kind,
@@ -493,105 +536,162 @@ static int emit_output_chunk(uint32_t stream_id, uint8_t kind,
     return 0;
 }
 
-static bool drain_should_stop(exec_drain_ctrl_t *ctrl,
-                              bool *local_grace_started,
-                              uint64_t *local_grace_deadline) {
-    bool stop = (g_worker_shutting_down != 0);
-    uint64_t now_ms = pal_time_ms();
+/* Attribute only pipe read/poll wait time occurring after exited_at_ms and
+ * post-exit bytes read. Time spent blocked inside emit_output_chunk() is
+ * excluded so transport backpressure cannot truncate an exited child's pipe. */
+static void drain_grace_account_read(exec_stream_grace_t *grace,
+                                     bool proc_exited,
+                                     uint64_t exited_at_ms,
+                                     uint64_t t_before,
+                                     uint64_t t_after,
+                                     int n) {
+    uint64_t start;
 
-    if (!stop && ctrl != NULL && ctrl->mu != NULL) {
-        pal_mutex_lock(ctrl->mu);
-        if (ctrl->proc_exited && now_ms >= ctrl->grace_deadline_ms) {
-            ctrl->force_stop = true;
-            stop = true;
-        } else if (ctrl->force_stop &&
-                   (!ctrl->proc_exited || now_ms >= ctrl->grace_deadline_ms)) {
-            stop = true;
-        }
-        pal_mutex_unlock(ctrl->mu);
+    if (!proc_exited) {
+        return;
     }
-    if (!stop && ctrl != NULL && exec_stdin_q_is_aborted(ctrl->stdin_q)) {
-        if (!*local_grace_started) {
-            *local_grace_started = true;
-            *local_grace_deadline = now_ms + EXEC_EXIT_GRACE_MS;
-        } else if (now_ms >= *local_grace_deadline) {
-            drain_ctrl_mark_stop(ctrl);
-            stop = true;
-        }
+    start = (t_before > exited_at_ms) ? t_before : exited_at_ms;
+    if (t_after > start) {
+        grace->post_exit_read_ms += (t_after - start);
     }
-    return stop;
+    if (n > 0) {
+        grace->post_exit_bytes += (size_t) n;
+    }
 }
 
-static bool drain_should_stop_after_read(exec_drain_ctrl_t *ctrl) {
-    bool stop_now = false;
-    if (g_worker_shutting_down != 0) {
-        drain_ctrl_mark_stop(ctrl);
-        return true;
+/* Evaluate per-stream stop rules:
+ *  - DRAIN_ACTION_STOP_ALL: shutdown, hard_stop, or expired wall-clock abort grace.
+ *  - DRAIN_ACTION_STOP_STREAM: this stream exhausted its post-exit grace
+ *    (read/poll wait time or byte cap) after normal child exit. */
+static exec_drain_action_t drain_grace_evaluate(exec_drain_ctrl_t *ctrl,
+                                                exec_stream_grace_t *grace,
+                                                bool proc_exited,
+                                                bool hard_stop,
+                                                uint64_t now_ms) {
+    if (g_worker_shutting_down != 0 || hard_stop) {
+        return DRAIN_ACTION_STOP_ALL;
     }
-    if (ctrl != NULL && ctrl->mu != NULL) {
-        pal_mutex_lock(ctrl->mu);
-        if (ctrl->proc_exited && pal_time_ms() >= ctrl->grace_deadline_ms) {
-            ctrl->force_stop = true;
-            stop_now = true;
+    if (ctrl != NULL && exec_stdin_q_is_aborted(ctrl->stdin_q)) {
+        if (!grace->abort_grace_started) {
+            grace->abort_grace_started = true;
+            grace->abort_grace_deadline = now_ms + EXEC_EXIT_GRACE_MS;
+        } else if (now_ms >= grace->abort_grace_deadline) {
+            return DRAIN_ACTION_STOP_ALL;
         }
-        pal_mutex_unlock(ctrl->mu);
     }
-    return stop_now;
+    if (proc_exited &&
+        (grace->post_exit_read_ms >= EXEC_EXIT_GRACE_MS ||
+         grace->post_exit_bytes >= EXEC_EXIT_GRACE_MAX_BYTES)) {
+        return DRAIN_ACTION_STOP_STREAM;
+    }
+    return DRAIN_ACTION_CONTINUE;
 }
 
 static void drain_stream_loop(pal_proc_t *proc, uint32_t stream_id,
                               int pal_stream, uint8_t kind,
                               exec_drain_ctrl_t *ctrl) {
     uint8_t buf[EXEC_READ_CHUNK_SIZE];
-    bool local_grace_started = false;
-    uint64_t local_grace_deadline = 0u;
+    exec_stream_grace_t grace;
+
+    memset(&grace, 0, sizeof(grace));
 
     for (;;) {
+        uint64_t t_before = pal_time_ms();
         int n = pal_proc_read_output_timeout(proc, pal_stream, buf, sizeof(buf),
                                              EXEC_READ_TIMEOUT_MS);
+        uint64_t t_after = pal_time_ms();
+        bool proc_exited = false;
+        uint64_t exited_at_ms = 0u;
+        bool hard_stop = false;
+
+        if (n <= 0 && n != PAL_READ_TIMEOUT) {
+            break;
+        }
+
+        drain_ctrl_snapshot(ctrl, &proc_exited, &exited_at_ms, &hard_stop);
+        drain_grace_account_read(&grace, proc_exited, exited_at_ms,
+                                 t_before, t_after, n);
+
         if (n == PAL_READ_TIMEOUT) {
-            if (drain_should_stop(ctrl, &local_grace_started, &local_grace_deadline)) {
+            if (drain_grace_evaluate(ctrl, &grace, proc_exited, hard_stop,
+                                     t_after) != DRAIN_ACTION_CONTINUE) {
                 break;
             }
             continue;
         }
-        if (n <= 0) {
-            break;
-        }
+
         if (emit_output_chunk(stream_id, kind, buf, (size_t) n) != 0) {
-            drain_ctrl_mark_stop(ctrl);
+            drain_ctrl_mark_hard_stop(ctrl);
             break;
         }
-        if (drain_should_stop_after_read(ctrl)) {
+
+        /* Re-snapshot after emit_output_chunk() because shutdown, hard_stop,
+         * child exit, or task abort may have occurred while blocked in wakeup_push(). */
+        drain_ctrl_snapshot(ctrl, &proc_exited, &exited_at_ms, &hard_stop);
+        if (drain_grace_evaluate(ctrl, &grace, proc_exited, hard_stop,
+                                 pal_time_ms()) != DRAIN_ACTION_CONTINUE) {
             break;
         }
     }
 }
 
 /* Drain a bounded burst from one stream during reader-thread fallback.
- * Returns true if draining must stop immediately (shutdown, grace expiry, or error). */
+ * Returns true if the whole fallback loop must stop immediately (shutdown,
+ * hard_stop, emit error, or expired abort grace). When only this stream hits
+ * EOF, read error, or its own post-exit grace limit, closes *stream_open and
+ * returns false so the other stream can continue draining. */
 static bool drain_fallback_stream_burst(pal_proc_t *proc, uint32_t stream_id,
                                         int pal_stream, uint8_t kind,
                                         exec_drain_ctrl_t *ctrl,
+                                        exec_stream_grace_t *grace,
                                         bool *stream_open,
                                         uint8_t *buf, size_t buf_cap) {
     unsigned int iter;
     for (iter = 0u; iter < EXEC_FALLBACK_BURST_MAX; iter++) {
+        uint64_t t_before = pal_time_ms();
         int n = pal_proc_read_output_timeout(proc, pal_stream, buf, buf_cap,
                                              EXEC_FALLBACK_POLL_MS);
-        if (n == PAL_READ_TIMEOUT) {
-            return false;
-        }
-        if (n <= 0) {
+        uint64_t t_after = pal_time_ms();
+        bool proc_exited = false;
+        uint64_t exited_at_ms = 0u;
+        bool hard_stop = false;
+        exec_drain_action_t action;
+
+        if (n <= 0 && n != PAL_READ_TIMEOUT) {
             *stream_open = false;
             return false;
         }
+
+        drain_ctrl_snapshot(ctrl, &proc_exited, &exited_at_ms, &hard_stop);
+        drain_grace_account_read(grace, proc_exited, exited_at_ms,
+                                 t_before, t_after, n);
+
+        if (n == PAL_READ_TIMEOUT) {
+            action = drain_grace_evaluate(ctrl, grace, proc_exited, hard_stop,
+                                          t_after);
+            if (action == DRAIN_ACTION_STOP_ALL) {
+                return true;
+            }
+            if (action == DRAIN_ACTION_STOP_STREAM) {
+                *stream_open = false;
+            }
+            return false;
+        }
+
         if (emit_output_chunk(stream_id, kind, buf, (size_t) n) != 0) {
-            drain_ctrl_mark_stop(ctrl);
+            drain_ctrl_mark_hard_stop(ctrl);
             return true;
         }
-        if (drain_should_stop_after_read(ctrl)) {
+
+        drain_ctrl_snapshot(ctrl, &proc_exited, &exited_at_ms, &hard_stop);
+        action = drain_grace_evaluate(ctrl, grace, proc_exited, hard_stop,
+                                      pal_time_ms());
+        if (action == DRAIN_ACTION_STOP_ALL) {
             return true;
+        }
+        if (action == DRAIN_ACTION_STOP_STREAM) {
+            *stream_open = false;
+            return false;
         }
     }
     return false;
@@ -600,54 +700,55 @@ static bool drain_fallback_stream_burst(pal_proc_t *proc, uint32_t stream_id,
 /* Fallback drain when one or both helper reader threads could not be spawned:
  * interleave bounded reads across whichever streams lack a dedicated thread
  * while non-blockingly checking child exit so neither pipe can deadlock and
- * the post-exit grace window still bounds escaped descendants. */
+ * per-stream post-exit grace still bounds escaped descendants. */
 static int drain_fallback_loop(exec_worker_arg_t *warg, exec_drain_ctrl_t *ctrl,
                                bool drain_out, bool drain_err, int *out_exit_code) {
     uint8_t buf[EXEC_READ_CHUNK_SIZE];
     bool out_open = drain_out;
     bool err_open = drain_err;
     bool exited = false;
-    bool local_grace_started = false;
-    uint64_t local_grace_deadline = 0u;
+    exec_stream_grace_t out_grace;
+    exec_stream_grace_t err_grace;
     int exit_code = -1;
     int wait_rc = -1;
 
+    memset(&out_grace, 0, sizeof(out_grace));
+    memset(&err_grace, 0, sizeof(err_grace));
+
     while (out_open || err_open) {
+        bool hard_stop = false;
+
         if (!exited) {
             int tw = pal_proc_try_wait(warg->proc, &exit_code);
             if (tw == 1) {
                 exited = true;
                 wait_rc = 0;
                 pal_flag_set(warg->proc_exited);
-                drain_ctrl_mark_exited(ctrl,
-                                       g_worker_shutting_down != 0 ||
-                                       exec_stdin_q_is_aborted(warg->stdin_q));
+                drain_ctrl_mark_exited(ctrl, g_worker_shutting_down != 0);
             } else if (tw < 0) {
                 exited = true;
                 wait_rc = -1;
                 pal_flag_set(warg->proc_exited);
                 drain_ctrl_mark_exited(ctrl, true);
+                break;
             }
+        }
+
+        drain_ctrl_snapshot(ctrl, NULL, NULL, &hard_stop);
+        if (hard_stop) {
+            break;
         }
 
         if (out_open &&
             drain_fallback_stream_burst(warg->proc, warg->stream_id, 1,
                                         (uint8_t) OPSLET_KIND_STDOUT, ctrl,
-                                        &out_open, buf, sizeof(buf))) {
+                                        &out_grace, &out_open, buf, sizeof(buf))) {
             break;
         }
         if (err_open &&
             drain_fallback_stream_burst(warg->proc, warg->stream_id, 2,
                                         (uint8_t) OPSLET_KIND_STDERR, ctrl,
-                                        &err_open, buf, sizeof(buf))) {
-            break;
-        }
-
-        if (!out_open && !err_open) {
-            break;
-        }
-
-        if (drain_should_stop(ctrl, &local_grace_started, &local_grace_deadline)) {
+                                        &err_grace, &err_open, buf, sizeof(buf))) {
             break;
         }
     }
@@ -655,9 +756,7 @@ static int drain_fallback_loop(exec_worker_arg_t *warg, exec_drain_ctrl_t *ctrl,
     if (!exited) {
         wait_rc = pal_proc_wait(warg->proc, &exit_code);
         pal_flag_set(warg->proc_exited);
-        drain_ctrl_mark_exited(ctrl,
-                               g_worker_shutting_down != 0 ||
-                               exec_stdin_q_is_aborted(warg->stdin_q));
+        drain_ctrl_mark_exited(ctrl, g_worker_shutting_down != 0 || wait_rc != 0);
     }
 
     if (out_exit_code != NULL) {
@@ -734,9 +833,7 @@ void exec_worker_entry(void *arg) {
     if (stdout_th != NULL && stderr_th != NULL) {
         wait_rc = pal_proc_wait(warg->proc, &exit_code);
         pal_flag_set(warg->proc_exited);
-        drain_ctrl_mark_exited(&ctrl,
-                               g_worker_shutting_down != 0 ||
-                               exec_stdin_q_is_aborted(warg->stdin_q));
+        drain_ctrl_mark_exited(&ctrl, g_worker_shutting_down != 0 || wait_rc != 0);
         (void) pal_thread_join(stdout_th);
         (void) pal_thread_join(stderr_th);
     } else {
