@@ -1948,27 +1948,32 @@ static void ws_get_combined_cb(cli_client_t *cli, const struct mg_ws_message *wm
                     bool got_mtime = (opslet_json_get_u64(env.raw_data_json, env.raw_data_len, "mtime_ms",
                                                           &resp_mtime) == OPSLET_OK);
 
+                    int off_rc;
+
                     (void) opslet_json_get_str(env.raw_data_json, env.raw_data_len, "xfer_id",
                                                w->gc->xfer_id, sizeof(w->gc->xfer_id));
                     (void) opslet_json_get_u32(env.raw_data_json, env.raw_data_len, "stream_id",
                                                &w->gc->stream_id);
-                    (void) opslet_json_get_u64(env.raw_data_json, env.raw_data_len, "offset",
-                                               &resp_offset);
+                    off_rc = opslet_json_get_u64(env.raw_data_json, env.raw_data_len, "offset",
+                                                 &resp_offset);
                     (void) opslet_json_get_u32(env.raw_data_json, env.raw_data_len, "segment_size",
                                                &resp_seg_sz);
                     (void) opslet_json_get_u32(env.raw_data_json, env.raw_data_len, "ack_interval",
                                                &resp_ack_iv);
 
+                    if ((off_rc != OPSLET_OK && off_rc != OPSLET_E_NOT_FOUND) ||
+                        resp_offset != req_confirmed) {
+                        w->gc->failed = true;
+                        w->gc->invalidate_checkpoint = true;
+                        w->gc->err_code = OPSLET_ERR_BAD_REQUEST;
+                        opslet_snprintf(w->gc->err_msg, sizeof(w->gc->err_msg), "%s",
+                                 req_confirmed > 0u
+                                     ? "resume offset mismatch in file.get.init response"
+                                     : "unexpected non-zero offset in file.get.init response");
+                        ws_get_early_free(w);
+                        return;
+                    }
                     if (req_confirmed > 0u) {
-                        if (resp_offset != req_confirmed) {
-                            w->gc->failed = true;
-                            w->gc->invalidate_checkpoint = true;
-                            w->gc->err_code = OPSLET_ERR_BAD_REQUEST;
-                            opslet_snprintf(w->gc->err_msg, sizeof(w->gc->err_msg), "%s",
-                                     "resume offset mismatch in file.get.init response");
-                            ws_get_early_free(w);
-                            return;
-                        }
                         if ((w->gc->has_expected_size && (!got_size || resp_size != w->gc->expected_size)) ||
                             (w->gc->has_expected_mtime && got_mtime &&
                              w->gc->expected_mtime_ms > 0u && resp_mtime != w->gc->expected_mtime_ms)) {
@@ -2332,9 +2337,16 @@ attempt_done:
         }
 
         if (ret == CLI_OK) {
+            uint64_t actual_size = 0u;
             if (fflush(fp) != 0) {
                 set_cli_err(err, OPSLET_ERR_INTERNAL_ERROR, "failed to flush downloaded file");
                 ret = CLI_E_IO;
+                goto final_fail;
+            }
+            if (pal_file_stat_fp(fp, &actual_size, NULL) != 0 || actual_size != expected_size) {
+                invalidate_checkpoint = true;
+                set_cli_err(err, OPSLET_ERR_CHECKSUM_MISMATCH, "downloaded file size mismatch");
+                ret = CLI_E_CHECKSUM;
                 goto final_fail;
             }
             fclose(fp);
