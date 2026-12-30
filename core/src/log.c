@@ -22,11 +22,58 @@
 /* Fixed stack buffer: hot path performs no heap allocation. */
 #define OPSLET_LOG_LINE_CAP 1024u
 
-static pal_mutex_t *g_log_mu = NULL;
-
 /* Default to info, but never above what was compiled in. */
-static volatile int g_log_level =
-    (OPSLET_LOG_MAX_LEVEL < OPSLET_LOG_INFO) ? (int) OPSLET_LOG_MAX_LEVEL : (int) OPSLET_LOG_INFO;
+#define OPSLET_LOG_DEFAULT_LEVEL \
+    ((OPSLET_LOG_MAX_LEVEL < OPSLET_LOG_INFO) ? (int) OPSLET_LOG_MAX_LEVEL : (int) OPSLET_LOG_INFO)
+
+#if defined(__STDC_VERSION__) && __STDC_VERSION__ >= 201112L && !defined(__STDC_NO_ATOMICS__)
+#include <stdatomic.h>
+static _Atomic int g_log_level = OPSLET_LOG_DEFAULT_LEVEL;
+
+static int log_level_load(void) {
+    return atomic_load_explicit(&g_log_level, memory_order_relaxed);
+}
+
+static void log_level_store(int v) {
+    atomic_store_explicit(&g_log_level, v, memory_order_relaxed);
+}
+#elif defined(__GNUC__) || defined(__clang__)
+static int g_log_level = OPSLET_LOG_DEFAULT_LEVEL;
+
+static int log_level_load(void) {
+    return __atomic_load_n(&g_log_level, __ATOMIC_RELAXED);
+}
+
+static void log_level_store(int v) {
+    __atomic_store_n(&g_log_level, v, __ATOMIC_RELAXED);
+}
+#elif defined(_WIN32)
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
+static volatile LONG g_log_level = (LONG) OPSLET_LOG_DEFAULT_LEVEL;
+
+static int log_level_load(void) {
+    return (int) InterlockedCompareExchange(&g_log_level, 0, 0);
+}
+
+static void log_level_store(int v) {
+    (void) InterlockedExchange(&g_log_level, (LONG) v);
+}
+#else
+static volatile int g_log_level = OPSLET_LOG_DEFAULT_LEVEL;
+
+static int log_level_load(void) {
+    return g_log_level;
+}
+
+static void log_level_store(int v) {
+    g_log_level = v;
+}
+#endif
+
+static pal_mutex_t *g_log_mu = NULL;
 
 static const char *const k_level_names[] = {
     "OFF", "ERROR", "WARN", "INFO", "DEBUG",
@@ -76,15 +123,15 @@ void opslet_log_set_level(opslet_log_level_t level) {
     if (v > (int) OPSLET_LOG_MAX_LEVEL) {
         v = (int) OPSLET_LOG_MAX_LEVEL;
     }
-    g_log_level = v;
+    log_level_store(v);
 }
 
 opslet_log_level_t opslet_log_get_level(void) {
-    return (opslet_log_level_t) g_log_level;
+    return (opslet_log_level_t) log_level_load();
 }
 
 bool opslet_log_enabled(opslet_log_level_t level) {
-    return level != OPSLET_LOG_OFF && (int) level <= g_log_level;
+    return (int) level > (int) OPSLET_LOG_OFF && (int) level <= log_level_load();
 }
 
 bool opslet_log_parse_level(const char *str, opslet_log_level_t *out_level) {
@@ -179,7 +226,7 @@ void opslet_log_format_utc_ms(uint64_t wall_ms, char *out, size_t out_cap) {
     unsigned ss;
     unsigned msec;
 
-    if (out == NULL) {
+    if (out == NULL || out_cap == 0u) {
         return;
     }
     if (out_cap < 25u) {
@@ -299,6 +346,7 @@ void opslet_log_write(opslet_log_level_t level,
     (void) module;
     (void) fmt;
 #else
+    static const char k_fmt_err[] = "<format error>";
     char line[OPSLET_LOG_LINE_CAP];
     char ts[32];
     const char *lname = opslet_log_level_name(level);
@@ -317,7 +365,9 @@ void opslet_log_write(opslet_log_level_t level,
 
     opslet_log_format_utc_ms(pal_wall_time_ms(), ts, sizeof(ts));
     pn = snprintf(line, sizeof(line), "%s %s [%s] ", ts, lname, mod);
-    if (pn < 0 || (size_t) pn >= sizeof(line) - 8u) {
+    /* Reserve room for the "<format error>" fallback plus trailing '\n'
+     * (and the 3-byte "..." truncation suffix). */
+    if (pn < 0 || (size_t) pn >= sizeof(line) - sizeof(k_fmt_err)) {
         return;
     }
     body_off = (size_t) pn;
@@ -327,9 +377,11 @@ void opslet_log_write(opslet_log_level_t level,
         n = vsnprintf(line + body_off, avail, fmt, ap);
         va_end(ap);
         if (n < 0) {
-            const char *fallback = "<format error>";
-            size_t flen = sizeof("<format error>") - 1u;
-            memcpy(line + body_off, fallback, flen);
+            size_t flen = sizeof(k_fmt_err) - 1u;
+            if (flen > avail) {
+                flen = avail;
+            }
+            memcpy(line + body_off, k_fmt_err, flen);
             total = body_off + flen;
         } else if ((size_t) n >= avail) {
             total = sizeof(line) - 1u;
