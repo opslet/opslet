@@ -232,10 +232,19 @@ void ws_server_handle_event(struct mg_connection *c, int ev, void *ev_data) {
 
     if (ev == MG_EV_WS_MSG) {
         const struct mg_ws_message *wm = (const struct mg_ws_message *) ev_data;
-        if (slot->closing_sent || g_wss.draining) {
+        if (c->is_closing || c->is_draining || slot->closing_sent || g_wss.draining) {
             return;
         }
-        if (wm == NULL || (wm->flags & 0x0Fu) != WEBSOCKET_OP_BINARY) {
+        if (wm == NULL || wm->data.len > MG_MAX_RECV_SIZE ||
+            (wm->data.len > 0u && wm->data.buf == NULL)) {
+            OPSLET_LOGW("ws-srv", "ws frame size limit exceeded conn=%llu len=%llu max=%llu",
+                        (unsigned long long) c->id,
+                        wm != NULL ? (unsigned long long) wm->data.len : 0ULL,
+                        (unsigned long long) MG_MAX_RECV_SIZE);
+            c->is_closing = 1;
+            return;
+        }
+        if ((wm->flags & 0x0Fu) != WEBSOCKET_OP_BINARY) {
             ws_srv_fail_auth(slot);
             return;
         }
@@ -365,10 +374,23 @@ void ws_server_handle_event(struct mg_connection *c, int ev, void *ev_data) {
         }
     } else if (ev == MG_EV_WS_CTL) {
         const struct mg_ws_message *wm = (const struct mg_ws_message *) ev_data;
+        if (c->is_closing || c->is_draining || slot->closing_sent) {
+            return;
+        }
         if (wm != NULL) {
-            uint8_t op = wm->flags & 0x0Fu;
+            uint8_t op = (uint8_t) (wm->flags & 0x0Fu);
+            bool is_final = (wm->flags & 0x80u) != 0u;
             bool is_ctrl = (op & 0x08u) != 0u;
-            if (is_ctrl && wm->data.len > 125u) {
+            if (op == WEBSOCKET_OP_CONTINUE && c->pfn_data == NULL) {
+                OPSLET_LOGW("ws-srv", "unexpected ws continuation frame conn=%llu",
+                            (unsigned long long) c->id);
+                c->is_closing = 1;
+                return;
+            }
+            if (is_ctrl && (!is_final || wm->data.len > 125u)) {
+                OPSLET_LOGW("ws-srv", "invalid ws control frame conn=%llu op=%u fin=%u len=%llu",
+                            (unsigned long long) c->id, (unsigned) op,
+                            is_final ? 1u : 0u, (unsigned long long) wm->data.len);
                 c->is_closing = 1;
                 return;
             }

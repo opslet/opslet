@@ -190,10 +190,12 @@ static void ws_cli_ev_handler(struct mg_connection *c, int ev, void *ev_data) {
         const struct mg_ws_message *wm = (const struct mg_ws_message *) ev_data;
         uint64_t now_ms = pal_time_ms();
 
-        if (g_wsc.draining) {
+        if (c != g_wsc.conn || c->is_closing || c->is_draining || g_wsc.draining) {
             return;
         }
-        if (wm == NULL || (wm->flags & 0x0Fu) != WEBSOCKET_OP_BINARY) {
+        if (wm == NULL || wm->data.len > MG_MAX_RECV_SIZE ||
+            (wm->data.len > 0u && wm->data.buf == NULL) ||
+            (wm->flags & 0x0Fu) != WEBSOCKET_OP_BINARY) {
             c->is_closing = 1;
             return;
         }
@@ -285,8 +287,26 @@ static void ws_cli_ev_handler(struct mg_connection *c, int ev, void *ev_data) {
         }
     } else if (ev == MG_EV_WS_CTL) {
         const struct mg_ws_message *wm = (const struct mg_ws_message *) ev_data;
+        if (c != g_wsc.conn || c->is_closing || c->is_draining) {
+            return;
+        }
         if (wm != NULL) {
-            uint8_t op = wm->flags & 0x0Fu;
+            uint8_t op = (uint8_t) (wm->flags & 0x0Fu);
+            bool is_final = (wm->flags & 0x80u) != 0u;
+            bool is_ctrl = (op & 0x08u) != 0u;
+            if (op == WEBSOCKET_OP_CONTINUE && c->pfn_data == NULL) {
+                OPSLET_LOGW("ws-cli", "unexpected ws continuation frame url=%s",
+                            ws_cli_url_redacted());
+                c->is_closing = 1;
+                return;
+            }
+            if (is_ctrl && (!is_final || wm->data.len > 125u)) {
+                OPSLET_LOGW("ws-cli", "invalid ws control frame url=%s op=%u fin=%u len=%llu",
+                            ws_cli_url_redacted(), (unsigned) op,
+                            is_final ? 1u : 0u, (unsigned long long) wm->data.len);
+                c->is_closing = 1;
+                return;
+            }
             if (op == WEBSOCKET_OP_PONG) {
                 g_wsc.last_rx_ms = pal_time_ms();
                 g_wsc.ping_pending = false;

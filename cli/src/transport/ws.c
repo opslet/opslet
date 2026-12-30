@@ -84,10 +84,12 @@ static void ws_ev_handler(struct mg_connection *c, int ev, void *ev_data) {
         cli_ws_send_auth_init(cli);
     } else if (ev == MG_EV_WS_MSG) {
         const struct mg_ws_message *wm = (const struct mg_ws_message *) ev_data;
-        if (c != cli->ws_conn || wm == NULL) {
+        if (c != cli->ws_conn || c->is_closing || c->is_draining) {
             return;
         }
-        if ((wm->flags & 0x0Fu) != WEBSOCKET_OP_BINARY) {
+        if (wm == NULL || wm->data.len > MG_MAX_RECV_SIZE ||
+            (wm->data.len > 0u && wm->data.buf == NULL) ||
+            (wm->flags & 0x0Fu) != WEBSOCKET_OP_BINARY) {
             if (!cli->ws_sec_ready) {
                 cli->ws_handshake_status = 401;
             }
@@ -204,12 +206,27 @@ static void ws_ev_handler(struct mg_connection *c, int ev, void *ev_data) {
         }
     } else if (ev == MG_EV_WS_CTL) {
         const struct mg_ws_message *wm = (const struct mg_ws_message *) ev_data;
-        if (c == cli->ws_conn && wm != NULL && (wm->flags & 0x0Fu) == WEBSOCKET_OP_CLOSE &&
-            wm->data.len >= 2u) {
-            uint16_t code = (uint16_t) (((uint16_t) (uint8_t) wm->data.buf[0] << 8) |
-                                        (uint16_t) (uint8_t) wm->data.buf[1]);
-            if (code == 4401u) {
-                cli->ws_handshake_status = 401;
+        if (c != cli->ws_conn || c->is_closing || c->is_draining) {
+            return;
+        }
+        if (wm != NULL) {
+            uint8_t op = (uint8_t) (wm->flags & 0x0Fu);
+            bool is_final = (wm->flags & 0x80u) != 0u;
+            bool is_ctrl = (op & 0x08u) != 0u;
+            if ((op == WEBSOCKET_OP_CONTINUE && c->pfn_data == NULL) ||
+                (is_ctrl && (!is_final || wm->data.len > 125u))) {
+                if (!cli->ws_sec_ready) {
+                    cli->ws_handshake_status = 401;
+                }
+                c->is_closing = 1;
+                return;
+            }
+            if (op == WEBSOCKET_OP_CLOSE && wm->data.len >= 2u && wm->data.buf != NULL) {
+                uint16_t code = (uint16_t) (((uint16_t) (uint8_t) wm->data.buf[0] << 8) |
+                                            (uint16_t) (uint8_t) wm->data.buf[1]);
+                if (code == 4401u) {
+                    cli->ws_handshake_status = 401;
+                }
             }
         }
     } else if (ev == MG_EV_ERROR) {

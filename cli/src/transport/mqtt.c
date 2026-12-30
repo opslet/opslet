@@ -396,10 +396,15 @@ static void mqtt_ev_handler(struct mg_connection *c, int ev, void *ev_data) {
             c->is_closing = 1;
         }
     } else if (ev == MG_EV_WS_MSG) {
-        if (c->is_closing) {
+        if (c->is_closing || c->is_draining) {
             return;
         }
         opslet_mqtt_ws_process_msg(c, &cli->mqtt_ws_rx, (const struct mg_ws_message *) ev_data);
+    } else if (ev == MG_EV_WS_CTL) {
+        if (c->is_closing || c->is_draining) {
+            return;
+        }
+        opslet_mqtt_ws_process_ctl(c, (const struct mg_ws_message *) ev_data);
     } else if (ev == MG_EV_MQTT_OPEN) {
         uint8_t ack = (ev_data != NULL) ? (*(const uint8_t *) ev_data) : 1u;
         if (ack != 0u) {

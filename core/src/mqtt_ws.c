@@ -282,7 +282,12 @@ void opslet_mqtt_ws_process_msg(struct mg_connection *c, struct mg_iobuf *rx,
                                 const struct mg_ws_message *wm) {
     uint8_t op;
 
-    if (c == NULL || c->is_closing || c->is_draining || rx == NULL || wm == NULL) {
+    if (c == NULL || c->is_closing || c->is_draining || rx == NULL) {
+        return;
+    }
+    if (wm == NULL || wm->data.len > MG_MAX_RECV_SIZE ||
+        (wm->data.len > 0u && wm->data.buf == NULL)) {
+        mg_error(c, "MQTT over WebSocket frame size limit exceeded");
         return;
     }
     op = (uint8_t) (wm->flags & 0x0fu);
@@ -373,6 +378,28 @@ void opslet_mqtt_ws_process_msg(struct mg_connection *c, struct mg_iobuf *rx,
 
     if (rx->len == 0u && rx->size > OPSLET_MQTT_WS_RX_SHRINK_THRESHOLD) {
         mg_iobuf_free(rx);
+    }
+}
+
+void opslet_mqtt_ws_process_ctl(struct mg_connection *c,
+                                const struct mg_ws_message *wm) {
+    uint8_t op;
+    bool is_final;
+    bool is_ctrl;
+
+    if (c == NULL || c->is_closing || c->is_draining || wm == NULL) {
+        return;
+    }
+    op = (uint8_t) (wm->flags & 0x0fu);
+    is_final = (wm->flags & 0x80u) != 0u;
+    is_ctrl = (op & 0x08u) != 0u;
+    if (op == (uint8_t) WEBSOCKET_OP_CONTINUE && c->pfn_data == NULL) {
+        mg_error(c, "unexpected WS continuation frame");
+        return;
+    }
+    if (is_ctrl && (!is_final || wm->data.len > 125u)) {
+        mg_error(c, "invalid WS control frame");
+        return;
     }
 }
 
