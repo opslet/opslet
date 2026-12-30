@@ -479,7 +479,7 @@ static int cmd_exec(cli_client_t *cli, const cli_args_t *args) {
 
     dyn_buf_free(&io.out_buf);
     dyn_buf_free(&io.err_buf);
-    return res.exit_code & 0xFF;
+    return cli_normalize_remote_exit_code(res.exit_code);
 }
 
 static int cmd_put(cli_client_t *cli, const cli_args_t *args) {

@@ -124,8 +124,8 @@ English | [简体中文](cli-and-config.zh-CN.md)
 
 | Exit Code | Meaning |
 | :---: | :--- |
-| `0` | Success (including `--help` / `--version`) |
-| `exit_code & 0xFF` | Remote process exit code for `exec`; last command exit code or explicit `exit N` for `shell` |
+| `0` | Success (including `--help` / `--version`), or explicit `exit N` in `shell` with `(N & 0xFF) == 0` |
+| `1..255` | Normalized remote process exit code for `exec` and `shell` remote commands (`exit_code & 0xFF`, or `1` when `exit_code != 0` and `(exit_code & 0xFF) == 0` so non-zero codes such as `256` or `0x80070000` never fold to `0`); explicit `exit N` in `shell` uses POSIX `N & 0xFF` |
 | `255` | Argument parse error, network/auth/timeout/RPC error, local I/O error, or SHA-256 verification failure |
 
 ### 2.4 Logging and `--json` Silence

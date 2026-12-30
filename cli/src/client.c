@@ -536,21 +536,22 @@ static bool prefer_ws_for_rpc(const cli_client_t *cli) {
 
 /* Dispatch a control-plane RPC over WS, MQTT, or HTTP according to --proto,
  * falling back transparently between WS and HTTP under --proto auto. */
-int cli_rpc_call(cli_client_t *cli, const char *op, const char *data_json,
-                 uint32_t timeout_ms, opslet_envelope_t *out_env, cli_err_t *err) {
+static int cli_rpc_call_ex(cli_client_t *cli, const char *op, const char *data_json,
+                           uint32_t timeout_ms, bool allow_sigint_cancel,
+                           opslet_envelope_t *out_env, cli_err_t *err) {
     uint64_t start_ms = pal_time_ms();
     const char *used_proto;
     int rc;
 
     if (prefer_ws_for_rpc(cli)) {
         used_proto = (cli->proto == CLI_PROTO_MQTT) ? "mqtt" : "ws";
-        rc = ws_rpc_call(cli, op, data_json, timeout_ms, true, out_env, err);
+        rc = ws_rpc_call(cli, op, data_json, timeout_ms, allow_sigint_cancel, out_env, err);
         if (rc == CLI_INTERNAL_FALLBACK_HTTP && cli->proto == CLI_PROTO_AUTO && !cli->host_is_ws) {
             OPSLET_LOGW("cli", "websocket unavailable, falling back to HTTP op=%s target=%s",
                         op, cli_target_redacted(cli));
             cli->ws_unavailable = true;
             used_proto = "http";
-            rc = http_rpc_call(cli, op, data_json, timeout_ms, true, out_env, err);
+            rc = http_rpc_call(cli, op, data_json, timeout_ms, allow_sigint_cancel, out_env, err);
         }
         OPSLET_LOGD("cli", "rpc op=%s proto=%s rtt_ms=%llu rc=%d", op, used_proto,
                     (unsigned long long) (pal_time_ms() - start_ms), rc);
@@ -558,17 +559,22 @@ int cli_rpc_call(cli_client_t *cli, const char *op, const char *data_json,
     }
 
     used_proto = "http";
-    rc = http_rpc_call(cli, op, data_json, timeout_ms, true, out_env, err);
+    rc = http_rpc_call(cli, op, data_json, timeout_ms, allow_sigint_cancel, out_env, err);
     if (rc == CLI_INTERNAL_FALLBACK_WS && cli->proto == CLI_PROTO_AUTO) {
         OPSLET_LOGW("cli", "http unavailable, falling back to WebSocket op=%s target=%s",
                     op, cli_target_redacted(cli));
         cli->http_unavailable = true;
         used_proto = "ws";
-        rc = ws_rpc_call(cli, op, data_json, timeout_ms, true, out_env, err);
+        rc = ws_rpc_call(cli, op, data_json, timeout_ms, allow_sigint_cancel, out_env, err);
     }
     OPSLET_LOGD("cli", "rpc op=%s proto=%s rtt_ms=%llu rc=%d", op, used_proto,
                 (unsigned long long) (pal_time_ms() - start_ms), rc);
     return (rc == CLI_INTERNAL_FALLBACK_HTTP || rc == CLI_INTERNAL_FALLBACK_WS) ? CLI_E_NET : rc;
+}
+
+int cli_rpc_call(cli_client_t *cli, const char *op, const char *data_json,
+                 uint32_t timeout_ms, opslet_envelope_t *out_env, cli_err_t *err) {
+    return cli_rpc_call_ex(cli, op, data_json, timeout_ms, true, out_env, err);
 }
 
 int cli_task_log_fetch_timeout(cli_client_t *cli, const char *task_id,
@@ -594,7 +600,7 @@ int cli_task_log_fetch_timeout(cli_client_t *cli, const char *task_id,
             set_cli_err(err, OPSLET_ERR_INTERNAL_ERROR, "out of memory");
             return CLI_E_PROTO;
         }
-        rc = cli_rpc_call(cli, "exec.log", data, eff_timeout, out_env, err);
+        rc = cli_rpc_call_ex(cli, "exec.log", data, eff_timeout, allow_sigint_cancel, out_env, err);
         free(data);
         return rc;
     }

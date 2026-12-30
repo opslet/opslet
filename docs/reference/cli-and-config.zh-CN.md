@@ -124,8 +124,8 @@
 
 | 退出码 | 含义 |
 | :---: | :--- |
-| `0` | 成功（含 `--help` / `--version`） |
-| `exit_code & 0xFF` | `exec` 返回远端进程退出码；`shell` 返回最后一条命令退出码或显式 `exit N` |
+| `0` | 成功（含 `--help` / `--version`），或 `shell` 显式执行 `(N & 0xFF) == 0` 的 `exit N` |
+| `1..255` | `exec` 与 `shell` 远端命令的归一化退出码（取 `exit_code & 0xFF`；若 `exit_code != 0` 且 `(exit_code & 0xFF) == 0` 则映射为 `1`，避免 `256`、`0x80070000` 等非零错误码折叠为 `0`）；`shell` 显式 `exit N` 保持 POSIX `N & 0xFF` 语义 |
 | `255` | 参数解析失败、网络/鉴权/超时/RPC 错误、本地 IO 错误或 SHA-256 校验失败 |
 
 ### 2.4 日志与 `--json` 静默

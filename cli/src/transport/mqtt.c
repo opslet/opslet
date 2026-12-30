@@ -698,7 +698,8 @@ void mqtt_abort_connection(cli_client_t *cli) {
     opslet_sec_session_reset(&cli->mqtt_sec);
 }
 
-int mqtt_ensure_connected(cli_client_t *cli, uint32_t timeout_ms, cli_err_t *err) {
+int mqtt_ensure_connected_ex(cli_client_t *cli, uint32_t timeout_ms,
+                             bool allow_sigint_cancel, cli_err_t *err) {
     uint64_t eff_timeout_ms;
     uint64_t deadline;
     bool reuse;
@@ -738,7 +739,7 @@ int mqtt_ensure_connected(cli_client_t *cli, uint32_t timeout_ms, cli_err_t *err
         mqtt_send_auth_init(cli);
     } else {
         mqtt_abort_connection(cli);
-        rrc = cli_ensure_host_resolved(cli, (uint32_t) eff_timeout_ms, true, err);
+        rrc = cli_ensure_host_resolved(cli, (uint32_t) eff_timeout_ms, allow_sigint_cancel, err);
         if (rrc != CLI_OK) {
             return rrc;
         }
@@ -786,7 +787,7 @@ int mqtt_ensure_connected(cli_client_t *cli, uint32_t timeout_ms, cli_err_t *err
     while (!cli->mqtt_handshake_done) {
         uint64_t now_ms = pal_time_ms();
 
-        if (cli_sigint_pending()) {
+        if (allow_sigint_cancel && cli_sigint_pending()) {
             mqtt_abort_connection(cli);
             set_cli_err(err, OPSLET_ERR_TIMEOUT, "interrupted");
             return CLI_E_INTERRUPTED;
@@ -826,5 +827,9 @@ int mqtt_ensure_connected(cli_client_t *cli, uint32_t timeout_ms, cli_err_t *err
     set_cli_err(err, OPSLET_ERR_INTERNAL_ERROR,
                 cli->mqtt_last_err[0] != '\0' ? cli->mqtt_last_err : "MQTT connection failed");
     return CLI_E_NET;
+}
+
+int mqtt_ensure_connected(cli_client_t *cli, uint32_t timeout_ms, cli_err_t *err) {
+    return mqtt_ensure_connected_ex(cli, timeout_ms, true, err);
 }
 

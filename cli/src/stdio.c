@@ -484,6 +484,9 @@ static void cli_write_all_fd(int fd, const uint8_t *buf, size_t len) {
             }
             break;
         }
+        if (n == 0) {
+            break;
+        }
         off += (size_t) n;
     }
 }

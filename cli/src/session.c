@@ -1532,7 +1532,7 @@ int cli_session_run(cli_client_t *cli, const cli_args_t *args,
                     cli_printf_stderr("error: %s\n", eerr.msg);
                     last_exit_code = 255;
                 } else {
-                    last_exit_code = eres.exit_code & 0xFF;
+                    last_exit_code = cli_normalize_remote_exit_code(eres.exit_code);
                     if (!eres.killed_by_sigint && pf.has_cwd && pf.new_cwd[0] == '/') {
                         snprintf(sess.cwd, sizeof(sess.cwd), "%s", pf.new_cwd);
                     }

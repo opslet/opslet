@@ -160,22 +160,130 @@ static char *build_exec_run_data(const cli_exec_req_t *req, bool stream_mode,
     return opslet_jbuf_detach(&jb, NULL);
 }
 
+#define CLI_MQTT_EARLY_FRAME_MAX 128u
+#define CLI_MQTT_EARLY_BYTES_MAX (256u * 1024u)
+#define CLI_MQTT_EOF_GRACE_MS    2000ULL
+
 typedef struct {
-    const cli_exec_req_t *req;
-    const char           *run_req_id;
-    bool                  got_run_resp;
-    bool                  run_err;
-    int                   run_err_code;
-    char                  run_err_msg[128];
+    uint32_t stream_id;
+    uint8_t  kind;
+    uint8_t  flags;
+    uint8_t *payload;
+    size_t   len;
+} ws_exec_early_frame_t;
 
-    char                  task_id[64];
-    uint32_t              stream_id;
+typedef struct {
+    const cli_exec_req_t  *req;
+    const char            *run_req_id;
+    bool                   is_mqtt;
+    bool                   got_run_resp;
+    bool                   run_err;
+    int                    run_err_code;
+    char                   run_err_msg[128];
 
-    bool                  got_exit;
-    int                   exit_code;
-    char                  reason[32];
-    uint64_t              duration_ms;
+    char                   task_id[64];
+    uint32_t               stream_id;
+
+    bool                   got_stream_eof;
+    bool                   got_exit;
+    int                    exit_code;
+    char                   reason[32];
+    uint64_t               duration_ms;
+
+    ws_exec_early_frame_t *early_frames;
+    size_t                 early_count;
+    size_t                 early_cap;
+    size_t                 early_bytes;
 } ws_exec_ctx_t;
+
+static void ws_exec_deliver_stream_frame(ws_exec_ctx_t *ec, uint8_t kind, uint8_t flags,
+                                         const uint8_t *payload, size_t len) {
+    if (len > 0u && payload != NULL) {
+        if (kind == (uint8_t) OPSLET_KIND_STDOUT && ec->req->on_stdout != NULL) {
+            ec->req->on_stdout(payload, len, ec->req->cb_ctx);
+        } else if (kind == (uint8_t) OPSLET_KIND_STDERR && ec->req->on_stderr != NULL) {
+            ec->req->on_stderr(payload, len, ec->req->cb_ctx);
+        }
+    }
+    if ((flags & OPSLET_FLAG_EOF) != 0u &&
+        (kind == (uint8_t) OPSLET_KIND_STDOUT || kind == (uint8_t) OPSLET_KIND_STDERR)) {
+        ec->got_stream_eof = true;
+    }
+}
+
+static void ws_exec_early_free(ws_exec_ctx_t *ec) {
+    size_t i;
+    if (ec->early_frames != NULL) {
+        for (i = 0u; i < ec->early_count; i++) {
+            free(ec->early_frames[i].payload);
+        }
+        free(ec->early_frames);
+        ec->early_frames = NULL;
+    }
+    ec->early_count = 0u;
+    ec->early_cap = 0u;
+    ec->early_bytes = 0u;
+}
+
+static void ws_exec_early_push(ws_exec_ctx_t *ec, const opslet_frame_view_t *frame) {
+    size_t flen;
+    uint8_t *copy = NULL;
+
+    if (frame->hdr.stream_id == 0u ||
+        (frame->hdr.kind != (uint8_t) OPSLET_KIND_STDOUT &&
+         frame->hdr.kind != (uint8_t) OPSLET_KIND_STDERR)) {
+        return;
+    }
+    flen = (size_t) frame->hdr.len;
+    if (ec->early_count >= CLI_MQTT_EARLY_FRAME_MAX ||
+        flen > CLI_MQTT_EARLY_BYTES_MAX ||
+        ec->early_bytes > CLI_MQTT_EARLY_BYTES_MAX - flen) {
+        return;
+    }
+    if (ec->early_count == ec->early_cap) {
+        size_t new_cap = (ec->early_cap == 0u) ? 16u : (ec->early_cap * 2u);
+        ws_exec_early_frame_t *nf;
+        if (new_cap > CLI_MQTT_EARLY_FRAME_MAX) {
+            new_cap = CLI_MQTT_EARLY_FRAME_MAX;
+        }
+        nf = (ws_exec_early_frame_t *) realloc(ec->early_frames, new_cap * sizeof(*nf));
+        if (nf == NULL) {
+            return;
+        }
+        ec->early_frames = nf;
+        ec->early_cap = new_cap;
+    }
+    if (flen > 0u) {
+        if (frame->payload == NULL) {
+            return;
+        }
+        copy = (uint8_t *) malloc(flen);
+        if (copy == NULL) {
+            return;
+        }
+        memcpy(copy, frame->payload, flen);
+    }
+    ec->early_frames[ec->early_count].stream_id = frame->hdr.stream_id;
+    ec->early_frames[ec->early_count].kind = frame->hdr.kind;
+    ec->early_frames[ec->early_count].flags = frame->hdr.flags;
+    ec->early_frames[ec->early_count].payload = copy;
+    ec->early_frames[ec->early_count].len = flen;
+    ec->early_count++;
+    ec->early_bytes += flen;
+}
+
+static void ws_exec_early_replay(ws_exec_ctx_t *ec) {
+    size_t i;
+    if (ec->stream_id != 0u) {
+        for (i = 0u; i < ec->early_count; i++) {
+            const ws_exec_early_frame_t *ef = &ec->early_frames[i];
+            if (ef->stream_id == ec->stream_id) {
+                ws_exec_deliver_stream_frame(ec, ef->kind, ef->flags, ef->payload, ef->len);
+            }
+        }
+    }
+    ws_exec_early_free(ec);
+}
 
 static void ws_exec_msg_cb(cli_client_t *cli, const struct mg_ws_message *wm, void *ctx) {
     ws_exec_ctx_t *ec = (ws_exec_ctx_t *) ctx;
@@ -192,16 +300,16 @@ static void ws_exec_msg_cb(cli_client_t *cli, const struct mg_ws_message *wm, vo
         if (opslet_frame_decode_one((const uint8_t *) wm->data.buf, wm->data.len, &frame) != OPSLET_OK) {
             return;
         }
-        if (ec->stream_id == 0u || frame.hdr.stream_id != ec->stream_id) {
+        if (ec->is_mqtt && !ec->got_run_resp) {
+            ws_exec_early_push(ec, &frame);
             return;
         }
-        if (frame.hdr.len > 0u && frame.payload != NULL) {
-            if (frame.hdr.kind == (uint8_t) OPSLET_KIND_STDOUT && ec->req->on_stdout != NULL) {
-                ec->req->on_stdout(frame.payload, (size_t) frame.hdr.len, ec->req->cb_ctx);
-            } else if (frame.hdr.kind == (uint8_t) OPSLET_KIND_STDERR && ec->req->on_stderr != NULL) {
-                ec->req->on_stderr(frame.payload, (size_t) frame.hdr.len, ec->req->cb_ctx);
-            }
+        if (ec->run_err || ec->task_id[0] == '\0' || ec->stream_id == 0u ||
+            frame.hdr.stream_id != ec->stream_id) {
+            return;
         }
+        ws_exec_deliver_stream_frame(ec, frame.hdr.kind, frame.hdr.flags,
+                                     frame.payload, (size_t) frame.hdr.len);
     } else if (op == WEBSOCKET_OP_TEXT) {
         opslet_envelope_t env;
         if (opslet_envelope_parse(wm->data.buf, wm->data.len, &env) != OPSLET_OK) {
@@ -214,11 +322,19 @@ static void ws_exec_msg_cb(cli_client_t *cli, const struct mg_ws_message *wm, vo
                 ec->run_err_code = env.err_code;
                 snprintf(ec->run_err_msg, sizeof(ec->run_err_msg), "%s",
                          env.err_msg[0] != '\0' ? env.err_msg : opslet_err_name(env.err_code));
+                ws_exec_early_free(ec);
             } else if (env.raw_data_json != NULL) {
                 (void) opslet_json_get_str(env.raw_data_json, env.raw_data_len, "task_id",
                                            ec->task_id, sizeof(ec->task_id));
                 (void) opslet_json_get_u32(env.raw_data_json, env.raw_data_len, "stream_id",
                                            &ec->stream_id);
+                if (ec->task_id[0] != '\0' && ec->stream_id != 0u) {
+                    ws_exec_early_replay(ec);
+                } else {
+                    ws_exec_early_free(ec);
+                }
+            } else {
+                ws_exec_early_free(ec);
             }
         } else if (strcmp(env.type, "event") == 0 && strcmp(env.op, "exec.exit") == 0 &&
                    env.raw_data_json != NULL) {
@@ -351,6 +467,7 @@ static int exec_run_ws(cli_client_t *cli, const cli_exec_req_t *req,
         memset(&ec, 0, sizeof(ec));
         ec.req = req;
         ec.run_req_id = req_id;
+        ec.is_mqtt = (cli->proto == CLI_PROTO_MQTT);
         snprintf(ec.reason, sizeof(ec.reason), "%s", "ok");
 
         cli->ws_msg_cb = ws_exec_msg_cb;
@@ -360,6 +477,7 @@ static int exec_run_ws(cli_client_t *cli, const cli_exec_req_t *req,
         if (ws_send_text(cli, req_str, rlen) != 0) {
             free(req_str);
             free(data_json);
+            ws_exec_early_free(&ec);
             cli->ws_msg_cb = NULL;
             cli->ws_cb_ctx = NULL;
             set_cli_err(err, OPSLET_ERR_INTERNAL_ERROR,
@@ -379,6 +497,7 @@ static int exec_run_ws(cli_client_t *cli, const cli_exec_req_t *req,
             uint64_t now_ms = pal_time_ms();
 
             if (ec.got_run_resp && ec.run_err) {
+                ws_exec_early_free(&ec);
                 cli_stdin_pump_stop(&stdin_pump);
                 cli->ws_msg_cb = NULL;
                 cli->ws_cb_ctx = NULL;
@@ -387,11 +506,23 @@ static int exec_run_ws(cli_client_t *cli, const cli_exec_req_t *req,
                 return (ec.run_err_code == OPSLET_ERR_UNAUTHORIZED) ? CLI_E_AUTH : CLI_E_RPC;
             }
 
+            if (ec.got_run_resp && (ec.task_id[0] == '\0' || ec.stream_id == 0u)) {
+                ws_exec_early_free(&ec);
+                cli_stdin_pump_stop(&stdin_pump);
+                cli->ws_msg_cb = NULL;
+                cli->ws_cb_ctx = NULL;
+                free(data_json);
+                set_cli_err(err, OPSLET_ERR_INTERNAL_ERROR,
+                            "invalid exec.run response: missing task_id or stream_id");
+                return CLI_E_PROTO;
+            }
+
             if (cli->proto == CLI_PROTO_MQTT && cli->mqtt_auth_reset_flag) {
                 if (!ec.got_run_resp && attempt + 1 < max_attempts) {
                     retry_auth_reset = true;
                     break;
                 }
+                ws_exec_early_free(&ec);
                 cli_stdin_pump_stop(&stdin_pump);
                 cli->ws_msg_cb = NULL;
                 cli->ws_cb_ctx = NULL;
@@ -400,6 +531,7 @@ static int exec_run_ws(cli_client_t *cli, const cli_exec_req_t *req,
                 return CLI_E_NET;
             }
             if (cli_stream_closed(cli)) {
+                ws_exec_early_free(&ec);
                 cli_stdin_pump_stop(&stdin_pump);
                 cli->ws_msg_cb = NULL;
                 cli->ws_cb_ctx = NULL;
@@ -413,6 +545,7 @@ static int exec_run_ws(cli_client_t *cli, const cli_exec_req_t *req,
                 uint8_t sbuf[16384];
                 int n;
                 if (cli_stdin_pump_start(&stdin_pump, true) != 0) {
+                    ws_exec_early_free(&ec);
                     cli_stdin_pump_stop(&stdin_pump);
                     if (ec.task_id[0] != '\0') {
                         ws_send_exec_kill(cli, ec.task_id);
@@ -434,6 +567,7 @@ static int exec_run_ws(cli_client_t *cli, const cli_exec_req_t *req,
                     hdr.flags = 0u;
                     hdr.len = (uint32_t) n;
                     if (ws_send_binary_frame(cli, &hdr, sbuf) != 0) {
+                        ws_exec_early_free(&ec);
                         cli_stdin_pump_stop(&stdin_pump);
                         cli->ws_msg_cb = NULL;
                         cli->ws_cb_ctx = NULL;
@@ -451,6 +585,7 @@ static int exec_run_ws(cli_client_t *cli, const cli_exec_req_t *req,
                     hdr.flags = OPSLET_FLAG_EOF;
                     hdr.len = 0u;
                     if (ws_send_binary_frame(cli, &hdr, NULL) != 0) {
+                        ws_exec_early_free(&ec);
                         cli_stdin_pump_stop(&stdin_pump);
                         cli->ws_msg_cb = NULL;
                         cli->ws_cb_ctx = NULL;
@@ -466,6 +601,7 @@ static int exec_run_ws(cli_client_t *cli, const cli_exec_req_t *req,
 
             if (cli_sigint_pending() && !kill_sent) {
                 if (!ec.got_run_resp) {
+                    ws_exec_early_free(&ec);
                     cli_stdin_pump_stop(&stdin_pump);
                     cli->ws_msg_cb = NULL;
                     cli->ws_cb_ctx = NULL;
@@ -490,6 +626,7 @@ static int exec_run_ws(cli_client_t *cli, const cli_exec_req_t *req,
 
             if (!kill_sent && ((!ec.got_run_resp && now_ms >= resp_deadline_ms) ||
                                now_ms >= deadline_ms)) {
+                ws_exec_early_free(&ec);
                 cli_stdin_pump_stop(&stdin_pump);
                 cli->ws_msg_cb = NULL;
                 cli->ws_cb_ctx = NULL;
@@ -502,12 +639,62 @@ static int exec_run_ws(cli_client_t *cli, const cli_exec_req_t *req,
         }
 
         cli_stdin_pump_stop(&stdin_pump);
-        cli->ws_msg_cb = NULL;
-        cli->ws_cb_ctx = NULL;
 
         if (retry_auth_reset) {
+            ws_exec_early_free(&ec);
+            cli->ws_msg_cb = NULL;
+            cli->ws_cb_ctx = NULL;
             continue;
         }
+
+        if (ec.got_run_resp && ec.run_err) {
+            ws_exec_early_free(&ec);
+            cli->ws_msg_cb = NULL;
+            cli->ws_cb_ctx = NULL;
+            free(data_json);
+            set_cli_err(err, ec.run_err_code, ec.run_err_msg);
+            return (ec.run_err_code == OPSLET_ERR_UNAUTHORIZED) ? CLI_E_AUTH : CLI_E_RPC;
+        }
+
+        if (ec.got_run_resp && (ec.task_id[0] == '\0' || ec.stream_id == 0u)) {
+            ws_exec_early_free(&ec);
+            cli->ws_msg_cb = NULL;
+            cli->ws_cb_ctx = NULL;
+            free(data_json);
+            set_cli_err(err, OPSLET_ERR_INTERNAL_ERROR,
+                        "invalid exec.run response: missing task_id or stream_id");
+            return CLI_E_PROTO;
+        }
+
+        /* Over MQTT, ctrl/up (exec.exit) can overtake stream/up (trailing output
+         * and OPSLET_FLAG_EOF); drain up to a short grace window after exec.exit. */
+        if (cli->proto == CLI_PROTO_MQTT && ec.got_exit && !ec.got_stream_eof) {
+            uint64_t eof_deadline_ms = pal_time_ms() + CLI_MQTT_EOF_GRACE_MS;
+            if (kill_sent && kill_deadline_ms < eof_deadline_ms) {
+                eof_deadline_ms = kill_deadline_ms;
+            }
+            while (!ec.got_stream_eof) {
+                uint64_t now_ms = pal_time_ms();
+                uint64_t rem_ms;
+                int wait_ms;
+                if (cli->mqtt_auth_reset_flag || cli_stream_closed(cli)) {
+                    break;
+                }
+                if (!kill_sent && cli_sigint_pending()) {
+                    break;
+                }
+                if (now_ms >= eof_deadline_ms) {
+                    break;
+                }
+                rem_ms = eof_deadline_ms - now_ms;
+                wait_ms = (rem_ms < 5ULL) ? (int) rem_ms : 5;
+                cli_poll_events(cli, wait_ms);
+            }
+        }
+
+        ws_exec_early_free(&ec);
+        cli->ws_msg_cb = NULL;
+        cli->ws_cb_ctx = NULL;
         break;
     }
 
@@ -665,6 +852,15 @@ static void http_fetch_exec_status(cli_client_t *cli, const char *task_id,
     free(data);
 }
 
+static void fill_sigint_killed_result(cli_exec_result_t *out_res, const char *task_id,
+                                      uint64_t start_ms, uint64_t now_ms) {
+    snprintf(out_res->task_id, sizeof(out_res->task_id), "%s", task_id);
+    out_res->exit_code = 130;
+    snprintf(out_res->reason, sizeof(out_res->reason), "%s", "killed");
+    out_res->duration_ms = now_ms - start_ms;
+    out_res->killed_by_sigint = true;
+}
+
 static int exec_run_http_stream(cli_client_t *cli, const cli_exec_req_t *req,
                                 cli_exec_result_t *out_res, cli_err_t *err) {
     char *data_json;
@@ -777,9 +973,12 @@ static int exec_run_http_stream(cli_client_t *cli, const cli_exec_req_t *req,
 
         now_ms = pal_time_ms();
         if (kill_sent) {
-            fetch_timeout_ms = (kill_deadline_ms > now_ms)
-                                   ? (uint32_t) (kill_deadline_ms - now_ms)
-                                   : 500u;
+            if (now_ms >= kill_deadline_ms) {
+                cli_stdin_pump_stop(&stdin_pump);
+                fill_sigint_killed_result(out_res, task_id, start_ms, now_ms);
+                return CLI_OK;
+            }
+            fetch_timeout_ms = (uint32_t) (kill_deadline_ms - now_ms);
         } else if (now_ms >= deadline_ms) {
             cli_stdin_pump_stop(&stdin_pump);
             set_cli_err(err, OPSLET_ERR_TIMEOUT, "command execution timed out");
@@ -799,6 +998,11 @@ static int exec_run_http_stream(cli_client_t *cli, const cli_exec_req_t *req,
         if (rc != CLI_OK) {
             if (rc == CLI_E_INTERRUPTED && !kill_sent) {
                 continue;
+            }
+            if (kill_sent && (rc == CLI_E_TIMEOUT || pal_time_ms() >= kill_deadline_ms)) {
+                cli_stdin_pump_stop(&stdin_pump);
+                fill_sigint_killed_result(out_res, task_id, start_ms, pal_time_ms());
+                return CLI_OK;
             }
             cli_stdin_pump_stop(&stdin_pump);
             return rc;
@@ -845,11 +1049,7 @@ static int exec_run_http_stream(cli_client_t *cli, const cli_exec_req_t *req,
         now_ms = pal_time_ms();
         if (kill_sent && now_ms >= kill_deadline_ms) {
             cli_stdin_pump_stop(&stdin_pump);
-            snprintf(out_res->task_id, sizeof(out_res->task_id), "%s", task_id);
-            out_res->exit_code = 130;
-            snprintf(out_res->reason, sizeof(out_res->reason), "%s", "killed");
-            out_res->duration_ms = now_ms - start_ms;
-            out_res->killed_by_sigint = true;
+            fill_sigint_killed_result(out_res, task_id, start_ms, now_ms);
             return CLI_OK;
         }
         if (!kill_sent && now_ms >= deadline_ms) {

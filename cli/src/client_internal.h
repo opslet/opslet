@@ -75,9 +75,13 @@ int  mqtt_send_ctrl(cli_client_t *cli, const char *s, size_t len);
 int  mqtt_send_frame(cli_client_t *cli, const opslet_frame_hdr_t *hdr, const void *payload);
 void mqtt_poll_tick(cli_client_t *cli);
 void mqtt_abort_connection(cli_client_t *cli);
+int  mqtt_ensure_connected_ex(cli_client_t *cli, uint32_t timeout_ms,
+                              bool allow_sigint_cancel, cli_err_t *err);
 int  mqtt_ensure_connected(cli_client_t *cli, uint32_t timeout_ms, cli_err_t *err);
 
 /* WebSocket transport (transport/ws.c) */
+int  ws_ensure_connected_ex(cli_client_t *cli, uint32_t timeout_ms,
+                            bool allow_sigint_cancel, cli_err_t *err);
 int  ws_ensure_connected(cli_client_t *cli, uint32_t timeout_ms, cli_err_t *err);
 int  ws_send_text(cli_client_t *cli, const char *s, size_t len);
 int  ws_send_binary_frame(cli_client_t *cli, const opslet_frame_hdr_t *hdr, const void *payload);

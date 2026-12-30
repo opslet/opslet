@@ -157,6 +157,17 @@ typedef struct {
     char     proto_used[16]; /* "http", "ws", or "mqtt" */
 } cli_file_result_t;
 
+/* Normalize a remote process exit code to 0..255 without folding non-zero
+ * codes whose low byte is 0x00 (e.g. 256, 0x80070000) into 0 (success). */
+static inline int cli_normalize_remote_exit_code(int code) {
+    unsigned int low;
+    if (code == 0) {
+        return 0;
+    }
+    low = ((unsigned int) code) & 0xFFu;
+    return (low == 0u) ? 1 : (int) low;
+}
+
 /* Signal and cross-platform stdio helpers */
 void cli_install_signal_handlers(void);
 bool cli_sigint_pending(void);

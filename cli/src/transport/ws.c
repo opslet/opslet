@@ -239,13 +239,14 @@ static void ws_ev_handler(struct mg_connection *c, int ev, void *ev_data) {
 
 /* Lazily establish and authenticate the persistent WebSocket connection,
  * returning CLI_INTERNAL_FALLBACK_HTTP when --proto auto hits a non-WS agent. */
-int ws_ensure_connected(cli_client_t *cli, uint32_t timeout_ms, cli_err_t *err) {
+int ws_ensure_connected_ex(cli_client_t *cli, uint32_t timeout_ms,
+                           bool allow_sigint_cancel, cli_err_t *err) {
     uint64_t eff_timeout_ms;
     uint64_t deadline;
     int rrc;
 
     if (cli->proto == CLI_PROTO_MQTT) {
-        return mqtt_ensure_connected(cli, timeout_ms, err);
+        return mqtt_ensure_connected_ex(cli, timeout_ms, allow_sigint_cancel, err);
     }
     if (cli->ws_conn != NULL && cli->ws_open && !cli->ws_conn->is_closing) {
         return CLI_OK;
@@ -262,7 +263,7 @@ int ws_ensure_connected(cli_client_t *cli, uint32_t timeout_ms, cli_err_t *err) 
     eff_timeout_ms = (uint64_t) (timeout_ms > 0u ? timeout_ms : 15000u);
     deadline = pal_time_ms() + eff_timeout_ms;
 
-    rrc = cli_ensure_host_resolved(cli, (uint32_t) eff_timeout_ms, true, err);
+    rrc = cli_ensure_host_resolved(cli, (uint32_t) eff_timeout_ms, allow_sigint_cancel, err);
     if (rrc != CLI_OK) {
         return rrc;
     }
@@ -290,7 +291,7 @@ int ws_ensure_connected(cli_client_t *cli, uint32_t timeout_ms, cli_err_t *err) 
     }
 
     while (!cli->ws_handshake_done) {
-        if (cli_sigint_pending()) {
+        if (allow_sigint_cancel && cli_sigint_pending()) {
             if (cli->ws_conn != NULL) {
                 struct mg_connection *old_c = cli->ws_conn;
                 cli->ws_conn = NULL;
@@ -351,6 +352,10 @@ int ws_ensure_connected(cli_client_t *cli, uint32_t timeout_ms, cli_err_t *err) 
     set_cli_err(err, OPSLET_ERR_INTERNAL_ERROR,
                 cli->ws_last_err[0] != '\0' ? cli->ws_last_err : "WebSocket connection failed");
     return CLI_E_NET;
+}
+
+int ws_ensure_connected(cli_client_t *cli, uint32_t timeout_ms, cli_err_t *err) {
+    return ws_ensure_connected_ex(cli, timeout_ms, true, err);
 }
 
 int ws_send_text(cli_client_t *cli, const char *s, size_t len) {
@@ -470,7 +475,7 @@ int ws_rpc_call(cli_client_t *cli, const char *op, const char *data_json,
             rem_ms = 1u;
         }
 
-        rc = ws_ensure_connected(cli, rem_ms, err);
+        rc = ws_ensure_connected_ex(cli, rem_ms, allow_sigint_cancel, err);
         if (rc != CLI_OK) {
             return rc;
         }
