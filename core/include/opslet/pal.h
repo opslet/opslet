@@ -79,6 +79,9 @@ int pal_proc_read_output_timeout(pal_proc_t *proc, int stream,
                                  void *buf, size_t cap, int timeout_ms);
 /* Force-kill the entire process group / process tree (safe concurrently with wait/write) */
 int pal_proc_kill_tree(pal_proc_t *proc);
+/* Non-blocking check for child exit; returns 1 if exited (populating *exit_code,
+ * idempotent across repeated calls), 0 if still running, or -1 on error. */
+int pal_proc_try_wait(pal_proc_t *proc, int *exit_code);
 /* Wait for child exit and populate *exit_code (idempotent across repeated calls) */
 int pal_proc_wait(pal_proc_t *proc, int *exit_code);
 /* Close remaining pipes, kill/reap if still running, and free *proc */

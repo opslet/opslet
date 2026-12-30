@@ -50,13 +50,14 @@ typedef struct {
     pal_thread_t   *worker;
     char          tmp_script_path[512];
 
-    uint64_t      start_ms;
-    uint64_t      deadline_ms;
-    uint64_t      exited_ms;
-    int           exit_code;
-    char          reason[16];
-    bool          timed_out;
-    bool          killed;
+    uint64_t          start_ms;
+    uint64_t          deadline_ms;
+    uint64_t          exited_ms;
+    int               exit_code;
+    char              reason[16];
+    pal_atomic_flag_t proc_exited;
+    bool              timed_out;
+    bool              killed;
 
     /* Combined sliding log buffer (up to 64KB) for exec.log */
     char         *log_buf;
@@ -562,6 +563,23 @@ static int write_temp_script(uint32_t stream_id, const char *shell,
     return 0;
 }
 
+static bool exec_json_opt_ok(uint64_t ch_id, const opslet_envelope_t *env,
+                             int rc, const char *field) {
+    char msg[96];
+    if (rc == OPSLET_OK || rc == OPSLET_E_NOT_FOUND) {
+        return true;
+    }
+    if (rc == OPSLET_E_NOMEM) {
+        (void) dispatcher_send_resp_err(ch_id, env->id, env->op,
+                                        OPSLET_ERR_INTERNAL_ERROR, "out of memory");
+        return false;
+    }
+    snprintf(msg, sizeof(msg), "invalid %s parameter", field);
+    (void) dispatcher_send_resp_err(ch_id, env->id, env->op,
+                                    OPSLET_ERR_BAD_REQUEST, msg);
+    return false;
+}
+
 /* Handle exec.run: validate command/script, cwd sandbox, env, and timeouts;
  * spawn the child process with an async stdin queue and output reader thread.
  * Streaming channels get an immediate task_id response; sync channels wait
@@ -583,6 +601,7 @@ void exec_mgr_handle_run(uint64_t ch_id, const opslet_envelope_t *env) {
     bool stdin_eof = true;
     uint32_t timeout_ms;
     bool stream_mode = true;
+    int rc;
     transport_channel_t *ch;
     env_builder_t eb;
     exec_task_t *slot = NULL;
@@ -612,25 +631,48 @@ void exec_mgr_handle_run(uint64_t ch_id, const opslet_envelope_t *env) {
         stream_mode = ch->default_stream;
     }
 
-    (void) opslet_json_get_str_alloc(dj, dlen, "cmd", &cmd_str, &cmd_len);
-    (void) opslet_json_get_str_alloc(dj, dlen, "script", &script_str, &script_len);
+    rc = opslet_json_get_str_alloc(dj, dlen, "cmd", &cmd_str, &cmd_len);
+    if (!exec_json_opt_ok(ch_id, env, rc, "cmd")) {
+        goto cleanup;
+    }
+    rc = opslet_json_get_str_alloc(dj, dlen, "script", &script_str, &script_len);
+    if (!exec_json_opt_ok(ch_id, env, rc, "script")) {
+        goto cleanup;
+    }
     if ((cmd_str == NULL || cmd_len == 0u) && (script_str == NULL || script_len == 0u)) {
         (void) dispatcher_send_resp_err(ch_id, env->id, env->op,
                                         OPSLET_ERR_BAD_REQUEST, "cmd or script is required");
         goto cleanup;
     }
 
-    if (opslet_json_get_str(dj, dlen, "shell", shell_buf, sizeof(shell_buf)) == OPSLET_OK &&
-        shell_buf[0] != '\0') {
+    rc = opslet_json_get_str(dj, dlen, "shell", shell_buf, sizeof(shell_buf));
+    if (!exec_json_opt_ok(ch_id, env, rc, "shell")) {
+        goto cleanup;
+    }
+    if (rc == OPSLET_OK && shell_buf[0] != '\0') {
         has_shell = true;
     }
-    if (opslet_json_get_str(dj, dlen, "cwd", cwd_buf, sizeof(cwd_buf)) == OPSLET_OK &&
-        cwd_buf[0] != '\0') {
+
+    rc = opslet_json_get_str(dj, dlen, "cwd", cwd_buf, sizeof(cwd_buf));
+    if (!exec_json_opt_ok(ch_id, env, rc, "cwd")) {
+        goto cleanup;
+    }
+    if (rc == OPSLET_OK && cwd_buf[0] != '\0') {
         has_cwd = true;
     }
-    (void) opslet_json_get_str_alloc(dj, dlen, "stdin", &stdin_str, &stdin_len);
-    (void) opslet_json_get_bool(dj, dlen, "stdin_eof", &stdin_eof);
-    (void) opslet_json_get_bool(dj, dlen, "stream", &stream_mode);
+
+    rc = opslet_json_get_str_alloc(dj, dlen, "stdin", &stdin_str, &stdin_len);
+    if (!exec_json_opt_ok(ch_id, env, rc, "stdin")) {
+        goto cleanup;
+    }
+    rc = opslet_json_get_bool(dj, dlen, "stdin_eof", &stdin_eof);
+    if (!exec_json_opt_ok(ch_id, env, rc, "stdin_eof")) {
+        goto cleanup;
+    }
+    rc = opslet_json_get_bool(dj, dlen, "stream", &stream_mode);
+    if (!exec_json_opt_ok(ch_id, env, rc, "stream")) {
+        goto cleanup;
+    }
 
     if (stdin_len > EXEC_STDIN_MAX_QUEUE_BYTES) {
         (void) dispatcher_send_resp_err(ch_id, env->id, env->op,
@@ -639,7 +681,11 @@ void exec_mgr_handle_run(uint64_t ch_id, const opslet_envelope_t *env) {
     }
 
     timeout_ms = (g_exec.cfg != NULL) ? g_exec.cfg->default_timeout_ms : 60000u;
-    if (opslet_json_get_u32(dj, dlen, "timeout_ms", &timeout_ms) == OPSLET_OK) {
+    rc = opslet_json_get_u32(dj, dlen, "timeout_ms", &timeout_ms);
+    if (!exec_json_opt_ok(ch_id, env, rc, "timeout_ms")) {
+        goto cleanup;
+    }
+    if (rc == OPSLET_OK) {
         if (timeout_ms == 0u ||
             (g_exec.cfg != NULL && timeout_ms > g_exec.cfg->max_timeout_ms)) {
             timeout_ms = (g_exec.cfg != NULL) ? g_exec.cfg->max_timeout_ms : 3600000u;
@@ -793,9 +839,11 @@ void exec_mgr_handle_run(uint64_t ch_id, const opslet_envelope_t *env) {
                                         OPSLET_ERR_INTERNAL_ERROR, "out of memory");
         goto cleanup;
     }
+    memset(slot, 0, sizeof(*slot));
     warg->proc = proc;
     warg->stdin_q = stdin_q;
     warg->stream_id = stream_id;
+    warg->proc_exited = &slot->proc_exited;
 
     if (pal_thread_create(&worker, exec_worker_entry, warg) != 0) {
         free(warg);
@@ -812,9 +860,8 @@ void exec_mgr_handle_run(uint64_t ch_id, const opslet_envelope_t *env) {
         goto cleanup;
     }
 
-    /* Commit slot */
+    /* Commit slot (already zeroed before worker start so proc_exited is preserved) */
     g_exec.next_task_num++;
-    memset(slot, 0, sizeof(*slot));
     slot->in_use = true;
     slot->state = EXEC_STATE_RUNNING;
     snprintf(slot->task_id, sizeof(slot->task_id), "t-%u", (unsigned) g_exec.next_task_num);
@@ -858,6 +905,7 @@ void exec_mgr_handle_stdin_ctrl(uint64_t ch_id, const opslet_envelope_t *env) {
     char *data_str = NULL;
     size_t data_len = 0u;
     bool eof = false;
+    int jrc;
     exec_task_t *t;
 
     if (env->raw_data_json == NULL ||
@@ -880,9 +928,16 @@ void exec_mgr_handle_stdin_ctrl(uint64_t ch_id, const opslet_envelope_t *env) {
         return;
     }
 
-    (void) opslet_json_get_str_alloc(env->raw_data_json, env->raw_data_len, "data",
-                                     &data_str, &data_len);
-    (void) opslet_json_get_bool(env->raw_data_json, env->raw_data_len, "eof", &eof);
+    jrc = opslet_json_get_str_alloc(env->raw_data_json, env->raw_data_len, "data",
+                                    &data_str, &data_len);
+    if (!exec_json_opt_ok(ch_id, env, jrc, "data")) {
+        return;
+    }
+    jrc = opslet_json_get_bool(env->raw_data_json, env->raw_data_len, "eof", &eof);
+    if (!exec_json_opt_ok(ch_id, env, jrc, "eof")) {
+        free(data_str);
+        return;
+    }
 
     {
         exec_stdin_rc_t rc = exec_stdin_q_push(t->stdin_q, data_str, data_len, eof, false);
@@ -1170,6 +1225,7 @@ void exec_mgr_handle_log(uint64_t ch_id, const opslet_envelope_t *env) {
     char task_id[64];
     uint64_t offset = 0u;
     uint32_t limit = 32768u;
+    int rc;
     exec_task_t *t;
     char *data;
 
@@ -1181,8 +1237,14 @@ void exec_mgr_handle_log(uint64_t ch_id, const opslet_envelope_t *env) {
         return;
     }
 
-    (void) opslet_json_get_u64(env->raw_data_json, env->raw_data_len, "offset", &offset);
-    (void) opslet_json_get_u32(env->raw_data_json, env->raw_data_len, "limit", &limit);
+    rc = opslet_json_get_u64(env->raw_data_json, env->raw_data_len, "offset", &offset);
+    if (!exec_json_opt_ok(ch_id, env, rc, "offset")) {
+        return;
+    }
+    rc = opslet_json_get_u32(env->raw_data_json, env->raw_data_len, "limit", &limit);
+    if (!exec_json_opt_ok(ch_id, env, rc, "limit")) {
+        return;
+    }
 
     t = find_by_task_id(task_id);
     if (t == NULL) {
@@ -1355,43 +1417,45 @@ void exec_mgr_on_wakeup(const wakeup_event_t *ev) {
                 (void) dispatcher_send_event(t->channel_id, "exec.exit", exit_data);
             }
         } else {
-            opslet_jbuf_t jb;
-            char *data;
+            if (t->channel_id != 0u && transport_mgr_find_channel(t->channel_id) != NULL) {
+                opslet_jbuf_t jb;
+                char *data;
 
-            opslet_jbuf_init(&jb);
-            (void) opslet_jbuf_append_cstr(&jb, "{\"task_id\":");
-            (void) opslet_jbuf_append_json_cstr(&jb, t->task_id);
-            (void) opslet_jbuf_append_cstr(&jb, ",\"status\":\"exited\",\"exit_code\":");
-            (void) opslet_jbuf_append_i64(&jb, t->exit_code);
-            (void) opslet_jbuf_append_cstr(&jb, ",\"reason\":");
-            (void) opslet_jbuf_append_json_cstr(&jb, t->reason);
-            (void) opslet_jbuf_append_cstr(&jb, ",\"stdout\":");
-            if (t->stdout_buf != NULL && t->stdout_len > 0u) {
-                (void) jbuf_append_json_sanitized_bytes(&jb, t->stdout_buf, t->stdout_len);
-            } else {
-                (void) opslet_jbuf_append_cstr(&jb, "\"\"");
-            }
-            (void) opslet_jbuf_append_cstr(&jb, ",\"stderr\":");
-            if (t->stderr_buf != NULL && t->stderr_len > 0u) {
-                (void) jbuf_append_json_sanitized_bytes(&jb, t->stderr_buf, t->stderr_len);
-            } else {
-                (void) opslet_jbuf_append_cstr(&jb, "\"\"");
-            }
-            (void) opslet_jbuf_append_cstr(&jb, ",\"truncated\":");
-            (void) opslet_jbuf_append_bool(&jb, t->truncated);
-            (void) opslet_jbuf_append_char(&jb, '}');
-
-            data = opslet_jbuf_detach(&jb, NULL);
-            if (data != NULL) {
-                if (dispatcher_send_resp_ok(t->channel_id, t->req_id, "exec.run", data) != 0) {
-                    (void) dispatcher_send_resp_err(t->channel_id, t->req_id, "exec.run",
-                                                    OPSLET_ERR_INTERNAL_ERROR,
-                                                    "failed to encode exec response");
+                opslet_jbuf_init(&jb);
+                (void) opslet_jbuf_append_cstr(&jb, "{\"task_id\":");
+                (void) opslet_jbuf_append_json_cstr(&jb, t->task_id);
+                (void) opslet_jbuf_append_cstr(&jb, ",\"status\":\"exited\",\"exit_code\":");
+                (void) opslet_jbuf_append_i64(&jb, t->exit_code);
+                (void) opslet_jbuf_append_cstr(&jb, ",\"reason\":");
+                (void) opslet_jbuf_append_json_cstr(&jb, t->reason);
+                (void) opslet_jbuf_append_cstr(&jb, ",\"stdout\":");
+                if (t->stdout_buf != NULL && t->stdout_len > 0u) {
+                    (void) jbuf_append_json_sanitized_bytes(&jb, t->stdout_buf, t->stdout_len);
+                } else {
+                    (void) opslet_jbuf_append_cstr(&jb, "\"\"");
                 }
-                free(data);
-            } else {
-                (void) dispatcher_send_resp_err(t->channel_id, t->req_id, "exec.run",
-                                                OPSLET_ERR_INTERNAL_ERROR, "out of memory");
+                (void) opslet_jbuf_append_cstr(&jb, ",\"stderr\":");
+                if (t->stderr_buf != NULL && t->stderr_len > 0u) {
+                    (void) jbuf_append_json_sanitized_bytes(&jb, t->stderr_buf, t->stderr_len);
+                } else {
+                    (void) opslet_jbuf_append_cstr(&jb, "\"\"");
+                }
+                (void) opslet_jbuf_append_cstr(&jb, ",\"truncated\":");
+                (void) opslet_jbuf_append_bool(&jb, t->truncated);
+                (void) opslet_jbuf_append_char(&jb, '}');
+
+                data = opslet_jbuf_detach(&jb, NULL);
+                if (data != NULL) {
+                    if (dispatcher_send_resp_ok(t->channel_id, t->req_id, "exec.run", data) != 0) {
+                        (void) dispatcher_send_resp_err(t->channel_id, t->req_id, "exec.run",
+                                                        OPSLET_ERR_INTERNAL_ERROR,
+                                                        "failed to encode exec response");
+                    }
+                    free(data);
+                } else {
+                    (void) dispatcher_send_resp_err(t->channel_id, t->req_id, "exec.run",
+                                                    OPSLET_ERR_INTERNAL_ERROR, "out of memory");
+                }
             }
 
             /* Sync capture buffers no longer needed; keep log_buf for exec.log */
@@ -1434,7 +1498,8 @@ void exec_mgr_tick(uint64_t now_ms) {
             continue;
         }
         if (t->state == EXEC_STATE_RUNNING) {
-            if (!t->timed_out && now_ms >= t->deadline_ms && t->proc != NULL) {
+            if (!t->timed_out && !pal_flag_get(&t->proc_exited) &&
+                now_ms >= t->deadline_ms && t->proc != NULL) {
                 t->timed_out = true;
                 OPSLET_LOGW("exec", "task timeout killed task_id=%s channel=%llu",
                             t->task_id, (unsigned long long) t->channel_id);

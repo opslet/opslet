@@ -21,10 +21,12 @@
 #include <stdlib.h>
 #include <string.h>
 
-#define EXEC_READ_CHUNK_SIZE   8192u
-#define EXEC_STDIN_WRITE_SLICE 16384u
-#define EXEC_READ_TIMEOUT_MS   200
-#define EXEC_EXIT_GRACE_MS     500ULL
+#define EXEC_READ_CHUNK_SIZE    8192u
+#define EXEC_STDIN_WRITE_SLICE  16384u
+#define EXEC_READ_TIMEOUT_MS    200
+#define EXEC_FALLBACK_POLL_MS   20
+#define EXEC_FALLBACK_BURST_MAX 8u
+#define EXEC_EXIT_GRACE_MS      500ULL
 
 static volatile sig_atomic_t g_worker_shutting_down = 0;
 
@@ -455,6 +457,88 @@ static void drain_ctrl_mark_stop(exec_drain_ctrl_t *ctrl) {
     pal_mutex_unlock(ctrl->mu);
 }
 
+static void drain_ctrl_mark_exited(exec_drain_ctrl_t *ctrl, bool force_now) {
+    if (ctrl == NULL || ctrl->mu == NULL) {
+        return;
+    }
+    pal_mutex_lock(ctrl->mu);
+    if (!ctrl->proc_exited) {
+        ctrl->proc_exited = true;
+        ctrl->grace_deadline_ms = pal_time_ms() + EXEC_EXIT_GRACE_MS;
+    }
+    if (force_now) {
+        ctrl->force_stop = true;
+    }
+    pal_mutex_unlock(ctrl->mu);
+}
+
+static int emit_output_chunk(uint32_t stream_id, uint8_t kind,
+                             const uint8_t *buf, size_t len) {
+    uint8_t *copy = (uint8_t *) malloc(len);
+    wakeup_event_t ev;
+    if (copy == NULL) {
+        return -1;
+    }
+    memcpy(copy, buf, len);
+    memset(&ev, 0, sizeof(ev));
+    ev.type = WAKEUP_EV_EXEC_OUTPUT;
+    ev.stream_id = stream_id;
+    ev.kind = kind;
+    ev.data = copy;
+    ev.len = len;
+    if (wakeup_push(&ev) != 0) {
+        free(copy);
+        return -1;
+    }
+    return 0;
+}
+
+static bool drain_should_stop(exec_drain_ctrl_t *ctrl,
+                              bool *local_grace_started,
+                              uint64_t *local_grace_deadline) {
+    bool stop = (g_worker_shutting_down != 0);
+    uint64_t now_ms = pal_time_ms();
+
+    if (!stop && ctrl != NULL && ctrl->mu != NULL) {
+        pal_mutex_lock(ctrl->mu);
+        if (ctrl->proc_exited && now_ms >= ctrl->grace_deadline_ms) {
+            ctrl->force_stop = true;
+            stop = true;
+        } else if (ctrl->force_stop &&
+                   (!ctrl->proc_exited || now_ms >= ctrl->grace_deadline_ms)) {
+            stop = true;
+        }
+        pal_mutex_unlock(ctrl->mu);
+    }
+    if (!stop && ctrl != NULL && exec_stdin_q_is_aborted(ctrl->stdin_q)) {
+        if (!*local_grace_started) {
+            *local_grace_started = true;
+            *local_grace_deadline = now_ms + EXEC_EXIT_GRACE_MS;
+        } else if (now_ms >= *local_grace_deadline) {
+            drain_ctrl_mark_stop(ctrl);
+            stop = true;
+        }
+    }
+    return stop;
+}
+
+static bool drain_should_stop_after_read(exec_drain_ctrl_t *ctrl) {
+    bool stop_now = false;
+    if (g_worker_shutting_down != 0) {
+        drain_ctrl_mark_stop(ctrl);
+        return true;
+    }
+    if (ctrl != NULL && ctrl->mu != NULL) {
+        pal_mutex_lock(ctrl->mu);
+        if (ctrl->proc_exited && pal_time_ms() >= ctrl->grace_deadline_ms) {
+            ctrl->force_stop = true;
+            stop_now = true;
+        }
+        pal_mutex_unlock(ctrl->mu);
+    }
+    return stop_now;
+}
+
 static void drain_stream_loop(pal_proc_t *proc, uint32_t stream_id,
                               int pal_stream, uint8_t kind,
                               exec_drain_ctrl_t *ctrl) {
@@ -466,29 +550,7 @@ static void drain_stream_loop(pal_proc_t *proc, uint32_t stream_id,
         int n = pal_proc_read_output_timeout(proc, pal_stream, buf, sizeof(buf),
                                              EXEC_READ_TIMEOUT_MS);
         if (n == PAL_READ_TIMEOUT) {
-            bool stop = (g_worker_shutting_down != 0);
-            uint64_t now_ms = pal_time_ms();
-            if (!stop && ctrl != NULL && ctrl->mu != NULL) {
-                pal_mutex_lock(ctrl->mu);
-                if (ctrl->proc_exited && now_ms >= ctrl->grace_deadline_ms) {
-                    ctrl->force_stop = true;
-                    stop = true;
-                } else if (ctrl->force_stop &&
-                           (!ctrl->proc_exited || now_ms >= ctrl->grace_deadline_ms)) {
-                    stop = true;
-                }
-                pal_mutex_unlock(ctrl->mu);
-            }
-            if (!stop && ctrl != NULL && exec_stdin_q_is_aborted(ctrl->stdin_q)) {
-                if (!local_grace_started) {
-                    local_grace_started = true;
-                    local_grace_deadline = now_ms + EXEC_EXIT_GRACE_MS;
-                } else if (now_ms >= local_grace_deadline) {
-                    drain_ctrl_mark_stop(ctrl);
-                    stop = true;
-                }
-            }
-            if (stop) {
+            if (drain_should_stop(ctrl, &local_grace_started, &local_grace_deadline)) {
                 break;
             }
             continue;
@@ -496,43 +558,112 @@ static void drain_stream_loop(pal_proc_t *proc, uint32_t stream_id,
         if (n <= 0) {
             break;
         }
-        {
-            uint8_t *copy = (uint8_t *) malloc((size_t) n);
-            wakeup_event_t ev;
-            if (copy == NULL) {
-                drain_ctrl_mark_stop(ctrl);
-                break;
-            }
-            memcpy(copy, buf, (size_t) n);
-            memset(&ev, 0, sizeof(ev));
-            ev.type = WAKEUP_EV_EXEC_OUTPUT;
-            ev.stream_id = stream_id;
-            ev.kind = kind;
-            ev.data = copy;
-            ev.len = (size_t) n;
-            if (wakeup_push(&ev) != 0) {
-                free(copy);
-                drain_ctrl_mark_stop(ctrl);
-                break;
-            }
-        }
-        if (g_worker_shutting_down != 0) {
+        if (emit_output_chunk(stream_id, kind, buf, (size_t) n) != 0) {
             drain_ctrl_mark_stop(ctrl);
             break;
         }
-        if (ctrl != NULL && ctrl->mu != NULL) {
-            bool stop_now = false;
-            pal_mutex_lock(ctrl->mu);
-            if (ctrl->proc_exited && pal_time_ms() >= ctrl->grace_deadline_ms) {
-                ctrl->force_stop = true;
-                stop_now = true;
-            }
-            pal_mutex_unlock(ctrl->mu);
-            if (stop_now) {
-                break;
-            }
+        if (drain_should_stop_after_read(ctrl)) {
+            break;
         }
     }
+}
+
+/* Drain a bounded burst from one stream during reader-thread fallback.
+ * Returns true if draining must stop immediately (shutdown, grace expiry, or error). */
+static bool drain_fallback_stream_burst(pal_proc_t *proc, uint32_t stream_id,
+                                        int pal_stream, uint8_t kind,
+                                        exec_drain_ctrl_t *ctrl,
+                                        bool *stream_open,
+                                        uint8_t *buf, size_t buf_cap) {
+    unsigned int iter;
+    for (iter = 0u; iter < EXEC_FALLBACK_BURST_MAX; iter++) {
+        int n = pal_proc_read_output_timeout(proc, pal_stream, buf, buf_cap,
+                                             EXEC_FALLBACK_POLL_MS);
+        if (n == PAL_READ_TIMEOUT) {
+            return false;
+        }
+        if (n <= 0) {
+            *stream_open = false;
+            return false;
+        }
+        if (emit_output_chunk(stream_id, kind, buf, (size_t) n) != 0) {
+            drain_ctrl_mark_stop(ctrl);
+            return true;
+        }
+        if (drain_should_stop_after_read(ctrl)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+/* Fallback drain when one or both helper reader threads could not be spawned:
+ * interleave bounded reads across whichever streams lack a dedicated thread
+ * while non-blockingly checking child exit so neither pipe can deadlock and
+ * the post-exit grace window still bounds escaped descendants. */
+static int drain_fallback_loop(exec_worker_arg_t *warg, exec_drain_ctrl_t *ctrl,
+                               bool drain_out, bool drain_err, int *out_exit_code) {
+    uint8_t buf[EXEC_READ_CHUNK_SIZE];
+    bool out_open = drain_out;
+    bool err_open = drain_err;
+    bool exited = false;
+    bool local_grace_started = false;
+    uint64_t local_grace_deadline = 0u;
+    int exit_code = -1;
+    int wait_rc = -1;
+
+    while (out_open || err_open) {
+        if (!exited) {
+            int tw = pal_proc_try_wait(warg->proc, &exit_code);
+            if (tw == 1) {
+                exited = true;
+                wait_rc = 0;
+                pal_flag_set(warg->proc_exited);
+                drain_ctrl_mark_exited(ctrl,
+                                       g_worker_shutting_down != 0 ||
+                                       exec_stdin_q_is_aborted(warg->stdin_q));
+            } else if (tw < 0) {
+                exited = true;
+                wait_rc = -1;
+                pal_flag_set(warg->proc_exited);
+                drain_ctrl_mark_exited(ctrl, true);
+            }
+        }
+
+        if (out_open &&
+            drain_fallback_stream_burst(warg->proc, warg->stream_id, 1,
+                                        (uint8_t) OPSLET_KIND_STDOUT, ctrl,
+                                        &out_open, buf, sizeof(buf))) {
+            break;
+        }
+        if (err_open &&
+            drain_fallback_stream_burst(warg->proc, warg->stream_id, 2,
+                                        (uint8_t) OPSLET_KIND_STDERR, ctrl,
+                                        &err_open, buf, sizeof(buf))) {
+            break;
+        }
+
+        if (!out_open && !err_open) {
+            break;
+        }
+
+        if (drain_should_stop(ctrl, &local_grace_started, &local_grace_deadline)) {
+            break;
+        }
+    }
+
+    if (!exited) {
+        wait_rc = pal_proc_wait(warg->proc, &exit_code);
+        pal_flag_set(warg->proc_exited);
+        drain_ctrl_mark_exited(ctrl,
+                               g_worker_shutting_down != 0 ||
+                               exec_stdin_q_is_aborted(warg->stdin_q));
+    }
+
+    if (out_exit_code != NULL) {
+        *out_exit_code = exit_code;
+    }
+    return wait_rc;
 }
 
 static void stream_reader_entry(void *arg) {
@@ -564,7 +695,22 @@ void exec_worker_entry(void *arg) {
 
     memset(&ctrl, 0, sizeof(ctrl));
     ctrl.stdin_q = warg->stdin_q;
-    (void) pal_mutex_init(&ctrl.mu);
+    if (pal_mutex_init(&ctrl.mu) != 0) {
+        (void) pal_proc_kill_tree(warg->proc);
+        if (warg->stdin_q != NULL) {
+            stdin_q_stop_and_join_writer(warg->stdin_q);
+        }
+        (void) pal_proc_wait(warg->proc, NULL);
+        pal_flag_set(warg->proc_exited);
+        memset(&exit_ev, 0, sizeof(exit_ev));
+        exit_ev.type = WAKEUP_EV_EXEC_EXIT;
+        exit_ev.stream_id = warg->stream_id;
+        exit_ev.exit_code = -1;
+        exit_ev.err = 1;
+        (void) wakeup_push(&exit_ev);
+        free(warg);
+        return;
+    }
 
     out_arg.proc = warg->proc;
     out_arg.stream_id = warg->stream_id;
@@ -585,39 +731,28 @@ void exec_worker_entry(void *arg) {
         stdout_th = NULL;
     }
 
-    if (stdout_th != NULL) {
+    if (stdout_th != NULL && stderr_th != NULL) {
         wait_rc = pal_proc_wait(warg->proc, &exit_code);
-        if (ctrl.mu != NULL) {
-            pal_mutex_lock(ctrl.mu);
-            ctrl.proc_exited = true;
-            ctrl.grace_deadline_ms = pal_time_ms() + EXEC_EXIT_GRACE_MS;
-            if (g_worker_shutting_down != 0 || exec_stdin_q_is_aborted(warg->stdin_q)) {
-                ctrl.force_stop = true;
-            }
-            pal_mutex_unlock(ctrl.mu);
-        }
+        pal_flag_set(warg->proc_exited);
+        drain_ctrl_mark_exited(&ctrl,
+                               g_worker_shutting_down != 0 ||
+                               exec_stdin_q_is_aborted(warg->stdin_q));
         (void) pal_thread_join(stdout_th);
-        if (stderr_th != NULL) {
-            (void) pal_thread_join(stderr_th);
-        } else {
-            drain_stream_loop(warg->proc, warg->stream_id, 2, (uint8_t) OPSLET_KIND_STDERR, &ctrl);
-        }
+        (void) pal_thread_join(stderr_th);
     } else {
-        /* Fallback when stdout thread could not be spawned */
-        drain_stream_loop(warg->proc, warg->stream_id, 1, (uint8_t) OPSLET_KIND_STDOUT, &ctrl);
-        drain_ctrl_mark_stop(&ctrl);
+        wait_rc = drain_fallback_loop(warg, &ctrl,
+                                      stdout_th == NULL, stderr_th == NULL,
+                                      &exit_code);
+        if (stdout_th != NULL) {
+            (void) pal_thread_join(stdout_th);
+        }
         if (stderr_th != NULL) {
             (void) pal_thread_join(stderr_th);
-        } else {
-            drain_stream_loop(warg->proc, warg->stream_id, 2, (uint8_t) OPSLET_KIND_STDERR, &ctrl);
         }
-        wait_rc = pal_proc_wait(warg->proc, &exit_code);
     }
 
-    if (ctrl.mu != NULL) {
-        pal_mutex_destroy(ctrl.mu);
-        ctrl.mu = NULL;
-    }
+    pal_mutex_destroy(ctrl.mu);
+    ctrl.mu = NULL;
 
     if (warg->stdin_q != NULL) {
         stdin_q_stop_and_join_writer(warg->stdin_q);

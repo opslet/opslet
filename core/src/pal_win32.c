@@ -1414,9 +1414,12 @@ int pal_proc_kill_tree(pal_proc_t *proc) {
     return ok ? 0 : -1;
 }
 
-/* Wait for child exit and cache the exit code under wait_lock/state_lock. */
-int pal_proc_wait(pal_proc_t *proc, int *exit_code) {
+/* Wait (blocking or non-blocking) for child exit and cache the exit code under
+ * wait_lock/state_lock. Returns 1 if exited, 0 if still running (nonblock only),
+ * or -1 on error. */
+static int pal_proc_wait_internal(pal_proc_t *proc, int *exit_code, bool nonblock) {
     HANDLE h;
+    DWORD wr;
     DWORD code = 0;
 
     if (proc == NULL) {
@@ -1433,12 +1436,21 @@ int pal_proc_wait(pal_proc_t *proc, int *exit_code) {
         if (exit_code != NULL) {
             *exit_code = cached;
         }
-        return 0;
+        return 1;
     }
     h = proc->process;
     LeaveCriticalSection(&proc->state_lock);
 
-    if (h == NULL || WaitForSingleObject(h, INFINITE) != WAIT_OBJECT_0) {
+    if (h == NULL) {
+        LeaveCriticalSection(&proc->wait_lock);
+        return -1;
+    }
+    wr = WaitForSingleObject(h, nonblock ? 0u : INFINITE);
+    if (wr == WAIT_TIMEOUT && nonblock) {
+        LeaveCriticalSection(&proc->wait_lock);
+        return 0;
+    }
+    if (wr != WAIT_OBJECT_0) {
         LeaveCriticalSection(&proc->wait_lock);
         return -1;
     }
@@ -1457,7 +1469,15 @@ int pal_proc_wait(pal_proc_t *proc, int *exit_code) {
     if (exit_code != NULL) {
         *exit_code = (int) code;
     }
-    return 0;
+    return 1;
+}
+
+int pal_proc_try_wait(pal_proc_t *proc, int *exit_code) {
+    return pal_proc_wait_internal(proc, exit_code, true);
+}
+
+int pal_proc_wait(pal_proc_t *proc, int *exit_code) {
+    return (pal_proc_wait_internal(proc, exit_code, false) == 1) ? 0 : -1;
 }
 
 void pal_proc_destroy(pal_proc_t *proc) {

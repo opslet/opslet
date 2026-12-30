@@ -66,9 +66,10 @@ void            exec_worker_set_shutting_down(bool shutting_down);
 
 /* Worker thread entry (implemented in exec_worker.c) */
 typedef struct {
-    pal_proc_t     *proc;
-    exec_stdin_q_t *stdin_q;
-    uint32_t        stream_id;
+    pal_proc_t        *proc;
+    exec_stdin_q_t    *stdin_q;
+    uint32_t           stream_id;
+    pal_atomic_flag_t *proc_exited;
 } exec_worker_arg_t;
 
 void exec_worker_entry(void *arg);

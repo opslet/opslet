@@ -1269,10 +1269,12 @@ static int pal_decode_wait_status(int status) {
     return -1;
 }
 
-/* Wait for child termination. When waitid(WNOWAIT) is supported, keeps the
- * child zombie pinned (reaped=0, pid>0) until pal_proc_destroy() so
- * kill(-pid, SIGKILL) stays safe against PID/PGID reuse during output drain. */
-int pal_proc_wait(pal_proc_t *proc, int *exit_code) {
+/* Wait (blocking or non-blocking) for child termination. When waitid(WNOWAIT)
+ * is supported, keeps the child zombie pinned (reaped=0, pid>0) until
+ * pal_proc_destroy() so kill(-pid, SIGKILL) stays safe against PID/PGID reuse
+ * during output drain. Returns 1 if exited, 0 if still running (nonblock only),
+ * or -1 on error. */
+static int pal_proc_wait_internal(pal_proc_t *proc, int *exit_code, bool nonblock) {
     pid_t pid;
     int status = 0;
     int code = -1;
@@ -1293,7 +1295,7 @@ int pal_proc_wait(pal_proc_t *proc, int *exit_code) {
         if (exit_code != NULL) {
             *exit_code = code;
         }
-        return 0;
+        return 1;
     }
     pid = proc->pid;
     pthread_mutex_unlock(&proc->state_lock);
@@ -1307,12 +1309,17 @@ int pal_proc_wait(pal_proc_t *proc, int *exit_code) {
     {
         siginfo_t si;
         int wid_rc;
+        int flags = WEXITED | WNOWAIT | (nonblock ? WNOHANG : 0);
         do {
             memset(&si, 0, sizeof(si));
-            wid_rc = waitid(P_PID, (id_t) pid, &si, WEXITED | WNOWAIT);
+            wid_rc = waitid(P_PID, (id_t) pid, &si, flags);
         } while (wid_rc < 0 && errno == EINTR);
 
         if (wid_rc == 0) {
+            if (nonblock && si.si_pid == 0) {
+                pthread_mutex_unlock(&proc->wait_lock);
+                return 0;
+            }
             if (si.si_code == CLD_EXITED) {
                 code = si.si_status;
             } else if (si.si_code == CLD_KILLED || si.si_code == CLD_DUMPED) {
@@ -1335,16 +1342,22 @@ int pal_proc_wait(pal_proc_t *proc, int *exit_code) {
 #endif
 
     if (!used_nowait) {
-        pthread_mutex_lock(&proc->state_lock);
-        if (proc->killed && !proc->reaped && proc->pid > 0) {
-            (void) kill(-proc->pid, SIGKILL);
+        if (!nonblock) {
+            pthread_mutex_lock(&proc->state_lock);
+            if (proc->killed && !proc->reaped && proc->pid > 0) {
+                (void) kill(-proc->pid, SIGKILL);
+            }
+            pthread_mutex_unlock(&proc->state_lock);
         }
-        pthread_mutex_unlock(&proc->state_lock);
 
         do {
-            w = waitpid(pid, &status, 0);
+            w = waitpid(pid, &status, nonblock ? WNOHANG : 0);
         } while (w < 0 && errno == EINTR);
 
+        if (nonblock && w == 0) {
+            pthread_mutex_unlock(&proc->wait_lock);
+            return 0;
+        }
         if (w < 0) {
             int saved_errno = errno;
             pthread_mutex_unlock(&proc->wait_lock);
@@ -1366,7 +1379,15 @@ int pal_proc_wait(pal_proc_t *proc, int *exit_code) {
     if (exit_code != NULL) {
         *exit_code = code;
     }
-    return 0;
+    return 1;
+}
+
+int pal_proc_try_wait(pal_proc_t *proc, int *exit_code) {
+    return pal_proc_wait_internal(proc, exit_code, true);
+}
+
+int pal_proc_wait(pal_proc_t *proc, int *exit_code) {
+    return (pal_proc_wait_internal(proc, exit_code, false) == 1) ? 0 : -1;
 }
 
 void pal_proc_destroy(pal_proc_t *proc) {
