@@ -42,7 +42,7 @@
 | `--tls-client-ca <path>` | `tls_client_ca` | `OPSLET_TLS_CLIENT_CA` | 空 | 出站客户端校验上游服务端证书的 CA PEM 路径（上限 `2 MiB`）；作用于 `--console` 与 `--mqtt` 的加密链路（`OPENSSL` / `MBEDTLS` 出站 TLS 必填，除非设 `--tls-insecure`；`BUILTIN` 构建下直接拒绝；单文件支持拼接多个根证书） |
 | `--tls-client-cert <path>` | `tls_client_cert` | `OPSLET_TLS_CLIENT_CERT` | 空 | 出站客户端 mTLS 证书 PEM 路径（上限 `2 MiB`）；作用于 `--console` 与 `--mqtt`，须与 `--tls-client-key` 成对指定 |
 | `--tls-client-key <path>` | `tls_client_key` | `OPSLET_TLS_CLIENT_KEY` | 空 | 出站客户端 mTLS 私钥 PEM 路径（上限 `2 MiB`）；作用于 `--console` 与 `--mqtt`，须与 `--tls-client-cert` 成对指定；`BUILTIN` 构建仅支持 SEC1 `EC PRIVATE KEY`（secp256r1） |
-| `--tls-insecure` | `tls_insecure` | `OPSLET_TLS_INSECURE` | `false` | 显式跳过出站客户端（`--console` / `--mqtt`）的上游服务端证书校验（仅作用于客户端链路，与 `--tls-client-ca` 互斥，允许与 `--tls-server-ca` 共存）；`BUILTIN` 构建下存在出站 TLS 链路时自动启用并打印 `WARN` 日志 |
+| `--tls-insecure` | `tls_insecure` | `OPSLET_TLS_INSECURE` | `false` | 显式跳过出站客户端（`--console` / `--mqtt`）的上游服务端证书校验（仅作用于客户端链路，优先级高于 `--tls-client-ca`，共存时忽略 `--tls-client-ca`，并允许与 `--tls-server-ca` 共存）；`BUILTIN` 构建下存在出站 TLS 链路时自动启用并打印 `WARN` 日志 |
 | `--encrypt` | `encrypt` | `OPSLET_ENCRYPT` | `false` | 启用可选端到端载荷加密（WS/MQTT 数据帧及 MQTT `status`/LWT 使用 `ChaCha20-Poly1305`；HTTP 使用 `ChaCha20` 流式异或与 `OPSLET-HMAC-SHA256-ENC` 方案）；通信双方须严格一致，模式不匹配直接拒绝且不降级；配置/环境变量严格校验 `1/0/true/false/yes/no/on/off` |
 | `--cors-origin <str>` | `cors_origin` | `OPSLET_CORS_ORIGIN` | `"*"` | 正向 HTTP `Access-Control-Allow-Origin` 值，禁止 CR/LF；置空时不输出 CORS 头 |
 | `--dns <addr>` | `dns` | `OPSLET_DNS` | 空（走主机 OS 解析） | 可选覆盖上游 UDP DNS 服务器；接受 `IPv4[:port]` 或 `udp://IPv4[:port]`（端口 `1..65535`，默认 `53`），拒绝域名与空白/控制字符 |
@@ -94,7 +94,7 @@
 | `--tls-ca <path>` | `tls_ca` | `OPSLET_TLS_CA` | 无 | CA PEM 文件（上限 `2 MiB`）；`OPENSSL` / `MBEDTLS` 连接 `https://`/`wss://`/`mqtts://` 时必填（除非显式 `--tls-insecure`）；`BUILTIN` 构建下直接拒绝 |
 | `--tls-cert <path>` | `tls_cert` | `OPSLET_TLS_CERT` | 无 | 客户端证书 PEM（上限 `2 MiB`），须与 `--tls-key` 成对指定 |
 | `--tls-key <path>` | `tls_key` | `OPSLET_TLS_KEY` | 无 | 客户端私钥 PEM（上限 `2 MiB`），须与 `--tls-cert` 成对指定；`BUILTIN` 构建仅支持 SEC1 `EC PRIVATE KEY`（secp256r1） |
-| `--tls-insecure` | `tls_insecure` | `OPSLET_TLS_INSECURE` | `false` | 显式跳过服务端 TLS 证书校验（与 `--tls-ca` 互斥，仅限测试；配置/环境变量严格校验 `1/0/true/false/yes/no/on/off`）；`BUILTIN` 构建下连接 TLS 端点时默认跳过证书校验并打印 `WARN` 日志，无需手动传入 |
+| `--tls-insecure` | `tls_insecure` | `OPSLET_TLS_INSECURE` | `false` | 显式跳过服务端 TLS 证书校验（优先级高于 `--tls-ca`，共存时忽略 `--tls-ca`，仅限测试；配置/环境变量严格校验 `1/0/true/false/yes/no/on/off`）；`BUILTIN` 构建下连接 TLS 端点时默认跳过证书校验并打印 `WARN` 日志，无需手动传入 |
 | `--encrypt` | `encrypt` | `OPSLET_ENCRYPT` | `false` | 启用可选端到端载荷加密，需与目标节点的 `--encrypt` 配置一致（WS/MQTT 使用 `ChaCha20-Poly1305`；HTTP 使用 `ChaCha20` + `OPSLET-HMAC-SHA256-ENC`）；配置/环境变量严格校验 `1/0/true/false/yes/no/on/off` |
 | `--dns <addr>` | `dns` | `OPSLET_DNS` | 空（走主机 OS 解析） | 可选覆盖上游 UDP DNS 服务器；接受 `IPv4[:port]` 或 `udp://IPv4[:port]`（端口 `1..65535`，默认 `53`），拒绝域名与空白/控制字符 |
 | `--log-level <level>` | `log_level` | `OPSLET_LOG_LEVEL` | `info` | 运行期日志级别，取值 `off`/`none`、`error`、`warn`/`warning`、`info`、`debug`（大小写不敏感）；非法值退出码 `255`；高于编译期上限时钳制并在非 `--json` 模式打印 `warning:` |

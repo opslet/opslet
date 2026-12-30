@@ -1022,10 +1022,6 @@ int opslet_config_validate_ex(opslet_config_t *cfg, char *err_buf, size_t err_ca
         cfg_errf(err_buf, err_cap, "--tls-client-cert and --tls-client-key must be specified together");
         return -1;
     }
-    if (cfg->tls_insecure && cfg->tls_client_ca[0] != '\0') {
-        cfg_errf(err_buf, err_cap, "--tls-client-ca and --tls-insecure cannot be used together");
-        return -1;
-    }
 
     server_needs_tls =
         ((cfg->transports & (OPSLET_TRANS_HTTP_SRV | OPSLET_TRANS_WS_SRV)) != 0u) &&
@@ -1061,10 +1057,6 @@ int opslet_config_validate_ex(opslet_config_t *cfg, char *err_buf, size_t err_ca
 #elif OPSLET_TLS_BUILTIN
     if (cfg->tls_server_ca[0] != '\0') {
         cfg_errf(err_buf, err_cap, "--tls-server-ca requires MBEDTLS/OPENSSL + mTLS");
-        return -1;
-    }
-    if (cfg->tls_client_ca[0] != '\0') {
-        cfg_errf(err_buf, err_cap, "--tls-client-ca unsupported with BUILTIN TLS");
         return -1;
     }
     if (server_needs_tls &&
@@ -1808,7 +1800,7 @@ void opslet_config_print_help(const char *prog) {
            "  --tls-client-ca <path>        Client CA certificate PEM file (env: OPSLET_TLS_CLIENT_CA)\n"
            "  --tls-client-cert <path>      Client mTLS certificate PEM file (env: OPSLET_TLS_CLIENT_CERT)\n"
            "  --tls-client-key <path>       Client mTLS private key PEM file (env: OPSLET_TLS_CLIENT_KEY)\n"
-           "  --tls-insecure                Skip outbound server TLS verification (env: OPSLET_TLS_INSECURE; insecure)\n"
+           "  --tls-insecure                Skip outbound server TLS verification (overrides --tls-client-ca; env: OPSLET_TLS_INSECURE; insecure)\n"
            "  --encrypt                     Enable end-to-end payload encryption (env: OPSLET_ENCRYPT; default: false)\n"
            "  --cors-origin <str>           CORS Allow-Origin value (env: OPSLET_CORS_ORIGIN; default: *)\n"
            "  --dns <addr>                  Override DNS server (env: OPSLET_DNS; default: host OS)\n"

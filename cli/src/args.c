@@ -1566,10 +1566,6 @@ int cli_args_parse(cli_args_t *args, int argc, char **argv, char *err_buf, size_
         set_err(err_buf, err_cap, "--tls-cert and --tls-key must be specified together");
         return -1;
     }
-    if (args->tls_insecure && args->tls_ca[0] != '\0') {
-        set_err(err_buf, err_cap, "--tls-ca and --tls-insecure cannot be used together");
-        return -1;
-    }
 #if OPSLET_TLS_NONE
     if (host_is_tls(args->host)) {
         set_err(err_buf, err_cap,
@@ -1577,10 +1573,6 @@ int cli_args_parse(cli_args_t *args, int argc, char **argv, char *err_buf, size_
         return -1;
     }
 #elif OPSLET_TLS_BUILTIN
-    if (args->tls_ca[0] != '\0') {
-        set_err(err_buf, err_cap, "--tls-ca unsupported with BUILTIN TLS");
-        return -1;
-    }
     if (host_is_tls(args->host)) {
         args->tls_insecure = true;
     }
@@ -1626,7 +1618,7 @@ void cli_print_usage(FILE *out, const char *prog_name) {
             "      --tls-ca <path>      TLS CA certificate PEM file (env: OPSLET_TLS_CA)\n"
             "      --tls-cert <path>    TLS client certificate PEM file (env: OPSLET_TLS_CERT)\n"
             "      --tls-key <path>     TLS client private key PEM file (env: OPSLET_TLS_KEY)\n"
-            "      --tls-insecure       Skip server TLS certificate verification (env: OPSLET_TLS_INSECURE; insecure)\n"
+            "      --tls-insecure       Skip server TLS certificate verification (overrides --tls-ca; env: OPSLET_TLS_INSECURE; insecure)\n"
             "      --encrypt            Enable end-to-end payload encryption (env: OPSLET_ENCRYPT; default: false)\n"
             "      --dns <addr>         Override DNS server (env: OPSLET_DNS; default: host OS)\n"
             "      --log-level <level>  Log level: off | error | warn | info | debug (env: OPSLET_LOG_LEVEL; default: info)\n"

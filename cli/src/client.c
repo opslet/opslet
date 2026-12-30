@@ -164,14 +164,16 @@ void cli_tls_init_conn(const cli_client_t *cli, struct mg_connection *c, const c
 #else
     opslet_tls_conn_cfg_t tcfg;
     memset(&tcfg, 0, sizeof(tcfg));
-    tcfg.ca_buf = cli->tls_ca_buf;
-    tcfg.ca_len = cli->tls_ca_len;
+    tcfg.is_server = false;
+    tcfg.insecure = cli->tls_insecure;
+    if (!tcfg.insecure) {
+        tcfg.ca_buf = cli->tls_ca_buf;
+        tcfg.ca_len = cli->tls_ca_len;
+    }
     tcfg.cert_buf = cli->tls_cert_buf;
     tcfg.cert_len = cli->tls_cert_len;
     tcfg.key_buf = cli->tls_key_buf;
     tcfg.key_len = cli->tls_key_len;
-    tcfg.is_server = false;
-    tcfg.insecure = cli->tls_insecure;
 
     if (opslet_tls_init_conn(c, url, &tcfg, NULL, 0u) == 0) {
         OPSLET_LOGD("cli", "tls initialized target=%s insecure=%d",
@@ -258,12 +260,21 @@ int cli_client_init(cli_client_t *cli, const cli_args_t *args, cli_err_t *err) {
 
 #if !OPSLET_TLS_NONE
     cli->tls_insecure = args->tls_insecure;
-    if (cli_load_pem_file(args->tls_ca, &cli->tls_ca_buf, &cli->tls_ca_len, err) != 0 ||
+#if OPSLET_TLS_BUILTIN
+    if (cli_load_pem_file(args->tls_cert, &cli->tls_cert_buf, &cli->tls_cert_len, err) != 0 ||
+        cli_load_pem_file(args->tls_key, &cli->tls_key_buf, &cli->tls_key_len, err) != 0) {
+        cli_client_free(cli);
+        return CLI_E_IO;
+    }
+#else
+    if ((!cli->tls_insecure &&
+         cli_load_pem_file(args->tls_ca, &cli->tls_ca_buf, &cli->tls_ca_len, err) != 0) ||
         cli_load_pem_file(args->tls_cert, &cli->tls_cert_buf, &cli->tls_cert_len, err) != 0 ||
         cli_load_pem_file(args->tls_key, &cli->tls_key_buf, &cli->tls_key_len, err) != 0) {
         cli_client_free(cli);
         return CLI_E_IO;
     }
+#endif
 #if OPSLET_TLS_BUILTIN
     {
         const char *pem_err = opslet_tls_validate_builtin_cert_pem(cli->tls_cert_buf, cli->tls_cert_len);
@@ -298,6 +309,9 @@ int cli_client_init(cli_client_t *cli, const cli_args_t *args, cli_err_t *err) {
                              opslet_dns_host_is_literal(host.buf, host.len);
     }
 #if OPSLET_TLS_BUILTIN
+    if (args->tls_ca[0] != '\0') {
+        OPSLET_LOGW("tls", "BUILTIN TLS: ignoring --tls-ca (CA verification unsupported)");
+    }
     if (cli->tls_insecure) {
         OPSLET_LOGW("tls", "BUILTIN TLS: skipping server CA verification");
     }

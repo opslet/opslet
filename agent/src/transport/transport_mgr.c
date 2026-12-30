@@ -52,13 +52,18 @@ int transport_tls_bundle_load(const opslet_config_t *cfg, transport_tls_bundle_t
 #else
     {
         char pem_err[256] = {0};
+#if OPSLET_TLS_BUILTIN
+        const char *client_ca_path = NULL;
+#else
+        const char *client_ca_path = cfg->tls_insecure ? NULL : cfg->tls_client_ca;
+#endif
         if (opslet_tls_load_pem_file(cfg->tls_server_ca, &out->srv_ca_buf, &out->srv_ca_len,
                                      pem_err, sizeof(pem_err)) != 0 ||
             opslet_tls_load_pem_file(cfg->tls_server_cert, &out->srv_cert_buf, &out->srv_cert_len,
                                      pem_err, sizeof(pem_err)) != 0 ||
             opslet_tls_load_pem_file(cfg->tls_server_key, &out->srv_key_buf, &out->srv_key_len,
                                      pem_err, sizeof(pem_err)) != 0 ||
-            opslet_tls_load_pem_file(cfg->tls_client_ca, &out->cli_ca_buf, &out->cli_ca_len,
+            opslet_tls_load_pem_file(client_ca_path, &out->cli_ca_buf, &out->cli_ca_len,
                                      pem_err, sizeof(pem_err)) != 0 ||
             opslet_tls_load_pem_file(cfg->tls_client_cert, &out->cli_cert_buf, &out->cli_cert_len,
                                      pem_err, sizeof(pem_err)) != 0 ||
@@ -135,6 +140,11 @@ int transport_mgr_init(struct mg_mgr *mgr, const opslet_config_t *cfg,
     g_tm.tls = tls_bundle;
     g_tm.next_ch_id = 1u;
 
+#if OPSLET_TLS_BUILTIN
+    if (cfg->tls_client_ca[0] != '\0') {
+        OPSLET_LOGW("tls", "BUILTIN TLS: ignoring --tls-client-ca (CA verification unsupported)");
+    }
+#endif
     if (cfg->tls_insecure && opslet_config_client_needs_tls(cfg)) {
 #if OPSLET_TLS_BUILTIN
         OPSLET_LOGW("tls", "BUILTIN TLS: skipping server CA verification");
@@ -375,16 +385,18 @@ int transport_tls_init_conn(struct mg_connection *c, const char *url, bool is_se
         tcfg.is_server = true;
         tcfg.insecure = false;
     } else {
+        tcfg.is_server = false;
+        tcfg.insecure = (g_tm.cfg != NULL && g_tm.cfg->tls_insecure);
         if (g_tm.tls != NULL) {
-            tcfg.ca_buf = g_tm.tls->cli_ca_buf;
-            tcfg.ca_len = g_tm.tls->cli_ca_len;
+            if (!tcfg.insecure) {
+                tcfg.ca_buf = g_tm.tls->cli_ca_buf;
+                tcfg.ca_len = g_tm.tls->cli_ca_len;
+            }
             tcfg.cert_buf = g_tm.tls->cli_cert_buf;
             tcfg.cert_len = g_tm.tls->cli_cert_len;
             tcfg.key_buf = g_tm.tls->cli_key_buf;
             tcfg.key_len = g_tm.tls->cli_key_len;
         }
-        tcfg.is_server = false;
-        tcfg.insecure = (g_tm.cfg != NULL && g_tm.cfg->tls_insecure);
     }
 
     if (opslet_tls_init_conn(c, url, &tcfg, sni, sizeof(sni)) != 0) {
