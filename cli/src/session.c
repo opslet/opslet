@@ -183,7 +183,7 @@ static void pwd_filter_flush(pwd_filter_t *pf) {
  * Session env & path helpers
  * ========================================================================= */
 
-static void session_free(cli_session_t *s) {
+void cli_session_free(cli_session_t *s) {
     size_t i;
     for (i = 0; i < s->env_count; i++) {
         free(s->envs[i].key);
@@ -255,8 +255,73 @@ static bool is_win_drive_abs(const char *p) {
            (p[2] == '\\' || p[2] == '/');
 }
 
-static int normalize_remote_path(const char *base_cwd, const char *rel_or_abs,
-                                 char *out, size_t out_cap) {
+static bool is_win_drive_rel(const char *p) {
+    return p != NULL && isalpha((unsigned char) p[0]) && p[1] == ':' &&
+           p[2] != '\\' && p[2] != '/';
+}
+
+static bool is_dot_or_dotdot(const char *s, size_t len) {
+    return (len == 1u && s[0] == '.') || (len == 2u && s[0] == '.' && s[1] == '.');
+}
+
+/* Parses a Windows UNC prefix "\\server\share" and outputs server, share, and remainder. */
+static bool parse_unc_prefix(const char *p,
+                             const char **out_srv, size_t *out_srv_len,
+                             const char **out_shr, size_t *out_shr_len,
+                             const char **out_rest) {
+    const char *s1;
+    const char *e1;
+    const char *s2;
+    const char *e2;
+    size_t l1;
+    size_t l2;
+
+    if (p == NULL || p[0] != '\\' || p[1] != '\\') {
+        return false;
+    }
+    s1 = p + 2;
+    if (*s1 == '\\' || *s1 == '/' || *s1 == '\0') {
+        return false;
+    }
+    e1 = s1;
+    while (*e1 != '\0' && *e1 != '\\' && *e1 != '/') {
+        e1++;
+    }
+    if (*e1 == '\0') {
+        return false;
+    }
+    s2 = e1;
+    while (*s2 == '\\' || *s2 == '/') {
+        s2++;
+    }
+    if (*s2 == '\0') {
+        return false;
+    }
+    e2 = s2;
+    while (*e2 != '\0' && *e2 != '\\' && *e2 != '/') {
+        e2++;
+    }
+    l1 = (size_t) (e1 - s1);
+    l2 = (size_t) (e2 - s2);
+    if (l1 == 0u || l2 == 0u || is_dot_or_dotdot(s1, l1) || is_dot_or_dotdot(s2, l2)) {
+        return false;
+    }
+    if (out_srv != NULL) *out_srv = s1;
+    if (out_srv_len != NULL) *out_srv_len = l1;
+    if (out_shr != NULL) *out_shr = s2;
+    if (out_shr_len != NULL) *out_shr_len = l2;
+    if (out_rest != NULL) *out_rest = e2;
+    return true;
+}
+
+int cli_session_normalize_remote_path(const char *base_cwd, const char *rel_or_abs,
+                                      char *out, size_t out_cap) {
+    typedef enum {
+        PATH_MODE_POSIX = 0,
+        PATH_MODE_WIN_DRIVE_ABS,
+        PATH_MODE_WIN_DRIVE_REL,
+        PATH_MODE_WIN_UNC,
+    } path_mode_t;
     typedef struct {
         const char *ptr;
         size_t      len;
@@ -268,61 +333,143 @@ static int normalize_remote_path(const char *base_cwd, const char *rel_or_abs,
     size_t p_idx;
     size_t pos = 0u;
     size_t i;
-    bool is_win_drive = false;
+    path_mode_t mode = PATH_MODE_POSIX;
     char drive_letter = '\0';
-    char sep = '/';
+    const char *unc_srv = NULL;
+    size_t unc_srv_len = 0u;
+    const char *unc_shr = NULL;
+    size_t unc_shr_len = 0u;
+    const char *unc_rest = NULL;
+    const char *base_unc_srv = NULL;
+    size_t base_unc_srv_len = 0u;
+    const char *base_unc_shr = NULL;
+    size_t base_unc_shr_len = 0u;
+    const char *base_unc_rest = NULL;
+    bool base_is_drive;
+    bool base_is_unc;
+    bool is_win;
+    char sep;
 
     if (rel_or_abs == NULL || rel_or_abs[0] == '\0' || out == NULL || out_cap < 4u) {
         return -1;
     }
+
+    base_is_drive = is_win_drive_abs(base_cwd);
+    base_is_unc = parse_unc_prefix(base_cwd, &base_unc_srv, &base_unc_srv_len,
+                                   &base_unc_shr, &base_unc_shr_len, &base_unc_rest);
+
     if (is_win_drive_abs(rel_or_abs)) {
-        is_win_drive = true;
+        mode = PATH_MODE_WIN_DRIVE_ABS;
         drive_letter = (char) toupper((unsigned char) rel_or_abs[0]);
-        sep = '\\';
         parts[0] = rel_or_abs + 2;
         num_parts = 1u;
-    } else if (rel_or_abs[0] == '/' || (rel_or_abs[0] == '\\' && is_win_drive_abs(base_cwd))) {
-        if (is_win_drive_abs(base_cwd)) {
-            is_win_drive = true;
-            drive_letter = (char) toupper((unsigned char) base_cwd[0]);
-            sep = '\\';
+    } else if (rel_or_abs[0] == '\\' && rel_or_abs[1] == '\\') {
+        if (!parse_unc_prefix(rel_or_abs, &unc_srv, &unc_srv_len,
+                              &unc_shr, &unc_shr_len, &unc_rest)) {
+            return -1;
         }
+        mode = PATH_MODE_WIN_UNC;
+        parts[0] = unc_rest;
+        num_parts = 1u;
+    } else if (base_is_drive) {
+        char base_drive = (char) toupper((unsigned char) base_cwd[0]);
+        if (is_win_drive_rel(rel_or_abs)) {
+            char target_drive = (char) toupper((unsigned char) rel_or_abs[0]);
+            drive_letter = target_drive;
+            if (target_drive == base_drive) {
+                /* Same-drive relative path resolves against base_cwd */
+                mode = PATH_MODE_WIN_DRIVE_ABS;
+                parts[0] = base_cwd + 2;
+                parts[1] = rel_or_abs + 2;
+                num_parts = 2u;
+            } else {
+                /* Different-drive relative path preserves drive-relative semantics */
+                mode = PATH_MODE_WIN_DRIVE_REL;
+                parts[0] = rel_or_abs + 2;
+                num_parts = 1u;
+            }
+        } else if (rel_or_abs[0] == '/' || rel_or_abs[0] == '\\') {
+            mode = PATH_MODE_WIN_DRIVE_ABS;
+            drive_letter = base_drive;
+            parts[0] = rel_or_abs;
+            num_parts = 1u;
+        } else {
+            mode = PATH_MODE_WIN_DRIVE_ABS;
+            drive_letter = base_drive;
+            parts[0] = base_cwd + 2;
+            parts[1] = rel_or_abs;
+            num_parts = 2u;
+        }
+    } else if (base_is_unc) {
+        if (is_win_drive_rel(rel_or_abs)) {
+            mode = PATH_MODE_WIN_DRIVE_REL;
+            drive_letter = (char) toupper((unsigned char) rel_or_abs[0]);
+            parts[0] = rel_or_abs + 2;
+            num_parts = 1u;
+        } else if (rel_or_abs[0] == '/' || rel_or_abs[0] == '\\') {
+            mode = PATH_MODE_WIN_UNC;
+            unc_srv = base_unc_srv;
+            unc_srv_len = base_unc_srv_len;
+            unc_shr = base_unc_shr;
+            unc_shr_len = base_unc_shr_len;
+            parts[0] = rel_or_abs;
+            num_parts = 1u;
+        } else {
+            mode = PATH_MODE_WIN_UNC;
+            unc_srv = base_unc_srv;
+            unc_srv_len = base_unc_srv_len;
+            unc_shr = base_unc_shr;
+            unc_shr_len = base_unc_shr_len;
+            parts[0] = base_unc_rest;
+            parts[1] = rel_or_abs;
+            num_parts = 2u;
+        }
+    } else if (rel_or_abs[0] == '/') {
+        mode = PATH_MODE_POSIX;
         parts[0] = rel_or_abs;
         num_parts = 1u;
-    } else if (is_win_drive_abs(base_cwd)) {
-        is_win_drive = true;
-        drive_letter = (char) toupper((unsigned char) base_cwd[0]);
-        sep = '\\';
-        parts[0] = base_cwd + 2;
-        parts[1] = rel_or_abs;
-        num_parts = 2u;
     } else {
+        mode = PATH_MODE_POSIX;
         parts[0] = (base_cwd != NULL && base_cwd[0] != '\0') ? base_cwd : "/";
         parts[1] = rel_or_abs;
         num_parts = 2u;
     }
+
+    is_win = (mode != PATH_MODE_POSIX);
+    sep = is_win ? '\\' : '/';
 
     for (p_idx = 0; p_idx < num_parts; p_idx++) {
         const char *p = parts[p_idx];
         while (*p != '\0') {
             const char *end;
             size_t slen;
-            while (*p == '/' || (is_win_drive && *p == '\\')) {
+            while (*p == '/' || (is_win && *p == '\\')) {
                 p++;
             }
             if (*p == '\0') {
                 break;
             }
             end = p;
-            while (*end != '\0' && *end != '/' && (!is_win_drive || *end != '\\')) {
+            while (*end != '\0' && *end != '/' && (!is_win || *end != '\\')) {
                 end++;
             }
             slen = (size_t) (end - p);
             if (slen == 1u && p[0] == '.') {
                 /* skip */
             } else if (slen == 2u && p[0] == '.' && p[1] == '.') {
-                if (depth > 0u) {
+                if (depth > 0u &&
+                    !(mode == PATH_MODE_WIN_DRIVE_REL &&
+                      stack[depth - 1u].len == 2u &&
+                      stack[depth - 1u].ptr[0] == '.' &&
+                      stack[depth - 1u].ptr[1] == '.')) {
                     depth--;
+                } else if (mode == PATH_MODE_WIN_DRIVE_REL) {
+                    if (depth >= 256u) {
+                        return -1;
+                    }
+                    stack[depth].ptr = p;
+                    stack[depth].len = slen;
+                    depth++;
                 }
             } else {
                 if (depth >= 256u) {
@@ -336,20 +483,38 @@ static int normalize_remote_path(const char *base_cwd, const char *rel_or_abs,
         }
     }
 
-    if (is_win_drive) {
+    if (mode == PATH_MODE_WIN_DRIVE_ABS || mode == PATH_MODE_WIN_DRIVE_REL) {
         out[pos++] = drive_letter;
         out[pos++] = ':';
+    } else if (mode == PATH_MODE_WIN_UNC) {
+        if (out_cap - 3u <= unc_srv_len || out_cap - 3u - unc_srv_len <= unc_shr_len) {
+            return -1;
+        }
+        out[pos++] = '\\';
+        out[pos++] = '\\';
+        memcpy(out + pos, unc_srv, unc_srv_len);
+        pos += unc_srv_len;
+        out[pos++] = '\\';
+        memcpy(out + pos, unc_shr, unc_shr_len);
+        pos += unc_shr_len;
     }
+
     if (depth == 0u) {
-        out[pos++] = sep;
+        if (mode == PATH_MODE_POSIX || mode == PATH_MODE_WIN_DRIVE_ABS) {
+            out[pos++] = sep;
+        }
         out[pos] = '\0';
         return 0;
     }
     for (i = 0; i < depth; i++) {
-        if (pos + 1u + stack[i].len >= out_cap) {
+        bool need_sep = !(mode == PATH_MODE_WIN_DRIVE_REL && i == 0u);
+        size_t sep_len = need_sep ? 1u : 0u;
+        if (sep_len >= out_cap - pos || stack[i].len >= out_cap - pos - sep_len) {
             return -1;
         }
-        out[pos++] = sep;
+        if (need_sep) {
+            out[pos++] = sep;
+        }
         memcpy(out + pos, stack[i].ptr, stack[i].len);
         pos += stack[i].len;
     }
@@ -361,9 +526,14 @@ static int normalize_remote_path(const char *base_cwd, const char *rel_or_abs,
  * Built-in command parsers
  * ========================================================================= */
 
-static bool has_unquoted_shell_ops(const char *s) {
+bool cli_session_has_unquoted_shell_ops(const char *s) {
     char quote = '\0';
+    bool at_tilde_pos = true;
     size_t i;
+
+    if (s == NULL) {
+        return false;
+    }
     for (i = 0; s[i] != '\0'; i++) {
         char c = s[i];
         if (quote != '\0') {
@@ -380,13 +550,25 @@ static bool has_unquoted_shell_ops(const char *s) {
                 if (i == 0u || isspace((unsigned char) s[i - 1u])) {
                     break;
                 }
+                at_tilde_pos = false;
             } else if (c == '\'' || c == '"') {
                 quote = c;
-            } else if (c == '\\' && s[i + 1u] != '\0') {
+                at_tilde_pos = false;
+            } else if (c == '\\') {
+                /* Trailing unescaped backslash requires remote shell handling */
+                if (s[i + 1u] == '\0') {
+                    return true;
+                }
                 i++;
+                at_tilde_pos = false;
+            } else if (c == '~' && at_tilde_pos) {
+                /* Unquoted tilde at word start or after '=' / ':' expands remotely */
+                return true;
             } else if (c == ';' || c == '|' || c == '&' || c == '`' || c == '$' ||
                        c == '<' || c == '>' || c == '(' || c == ')') {
                 return true;
+            } else {
+                at_tilde_pos = (isspace((unsigned char) c) || c == '=' || c == ':');
             }
         }
     }
@@ -477,7 +659,7 @@ static int tokenize_args(const char *s, bool stop_at_comment,
     return argc;
 }
 
-static bool try_handle_export(cli_session_t *s, const char *line, int *out_ec) {
+bool cli_session_try_handle_export(cli_session_t *s, const char *line, int *out_ec) {
     const char *rest;
     char tok_buf[4096];
     char *toks[32];
@@ -492,7 +674,7 @@ static bool try_handle_export(cli_session_t *s, const char *line, int *out_ec) {
     while (*rest == ' ' || *rest == '\t') {
         rest++;
     }
-    if (*rest == '\0' || *rest == '#' || has_unquoted_shell_ops(rest)) {
+    if (*rest == '\0' || *rest == '#' || cli_session_has_unquoted_shell_ops(rest)) {
         return false;
     }
 
@@ -544,7 +726,7 @@ static bool try_handle_export(cli_session_t *s, const char *line, int *out_ec) {
     return true;
 }
 
-static bool try_handle_unset(cli_session_t *s, const char *line, int *out_ec) {
+bool cli_session_try_handle_unset(cli_session_t *s, const char *line, int *out_ec) {
     const char *rest;
     char tok_buf[2048];
     char *toks[32];
@@ -559,7 +741,7 @@ static bool try_handle_unset(cli_session_t *s, const char *line, int *out_ec) {
     while (*rest == ' ' || *rest == '\t') {
         rest++;
     }
-    if (*rest == '\0' || *rest == '#' || has_unquoted_shell_ops(rest)) {
+    if (*rest == '\0' || *rest == '#' || cli_session_has_unquoted_shell_ops(rest)) {
         return false;
     }
 
@@ -647,7 +829,7 @@ static bool try_handle_file_builtin(cli_client_t *cli, cli_session_t *s,
             *out_ec = 2;
             return true;
         }
-        if (normalize_remote_path(s->cwd, remote_p, resolved_remote, sizeof(resolved_remote)) != 0) {
+        if (cli_session_normalize_remote_path(s->cwd, remote_p, resolved_remote, sizeof(resolved_remote)) != 0) {
             cli_printf_stderr("error: invalid remote path '%s'\n", remote_p);
             *out_ec = 1;
             return true;
@@ -704,7 +886,7 @@ static bool try_handle_file_builtin(cli_client_t *cli, cli_session_t *s,
             *out_ec = 2;
             return true;
         }
-        if (normalize_remote_path(s->cwd, remote_p, resolved_remote, sizeof(resolved_remote)) != 0) {
+        if (cli_session_normalize_remote_path(s->cwd, remote_p, resolved_remote, sizeof(resolved_remote)) != 0) {
             cli_printf_stderr("error: invalid remote path '%s'\n", remote_p);
             *out_ec = 1;
             return true;
@@ -1251,8 +1433,8 @@ int cli_session_run(cli_client_t *cli, const cli_args_t *args,
             free(raw_line);
             break;
         }
-        if (try_handle_export(&sess, line, &last_exit_code) ||
-            try_handle_unset(&sess, line, &last_exit_code) ||
+        if (cli_session_try_handle_export(&sess, line, &last_exit_code) ||
+            cli_session_try_handle_unset(&sess, line, &last_exit_code) ||
             try_handle_file_builtin(cli, &sess, line, &last_exit_code)) {
             free(raw_line);
             continue;
@@ -1367,7 +1549,7 @@ int cli_session_run(cli_client_t *cli, const cli_args_t *args,
         *out_exit_code = last_exit_code;
     }
     line_reader_free(&lr);
-    session_free(&sess);
+    cli_session_free(&sess);
     OPSLET_LOGI("cli/shell", "session ended");
     return CLI_OK;
 }
