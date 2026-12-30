@@ -78,6 +78,28 @@ static bool make_put_sidecar_path(const char *local_path, char *out, size_t cap)
     return n > 0 && (size_t) n < cap;
 }
 
+static bool is_valid_upload_id(const char *s) {
+    size_t len = 0u;
+
+    if (s == NULL || s[0] == '\0' || strcmp(s, "init") == 0) {
+        return false;
+    }
+    for (; s[len] != '\0'; len++) {
+        unsigned char ch;
+        if (len >= 32u) {
+            return false;
+        }
+        ch = (unsigned char) s[len];
+        if (!((ch >= '0' && ch <= '9') ||
+              (ch >= 'a' && ch <= 'z') ||
+              (ch >= 'A' && ch <= 'Z') ||
+              ch == '-' || ch == '_')) {
+            return false;
+        }
+    }
+    return true;
+}
+
 static bool load_put_sidecar(const char *sidecar_path, const char *remote_path,
                              uint64_t size, uint64_t mtime_ms,
                              char out_resume_id[33]) {
@@ -119,7 +141,7 @@ static bool load_put_sidecar(const char *sidecar_path, const char *remote_path,
         return false;
     }
     free(buf);
-    if (sc_rid[0] == '\0' || strcmp(sc_remote, remote_path) != 0 ||
+    if (!is_valid_upload_id(sc_rid) || strcmp(sc_remote, remote_path) != 0 ||
         sc_size != size || sc_mtime != mtime_ms) {
         return false;
     }
@@ -395,16 +417,20 @@ static void http_put_seg_ev_handler(struct mg_connection *c, int ev, void *ev_da
 
 static void http_upload_abort_best_effort(cli_client_t *cli, const char *upload_id) {
     char url[1024];
+    int url_n;
     int st = 0;
     char *body = NULL;
     size_t blen = 0u;
     cli_err_t tmp_err;
 
-    if (upload_id == NULL || upload_id[0] == '\0') {
+    if (!is_valid_upload_id(upload_id)) {
         return;
     }
     memset(&tmp_err, 0, sizeof(tmp_err));
-    snprintf(url, sizeof(url), "%s/v1/file/upload/%s", cli->http_base, upload_id);
+    url_n = snprintf(url, sizeof(url), "%s/v1/file/upload/%s", cli->http_base, upload_id);
+    if (url_n < 0 || (size_t) url_n >= sizeof(url)) {
+        return;
+    }
     (void) http_do_simple(cli, "DELETE", url, NULL, NULL, 0u, 5000u, false,
                           &st, &body, &blen, &tmp_err);
     free(body);
@@ -471,7 +497,15 @@ static int file_put_http(cli_client_t *cli, FILE *fp, const char *local_path,
             return CLI_E_PROTO;
         }
 
-        snprintf(init_url, sizeof(init_url), "%s/v1/file/upload/init", cli->http_base);
+        {
+            int url_n = snprintf(init_url, sizeof(init_url), "%s/v1/file/upload/init",
+                                 cli->http_base);
+            if (url_n < 0 || (size_t) url_n >= sizeof(init_url)) {
+                free(req_body);
+                set_cli_err(err, OPSLET_ERR_BAD_REQUEST, "request URL too long");
+                return CLI_E_PROTO;
+            }
+        }
         rc = http_do_simple(cli, "POST", init_url, "application/json", req_body, req_len,
                             cli->timeout_ms, true, &status, &resp_body, &resp_len, err);
         free(req_body);
@@ -516,6 +550,11 @@ static int file_put_http(cli_client_t *cli, FILE *fp, const char *local_path,
             upload_id[0] == '\0') {
             free(resp_body);
             set_cli_err(err, OPSLET_ERR_INTERNAL_ERROR, "missing upload_id in init response");
+            return CLI_E_PROTO;
+        }
+        if (!is_valid_upload_id(upload_id)) {
+            free(resp_body);
+            set_cli_err(err, OPSLET_ERR_BAD_REQUEST, "invalid upload_id in init response");
             return CLI_E_PROTO;
         }
         (void) opslet_json_get_u64(resp_body, resp_len, "offset", &offset);
@@ -569,8 +608,18 @@ static int file_put_http(cli_client_t *cli, FILE *fp, const char *local_path,
             }
         }
 
-        snprintf(seg_url, sizeof(seg_url), "%s/v1/file/upload/%s?offset=%llu",
-                 cli->http_base, upload_id, (unsigned long long) offset);
+        {
+            int url_n = snprintf(seg_url, sizeof(seg_url), "%s/v1/file/upload/%s?offset=%llu",
+                                 cli->http_base, upload_id, (unsigned long long) offset);
+            if (url_n < 0 || (size_t) url_n >= sizeof(seg_url)) {
+                free(io_buf);
+                if (!resume) {
+                    http_upload_abort_best_effort(cli, upload_id);
+                }
+                set_cli_err(err, OPSLET_ERR_BAD_REQUEST, "request URL too long");
+                return CLI_E_PROTO;
+            }
+        }
 
         while (attempt < CLI_HTTP_SEG_MAX_RETRIES) {
             http_put_seg_ctx_t ctx;
@@ -855,8 +904,15 @@ static int file_put_http(cli_client_t *cli, FILE *fp, const char *local_path,
     {
         char commit_url[1024];
         char commit_body[160];
-        snprintf(commit_url, sizeof(commit_url), "%s/v1/file/upload/%s/commit",
-                 cli->http_base, upload_id);
+        int url_n = snprintf(commit_url, sizeof(commit_url), "%s/v1/file/upload/%s/commit",
+                             cli->http_base, upload_id);
+        if (url_n < 0 || (size_t) url_n >= sizeof(commit_url)) {
+            if (!resume) {
+                http_upload_abort_best_effort(cli, upload_id);
+            }
+            set_cli_err(err, OPSLET_ERR_BAD_REQUEST, "request URL too long");
+            return CLI_E_PROTO;
+        }
         snprintf(commit_body, sizeof(commit_body),
                  "{\"size\":%llu,\"mtime_ms\":%llu}",
                  (unsigned long long) file_size, (unsigned long long) file_mtime_ms);
