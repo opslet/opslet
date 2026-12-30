@@ -562,6 +562,117 @@ int opslet_jbuf_append_json_cstr(opslet_jbuf_t *jb, const char *s) {
     return opslet_jbuf_append_json_str(jb, s, strlen(s));
 }
 
+int opslet_jbuf_append_json_sanitized_bytes(opslet_jbuf_t *jb,
+                                            const char *src, size_t len) {
+    static const char hex_lut[] = "0123456789abcdef";
+    static const char utf8_repl[] = "\xEF\xBF\xBD";
+    const uint8_t *p = (const uint8_t *) src;
+    size_t i = 0u;
+
+    if (jb == NULL) {
+        return OPSLET_E_INVAL;
+    }
+    if (jb->err != OPSLET_OK) {
+        return jb->err;
+    }
+    if (src == NULL && len > 0u) {
+        jb->err = OPSLET_E_INVAL;
+        return jb->err;
+    }
+
+    if (opslet_jbuf_append_char(jb, '"') != OPSLET_OK) {
+        return jb->err;
+    }
+    if (len == 0u) {
+        return opslet_jbuf_append_char(jb, '"');
+    }
+
+    while (i < len) {
+        size_t span_start = i;
+        while (i < len) {
+            uint8_t b0 = p[i];
+            if (b0 >= 0x20u && b0 < 0x80u && b0 != (uint8_t) '"' && b0 != (uint8_t) '\\') {
+                i++;
+                continue;
+            }
+            if (b0 >= 0xC2u && b0 <= 0xDFu) {
+                if (i + 1u < len && (p[i + 1u] & 0xC0u) == 0x80u) {
+                    i += 2u;
+                    continue;
+                }
+            } else if (b0 >= 0xE0u && b0 <= 0xEFu) {
+                if (i + 2u < len &&
+                    (p[i + 1u] & 0xC0u) == 0x80u &&
+                    (p[i + 2u] & 0xC0u) == 0x80u) {
+                    uint8_t b1 = p[i + 1u];
+                    if ((b0 == 0xE0u && b1 >= 0xA0u) ||
+                        (b0 == 0xEDu && b1 <= 0x9Fu) ||
+                        (b0 != 0xE0u && b0 != 0xEDu)) {
+                        i += 3u;
+                        continue;
+                    }
+                }
+            } else if (b0 >= 0xF0u && b0 <= 0xF4u) {
+                if (i + 3u < len &&
+                    (p[i + 1u] & 0xC0u) == 0x80u &&
+                    (p[i + 2u] & 0xC0u) == 0x80u &&
+                    (p[i + 3u] & 0xC0u) == 0x80u) {
+                    uint8_t b1 = p[i + 1u];
+                    if ((b0 == 0xF0u && b1 >= 0x90u) ||
+                        (b0 == 0xF4u && b1 <= 0x8Fu) ||
+                        (b0 >= 0xF1u && b0 <= 0xF3u)) {
+                        i += 4u;
+                        continue;
+                    }
+                }
+            }
+            break;
+        }
+
+        if (i > span_start) {
+            if (opslet_jbuf_append_raw(jb, src + span_start, i - span_start) != OPSLET_OK) {
+                return jb->err;
+            }
+        }
+        if (i >= len) {
+            break;
+        }
+
+        {
+            uint8_t c = p[i++];
+            int rc;
+            switch (c) {
+                case '"':  rc = opslet_jbuf_append_raw(jb, "\\\"", 2u); break;
+                case '\\': rc = opslet_jbuf_append_raw(jb, "\\\\", 2u); break;
+                case '\b': rc = opslet_jbuf_append_raw(jb, "\\b", 2u);  break;
+                case '\f': rc = opslet_jbuf_append_raw(jb, "\\f", 2u);  break;
+                case '\n': rc = opslet_jbuf_append_raw(jb, "\\n", 2u);  break;
+                case '\r': rc = opslet_jbuf_append_raw(jb, "\\r", 2u);  break;
+                case '\t': rc = opslet_jbuf_append_raw(jb, "\\t", 2u);  break;
+                default:
+                    if (c > 0x00u && c < 0x20u) {
+                        char esc[6];
+                        esc[0] = '\\';
+                        esc[1] = 'u';
+                        esc[2] = '0';
+                        esc[3] = '0';
+                        esc[4] = hex_lut[(c >> 4) & 0x0Fu];
+                        esc[5] = hex_lut[c & 0x0Fu];
+                        rc = opslet_jbuf_append_raw(jb, esc, 6u);
+                    } else {
+                        rc = opslet_jbuf_append_raw(jb, utf8_repl, 3u);
+                    }
+                    break;
+            }
+            if (rc != OPSLET_OK) {
+                return rc;
+            }
+        }
+    }
+
+    return opslet_jbuf_append_char(jb, '"');
+}
+
 int opslet_jbuf_append_u64(opslet_jbuf_t *jb, uint64_t v) {
     char tmp[32];
     size_t pos = sizeof(tmp);

@@ -213,6 +213,11 @@ int opslet_jbuf_append_cstr(opslet_jbuf_t *jb, const char *s);
 int opslet_jbuf_append_char(opslet_jbuf_t *jb, char c);
 int opslet_jbuf_append_json_str(opslet_jbuf_t *jb, const char *s, size_t len);
 int opslet_jbuf_append_json_cstr(opslet_jbuf_t *jb, const char *s);
+/* Append arbitrary raw bytes as a valid UTF-8, NUL-free JSON string (with quotes).
+ * Replaces NUL (0x00) and invalid/truncated RFC 3629 UTF-8 byte sequences with
+ * U+FFFD (\xEF\xBF\xBD) while preserving valid UTF-8 and standard JSON escapes. */
+int opslet_jbuf_append_json_sanitized_bytes(opslet_jbuf_t *jb,
+                                            const char *s, size_t len);
 int opslet_jbuf_append_i64(opslet_jbuf_t *jb, int64_t v);
 int opslet_jbuf_append_u64(opslet_jbuf_t *jb, uint64_t v);
 int opslet_jbuf_append_bool(opslet_jbuf_t *jb, bool v);

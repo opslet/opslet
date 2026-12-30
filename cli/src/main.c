@@ -459,11 +459,11 @@ static int cmd_exec(cli_client_t *cli, const cli_args_t *args) {
         (void) opslet_jbuf_append_cstr(&jb, ",\"truncated\":");
         (void) opslet_jbuf_append_bool(&jb, res.truncated);
         (void) opslet_jbuf_append_cstr(&jb, ",\"stdout\":");
-        (void) opslet_jbuf_append_json_str(&jb, io.out_buf.data != NULL ? io.out_buf.data : "",
-                                           io.out_buf.len);
+        (void) opslet_jbuf_append_json_sanitized_bytes(&jb, io.out_buf.data != NULL ? io.out_buf.data : "",
+                                                       io.out_buf.len);
         (void) opslet_jbuf_append_cstr(&jb, ",\"stderr\":");
-        (void) opslet_jbuf_append_json_str(&jb, io.err_buf.data != NULL ? io.err_buf.data : "",
-                                           io.err_buf.len);
+        (void) opslet_jbuf_append_json_sanitized_bytes(&jb, io.err_buf.data != NULL ? io.err_buf.data : "",
+                                                       io.err_buf.len);
         (void) opslet_jbuf_append_cstr(&jb, "}\n");
         jstr = opslet_jbuf_detach(&jb, NULL);
         if (jstr != NULL && !io.out_buf.oom && !io.err_buf.oom) {
@@ -758,7 +758,7 @@ static int cmd_log(cli_client_t *cli, const cli_args_t *args) {
             (void) opslet_jbuf_append_cstr(&jb, "null");
         }
         (void) opslet_jbuf_append_cstr(&jb, ",\"data\":");
-        (void) opslet_jbuf_append_json_str(&jb, accum.data != NULL ? accum.data : "", accum.len);
+        (void) opslet_jbuf_append_json_sanitized_bytes(&jb, accum.data != NULL ? accum.data : "", accum.len);
         (void) opslet_jbuf_append_cstr(&jb, "}\n");
         jstr = opslet_jbuf_detach(&jb, NULL);
         if (jstr != NULL && !accum.oom) {

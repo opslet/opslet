@@ -1061,102 +1061,6 @@ void exec_mgr_handle_status(uint64_t ch_id, const opslet_envelope_t *env) {
     free(data);
 }
 
-/* Append arbitrary raw process bytes as a valid UTF-8, NUL-free JSON string.
- * Replaces NUL (0x00) and invalid/truncated RFC 3629 UTF-8 byte sequences with
- * U+FFFD (\xEF\xBF\xBD) so JSON control envelopes never fail \u0000 validation
- * or trigger WebSocket RFC 6455 close 1007 / strict UTF-8 decoder errors. */
-static int jbuf_append_json_sanitized_bytes(opslet_jbuf_t *jb,
-                                            const char *src, size_t len) {
-    static const char hex_lut[] = "0123456789abcdef";
-    static const char utf8_repl[] = "\xEF\xBF\xBD";
-    const uint8_t *p = (const uint8_t *) src;
-    size_t i = 0u;
-
-    (void) opslet_jbuf_append_char(jb, '"');
-    if (src == NULL || len == 0u) {
-        return opslet_jbuf_append_char(jb, '"');
-    }
-
-    while (i < len) {
-        size_t span_start = i;
-        while (i < len) {
-            uint8_t b0 = p[i];
-            if (b0 >= 0x20u && b0 < 0x80u && b0 != (uint8_t) '"' && b0 != (uint8_t) '\\') {
-                i++;
-                continue;
-            }
-            if (b0 >= 0xC2u && b0 <= 0xDFu) {
-                if (i + 1u < len && (p[i + 1u] & 0xC0u) == 0x80u) {
-                    i += 2u;
-                    continue;
-                }
-            } else if (b0 >= 0xE0u && b0 <= 0xEFu) {
-                if (i + 2u < len &&
-                    (p[i + 1u] & 0xC0u) == 0x80u &&
-                    (p[i + 2u] & 0xC0u) == 0x80u) {
-                    uint8_t b1 = p[i + 1u];
-                    if ((b0 == 0xE0u && b1 >= 0xA0u) ||
-                        (b0 == 0xEDu && b1 <= 0x9Fu) ||
-                        (b0 != 0xE0u && b0 != 0xEDu)) {
-                        i += 3u;
-                        continue;
-                    }
-                }
-            } else if (b0 >= 0xF0u && b0 <= 0xF4u) {
-                if (i + 3u < len &&
-                    (p[i + 1u] & 0xC0u) == 0x80u &&
-                    (p[i + 2u] & 0xC0u) == 0x80u &&
-                    (p[i + 3u] & 0xC0u) == 0x80u) {
-                    uint8_t b1 = p[i + 1u];
-                    if ((b0 == 0xF0u && b1 >= 0x90u) ||
-                        (b0 == 0xF4u && b1 <= 0x8Fu) ||
-                        (b0 >= 0xF1u && b0 <= 0xF3u)) {
-                        i += 4u;
-                        continue;
-                    }
-                }
-            }
-            break;
-        }
-
-        if (i > span_start) {
-            (void) opslet_jbuf_append_raw(jb, src + span_start, i - span_start);
-        }
-        if (i >= len) {
-            break;
-        }
-
-        {
-            uint8_t c = p[i++];
-            switch (c) {
-                case '"':  (void) opslet_jbuf_append_raw(jb, "\\\"", 2u); break;
-                case '\\': (void) opslet_jbuf_append_raw(jb, "\\\\", 2u); break;
-                case '\b': (void) opslet_jbuf_append_raw(jb, "\\b", 2u);  break;
-                case '\f': (void) opslet_jbuf_append_raw(jb, "\\f", 2u);  break;
-                case '\n': (void) opslet_jbuf_append_raw(jb, "\\n", 2u);  break;
-                case '\r': (void) opslet_jbuf_append_raw(jb, "\\r", 2u);  break;
-                case '\t': (void) opslet_jbuf_append_raw(jb, "\\t", 2u);  break;
-                default:
-                    if (c > 0x00u && c < 0x20u) {
-                        char esc[6];
-                        esc[0] = '\\';
-                        esc[1] = 'u';
-                        esc[2] = '0';
-                        esc[3] = '0';
-                        esc[4] = hex_lut[(c >> 4) & 0x0Fu];
-                        esc[5] = hex_lut[c & 0x0Fu];
-                        (void) opslet_jbuf_append_raw(jb, esc, 6u);
-                    } else {
-                        (void) opslet_jbuf_append_raw(jb, utf8_repl, 3u);
-                    }
-                    break;
-            }
-        }
-    }
-
-    return opslet_jbuf_append_char(jb, '"');
-}
-
 static char *build_log_data_json(const exec_task_t *t, uint64_t offset, uint32_t limit) {
     opslet_jbuf_t jb;
     uint64_t eff_offset = offset;
@@ -1214,7 +1118,7 @@ static char *build_log_data_json(const exec_task_t *t, uint64_t offset, uint32_t
     }
     (void) opslet_jbuf_append_cstr(&jb, ",\"data\":");
     if (avail > 0u && t->log_buf != NULL) {
-        (void) jbuf_append_json_sanitized_bytes(&jb, t->log_buf + start_idx, (size_t) avail);
+        (void) opslet_jbuf_append_json_sanitized_bytes(&jb, t->log_buf + start_idx, (size_t) avail);
     } else {
         (void) opslet_jbuf_append_cstr(&jb, "\"\"");
     }
@@ -1431,13 +1335,13 @@ void exec_mgr_on_wakeup(const wakeup_event_t *ev) {
                 (void) opslet_jbuf_append_json_cstr(&jb, t->reason);
                 (void) opslet_jbuf_append_cstr(&jb, ",\"stdout\":");
                 if (t->stdout_buf != NULL && t->stdout_len > 0u) {
-                    (void) jbuf_append_json_sanitized_bytes(&jb, t->stdout_buf, t->stdout_len);
+                    (void) opslet_jbuf_append_json_sanitized_bytes(&jb, t->stdout_buf, t->stdout_len);
                 } else {
                     (void) opslet_jbuf_append_cstr(&jb, "\"\"");
                 }
                 (void) opslet_jbuf_append_cstr(&jb, ",\"stderr\":");
                 if (t->stderr_buf != NULL && t->stderr_len > 0u) {
-                    (void) jbuf_append_json_sanitized_bytes(&jb, t->stderr_buf, t->stderr_len);
+                    (void) opslet_jbuf_append_json_sanitized_bytes(&jb, t->stderr_buf, t->stderr_len);
                 } else {
                     (void) opslet_jbuf_append_cstr(&jb, "\"\"");
                 }

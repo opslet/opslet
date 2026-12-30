@@ -282,6 +282,84 @@ static void test_json_escaping_and_jbuf(void) {
     CHECK(s == NULL && slen == 0u);
 }
 
+static void test_json_sanitized_bytes(void) {
+    opslet_jbuf_t jb;
+    char *s = NULL;
+    size_t slen = 0u;
+    char parsed[128];
+
+    /* Valid 1/2/3/4-byte UTF-8, DEL (0x7F), and JSON escapes preserved */
+    {
+        const char valid[] = "A\xC3\xA9\xE4\xB8\xAD\xF0\x9F\x98\x80\x7F\"\\\b\f\n\r\t\x01\x1F";
+        opslet_jbuf_init(&jb);
+        CHECK_INT_EQ(opslet_jbuf_append_cstr(&jb, "{\"v\":"), OPSLET_OK);
+        CHECK_INT_EQ(opslet_jbuf_append_json_sanitized_bytes(&jb, valid, sizeof(valid) - 1u),
+                     OPSLET_OK);
+        CHECK_INT_EQ(opslet_jbuf_append_char(&jb, '}'), OPSLET_OK);
+        s = opslet_jbuf_detach(&jb, &slen);
+        CHECK(s != NULL);
+        if (s != NULL) {
+            CHECK(strcmp(s, "{\"v\":\"A\xC3\xA9\xE4\xB8\xAD\xF0\x9F\x98\x80\x7F\\\"\\\\\\b\\f\\n\\r\\t\\u0001\\u001f\"}") == 0);
+            CHECK_INT_EQ(opslet_json_get_str(s, slen, "v", parsed, sizeof(parsed)), OPSLET_OK);
+            CHECK(strcmp(parsed, valid) == 0);
+            free(s);
+        }
+    }
+
+    /* NUL (0x00), truncated UTF-8, invalid bytes, overlongs, surrogates, >U+10FFFF -> U+FFFD */
+    {
+        const unsigned char dirty[] = {
+            'a', 0x00u, 'b',                  /* NUL */
+            0xE4u, 0xB8u,                     /* truncated 3-byte UTF-8 */
+            0xFFu, 0x80u,                     /* invalid standalone bytes */
+            0xC0u, 0xAFu,                     /* overlong 2-byte */
+            0xE0u, 0x80u, 0xAFu,              /* overlong 3-byte */
+            0xEDu, 0xA0u, 0x80u,              /* UTF-16 surrogate U+D800 */
+            0xF0u, 0x80u, 0x80u, 0xAFu,       /* overlong 4-byte */
+            0xF4u, 0x90u, 0x80u, 0x80u,       /* > U+10FFFF */
+            'Z'
+        };
+        /* Expected: 'a' + 1 FFFD + 'b' + 20 FFFDs + 'Z' */
+        opslet_jbuf_init(&jb);
+        CHECK_INT_EQ(opslet_jbuf_append_cstr(&jb, "{\"v\":"), OPSLET_OK);
+        CHECK_INT_EQ(opslet_jbuf_append_json_sanitized_bytes(&jb, (const char *) dirty, sizeof(dirty)),
+                     OPSLET_OK);
+        CHECK_INT_EQ(opslet_jbuf_append_char(&jb, '}'), OPSLET_OK);
+        s = opslet_jbuf_detach(&jb, &slen);
+        CHECK(s != NULL);
+        if (s != NULL) {
+            CHECK(strstr(s, "\\u0000") == NULL);
+            CHECK_INT_EQ(opslet_json_get_str(s, slen, "v", parsed, sizeof(parsed)), OPSLET_OK);
+            CHECK(strcmp(parsed,
+                         "a\xEF\xBF\xBD" "b"
+                         "\xEF\xBF\xBD\xEF\xBF\xBD"
+                         "\xEF\xBF\xBD\xEF\xBF\xBD"
+                         "\xEF\xBF\xBD\xEF\xBF\xBD"
+                         "\xEF\xBF\xBD\xEF\xBF\xBD\xEF\xBF\xBD"
+                         "\xEF\xBF\xBD\xEF\xBF\xBD\xEF\xBF\xBD"
+                         "\xEF\xBF\xBD\xEF\xBF\xBD\xEF\xBF\xBD\xEF\xBF\xBD"
+                         "\xEF\xBF\xBD\xEF\xBF\xBD\xEF\xBF\xBD\xEF\xBF\xBD"
+                         "Z") == 0);
+            free(s);
+        }
+    }
+
+    /* Empty, NULL, and sticky error handling */
+    opslet_jbuf_init(&jb);
+    CHECK_INT_EQ(opslet_jbuf_append_json_sanitized_bytes(&jb, NULL, 0u), OPSLET_OK);
+    s = opslet_jbuf_detach(&jb, &slen);
+    CHECK(s != NULL && strcmp(s, "\"\"") == 0 && slen == 2u);
+    free(s);
+
+    CHECK_INT_EQ(opslet_jbuf_append_json_sanitized_bytes(NULL, "x", 1u), OPSLET_E_INVAL);
+
+    opslet_jbuf_init(&jb);
+    CHECK_INT_EQ(opslet_jbuf_append_json_sanitized_bytes(&jb, NULL, 1u), OPSLET_E_INVAL);
+    CHECK_INT_EQ(opslet_jbuf_append_json_sanitized_bytes(&jb, "ok", 2u), OPSLET_E_INVAL);
+    s = opslet_jbuf_detach(&jb, &slen);
+    CHECK(s == NULL && slen == 0u);
+}
+
 typedef struct {
     int count;
     char keys[4][16];
@@ -625,6 +703,7 @@ int main(void) {
     test_err_names_and_validators();
     test_binary_frame_codec();
     test_json_escaping_and_jbuf();
+    test_json_sanitized_bytes();
     test_json_scanner_and_getters();
     test_envelope_codec();
     test_token_equal();
