@@ -92,10 +92,6 @@ void dispatcher_shutdown(void) {
     memset(&g_disp, 0, sizeof(g_disp));
 }
 
-void dispatcher_reset_nonce_cache(void) {
-    opslet_sec_nonce_cache_init(&g_disp.http_nonce_cache);
-}
-
 void dispatcher_set_reload_callbacks(dispatcher_reload_req_cb on_reload,
                                      dispatcher_reload_confirm_cb on_confirm) {
     g_disp.on_reload_req = on_reload;
@@ -350,6 +346,9 @@ opslet_sec_http_rc_t dispatcher_verify_http_req(const struct mg_http_message *hm
     struct mg_str *h_sha;
     char body_sha[65];
     const char *body_sha_ptr = NULL;
+    size_t token_len;
+    char scope_key[7u + 64u + 1u];
+    opslet_sec_http_rc_t rc;
 
     if (out_ctx != NULL) {
         memset(out_ctx, 0, sizeof(*out_ctx));
@@ -375,8 +374,12 @@ opslet_sec_http_rc_t dispatcher_verify_http_req(const struct mg_http_message *hm
         }
     }
 
-    return opslet_sec_http_verify_req_ex(
-        g_disp.cfg->token, strlen(g_disp.cfg->token),
+    token_len = strlen(g_disp.cfg->token);
+    memcpy(scope_key, "direct:", 7u);
+    opslet_sec_sha256_hex(g_disp.cfg->token, token_len, scope_key + 7u);
+
+    rc = opslet_sec_http_verify_req_ex(
+        g_disp.cfg->token, token_len,
         g_disp.cfg->encrypt,
         hm->method.buf, hm->method.len,
         hm->uri.buf, hm->uri.len,
@@ -390,8 +393,10 @@ opslet_sec_http_rc_t dispatcher_verify_http_req(const struct mg_http_message *hm
         pal_wall_time_ms(),
         pal_time_ms(),
         &g_disp.http_nonce_cache,
-        "direct",
+        scope_key,
         out_ctx);
+    opslet_sec_wipe(scope_key, sizeof(scope_key));
+    return rc;
 }
 
 int dispatcher_sign_http_resp_ex(int http_status,
@@ -863,6 +868,10 @@ void dispatcher_handle_ctrl(uint64_t ch_id, const char *json, size_t len) {
             opslet_envelope_free(&env);
             return;
         }
+        if (g_disp.draining) {
+            opslet_envelope_free(&env);
+            return;
+        }
         if (strcmp(env.op, "file.abort") == 0) {
 #if OPSLET_ENABLE_FILE_XFER
             file_xfer_handle_abort(ch_id, &env, false);
@@ -979,6 +988,10 @@ void dispatcher_handle_ctrl(uint64_t ch_id, const char *json, size_t len) {
 /* Route a 16B+payload binary stream frame (stdin, file chunk, or file ack). */
 void dispatcher_handle_frame(uint64_t ch_id, const uint8_t *buf, size_t len) {
     opslet_frame_view_t frame;
+
+    if (g_disp.draining) {
+        return;
+    }
 
     if (opslet_frame_decode_one(buf, len, &frame) != OPSLET_OK) {
         return;

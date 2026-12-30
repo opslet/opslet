@@ -54,7 +54,6 @@ void dispatcher_set_reload_status(uint64_t reload_count,
 void dispatcher_set_draining(bool draining);
 void dispatcher_set_draining_reason(bool draining, const char *reason);
 const char *dispatcher_draining_reason(void);
-void dispatcher_reset_nonce_cache(void);
 
 /* Complete a deferred sys.restart request on the main thread: marks HTTP close,
  * sends resp ok, begins transport drain, and freezes ingress. */

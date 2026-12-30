@@ -1219,7 +1219,6 @@ static int agent_run_core(int argc, char **argv,
         }
 
         if (g_rl.reload_requested && g_rl.has_pending) {
-            bool token_same = (strcmp(g_rl.active_cfg.token, g_rl.pending_cfg.token) == 0);
             uint32_t confirm_sec = g_rl.pending_confirm_timeout_sec;
 
             g_rl.draining = false;
@@ -1242,14 +1241,12 @@ static int agent_run_core(int argc, char **argv,
 
             opslet_log_set_level(g_rl.active_cfg.log_level);
 
-            /* Preserve existing HTTP anti-replay cache during init so immediate
-             * rollback on runtime_start() failure keeps the old token's cache intact. */
+            /* Preserve the HTTP anti-replay cache across reloads and rollbacks;
+             * entries are scoped by token digest so rotated tokens stay isolated
+             * without reopening replay windows on rollback or token switch-back. */
             if (runtime_start(&rt, &g_rl.active_cfg, &g_rl.active_tls, true, true, NULL,
                               NULL, 0u) == 0) {
                 char trans_buf[64];
-                if (!token_same) {
-                    dispatcher_reset_nonce_cache();
-                }
                 g_rl.reload_count++;
                 if (confirm_sec > 0u) {
                     g_rl.pending_confirm = true;
@@ -1317,8 +1314,6 @@ static int agent_run_core(int argc, char **argv,
         }
 
         if (g_rl.rollback_requested && g_rl.has_rollback) {
-            bool token_same = (strcmp(g_rl.active_cfg.token, g_rl.rollback_cfg.token) == 0);
-
             g_rl.rollback_requested = false;
             g_rl.draining = false;
             runtime_teardown(&rt);
@@ -1352,9 +1347,6 @@ static int agent_run_core(int argc, char **argv,
                 }
                 exit_code = 1;
                 break;
-            }
-            if (!token_same) {
-                dispatcher_reset_nonce_cache();
             }
             sync_dispatcher_reload_status();
             OPSLET_LOGW("agent", "rolled back to previous in-memory config");
