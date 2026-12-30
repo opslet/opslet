@@ -192,9 +192,128 @@ static void test_conf_files(void) {
     }
 }
 
+static void test_json_helpers(void) {
+    char err[256];
+    char sbuf[16];
+    uint32_t u32 = 0u;
+    uint64_t u64 = 0ULL;
+    bool bval = false;
+    bool found = false;
+
+    /* found == NULL null-safety across all opslet_conf_json_* helpers */
+    {
+        const char *js =
+            "{\"s\":\"ok\",\"u32\":4294967295,\"u64\":18446744073709551615,"
+            "\"b\":true,\"n\":null}";
+        size_t jlen = strlen(js);
+
+        sbuf[0] = '\0';
+        CHECK_INT_EQ(opslet_conf_json_str(js, jlen, "s", sbuf, sizeof(sbuf),
+                                          NULL, err, sizeof(err)), 0);
+        CHECK(strcmp(sbuf, "ok") == 0);
+
+        CHECK_INT_EQ(opslet_conf_json_u32(js, jlen, "u32", &u32,
+                                          NULL, err, sizeof(err)), 0);
+        CHECK(u32 == 4294967295u);
+
+        CHECK_INT_EQ(opslet_conf_json_u64(js, jlen, "u64", &u64,
+                                          NULL, err, sizeof(err)), 0);
+        CHECK(u64 == 18446744073709551615ULL);
+
+        CHECK_INT_EQ(opslet_conf_json_bool(js, jlen, "b", &bval,
+                                           NULL, err, sizeof(err)), 0);
+        CHECK(bval == true);
+
+        /* Missing and null keys with found == NULL succeed and preserve output */
+        u32 = 77u;
+        u64 = 88ULL;
+        bval = true;
+        snprintf(sbuf, sizeof(sbuf), "%s", "keep");
+        CHECK_INT_EQ(opslet_conf_json_str(js, jlen, "missing", sbuf, sizeof(sbuf),
+                                          NULL, err, sizeof(err)), 0);
+        CHECK(strcmp(sbuf, "keep") == 0);
+        CHECK_INT_EQ(opslet_conf_json_str(js, jlen, "n", sbuf, sizeof(sbuf),
+                                          NULL, err, sizeof(err)), 0);
+        CHECK(strcmp(sbuf, "keep") == 0);
+        CHECK_INT_EQ(opslet_conf_json_u32(js, jlen, "missing", &u32,
+                                          NULL, err, sizeof(err)), 0);
+        CHECK(u32 == 77u);
+        CHECK_INT_EQ(opslet_conf_json_u32(js, jlen, "n", &u32,
+                                          NULL, err, sizeof(err)), 0);
+        CHECK(u32 == 77u);
+        CHECK_INT_EQ(opslet_conf_json_u64(js, jlen, "missing", &u64,
+                                          NULL, err, sizeof(err)), 0);
+        CHECK(u64 == 88ULL);
+        CHECK_INT_EQ(opslet_conf_json_u64(js, jlen, "n", &u64,
+                                          NULL, err, sizeof(err)), 0);
+        CHECK(u64 == 88ULL);
+        CHECK_INT_EQ(opslet_conf_json_bool(js, jlen, "missing", &bval,
+                                           NULL, err, sizeof(err)), 0);
+        CHECK(bval == true);
+        CHECK_INT_EQ(opslet_conf_json_bool(js, jlen, "n", &bval,
+                                           NULL, err, sizeof(err)), 0);
+        CHECK(bval == true);
+
+        /* found != NULL tracks present vs missing/null accurately */
+        found = false;
+        CHECK_INT_EQ(opslet_conf_json_u32(js, jlen, "u32", &u32,
+                                          &found, err, sizeof(err)), 0);
+        CHECK(found == true);
+        CHECK_INT_EQ(opslet_conf_json_u32(js, jlen, "n", &u32,
+                                          &found, err, sizeof(err)), 0);
+        CHECK(found == false);
+        found = true;
+        CHECK_INT_EQ(opslet_conf_json_u64(js, jlen, "missing", &u64,
+                                          &found, err, sizeof(err)), 0);
+        CHECK(found == false);
+    }
+
+    /* opslet_conf_json_u32 / u64 edge cases and error reporting */
+    {
+        const char *js_zero = "{\"a\":0,\"b\":-0,\"c\":42.0}";
+        size_t zlen = strlen(js_zero);
+        u32 = 1u;
+        u64 = 1ULL;
+        CHECK_INT_EQ(opslet_conf_json_u32(js_zero, zlen, "a", &u32,
+                                          &found, err, sizeof(err)), 0);
+        CHECK(found == true && u32 == 0u);
+        CHECK_INT_EQ(opslet_conf_json_u32(js_zero, zlen, "b", &u32,
+                                          &found, err, sizeof(err)), 0);
+        CHECK(found == true && u32 == 0u);
+        CHECK_INT_EQ(opslet_conf_json_u64(js_zero, zlen, "c", &u64,
+                                          &found, err, sizeof(err)), 0);
+        CHECK(found == true && u64 == 42ULL);
+    }
+    {
+        const char *js_bad =
+            "{\"u32_ovf\":4294967296,\"u64_ovf\":18446744073709551616,"
+            "\"neg\":-1,\"frac\":1.5,\"str\":\"123\"}";
+        size_t blen = strlen(js_bad);
+
+        err[0] = '\0';
+        CHECK_INT_EQ(opslet_conf_json_u32(js_bad, blen, "u32_ovf", &u32,
+                                          NULL, err, sizeof(err)), -1);
+        CHECK(err[0] != '\0');
+        CHECK_INT_EQ(opslet_conf_json_u32(js_bad, blen, "neg", &u32,
+                                          NULL, NULL, 0u), -1);
+        CHECK_INT_EQ(opslet_conf_json_u32(js_bad, blen, "str", &u32,
+                                          NULL, err, sizeof(err)), -1);
+        CHECK_INT_EQ(opslet_conf_json_u64(js_bad, blen, "u64_ovf", &u64,
+                                          NULL, err, sizeof(err)), -1);
+        CHECK_INT_EQ(opslet_conf_json_u64(js_bad, blen, "neg", &u64,
+                                          NULL, err, sizeof(err)), -1);
+        CHECK_INT_EQ(opslet_conf_json_u64(js_bad, blen, "frac", &u64,
+                                          NULL, err, sizeof(err)), -1);
+        CHECK_INT_EQ(opslet_conf_json_str("{bad json", 9u, "k", sbuf, sizeof(sbuf),
+                                          NULL, err, sizeof(err)), -1);
+        CHECK(strstr(err, "invalid JSON") != NULL);
+    }
+}
+
 int main(void) {
     test_strict_bool();
     test_conf_files();
+    test_json_helpers();
     if (g_failures != 0) {
         fprintf(stderr, "FAILED: %d/%d checks failed\n", g_failures, g_checks);
         return 1;

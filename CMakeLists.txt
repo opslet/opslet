@@ -48,4 +48,12 @@ if(OPSLET_BUILD_TESTS)
     add_executable(opslet_test_pal_restart tests/test_pal_restart.c)
     target_link_libraries(opslet_test_pal_restart PRIVATE opslet_core opslet_warnings opslet_size_opts)
     add_test(NAME opslet_test_pal_restart COMMAND opslet_test_pal_restart)
+
+    add_executable(opslet_test_protocol tests/test_protocol.c)
+    target_link_libraries(opslet_test_protocol PRIVATE opslet_core opslet_warnings opslet_size_opts)
+    add_test(NAME opslet_test_protocol COMMAND opslet_test_protocol)
+
+    add_executable(opslet_test_http_chunk tests/test_http_chunk.c)
+    target_link_libraries(opslet_test_http_chunk PRIVATE opslet_core opslet_warnings opslet_size_opts)
+    add_test(NAME opslet_test_http_chunk COMMAND opslet_test_http_chunk)
 endif()

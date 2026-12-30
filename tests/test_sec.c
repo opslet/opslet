@@ -1009,12 +1009,481 @@ static void test_aead_session_and_status_and_http_enc(void) {
     }
 }
 
+static void fmt_test_nonce32(uint64_t id, char out[33]) {
+    snprintf(out, 33u, "%016llx%016llx", 0ULL, (unsigned long long) id);
+}
+
+static void test_nonce_cache(void) {
+    opslet_sec_nonce_cache_t *cache =
+        (opslet_sec_nonce_cache_t *) calloc(1u, sizeof(*cache));
+    char nonce[33];
+    size_t i;
+
+    CHECK(cache != NULL);
+    if (cache == NULL) {
+        return;
+    }
+
+    opslet_sec_nonce_cache_init(cache);
+
+    /* Invalid arguments */
+    fmt_test_nonce32(1ULL, nonce);
+    CHECK(!opslet_sec_nonce_cache_check_and_add_at(NULL, "scope-a", nonce,
+                                                   1000ULL, 2000ULL, 100ULL));
+    CHECK(!opslet_sec_nonce_cache_check_and_add_at(cache, "scope-a", NULL,
+                                                   1000ULL, 2000ULL, 100ULL));
+
+    /* Basic insert, same-scope replay rejection, cross-scope isolation, TTL expiry */
+    CHECK(opslet_sec_nonce_cache_check_and_add_at(cache, "scope-a:tok1", nonce,
+                                                  1000ULL, 5000ULL, 100ULL));
+    CHECK(!opslet_sec_nonce_cache_check_and_add_at(cache, "scope-a:tok1", nonce,
+                                                   1000ULL, 5000ULL, 200ULL));
+    CHECK(opslet_sec_nonce_cache_check_and_add_at(cache, "scope-a:tok2", nonce,
+                                                  1000ULL, 5000ULL, 200ULL));
+    /* Expired entry is compacted and can be reused */
+    CHECK(opslet_sec_nonce_cache_check_and_add_at(cache, "scope-a:tok1", nonce,
+                                                  1000ULL, 5000ULL,
+                                                  100ULL + OPSLET_SEC_NONCE_TTL_MS));
+
+    /* Capacity exhaustion, per-scope monotonic floor, and cross-scope floor isolation */
+    opslet_sec_nonce_cache_init(cache);
+    for (i = 0u; i < OPSLET_SEC_NONCE_CACHE_CAP; i++) {
+        fmt_test_nonce32((uint64_t) (i + 1u), nonce);
+        CHECK(opslet_sec_nonce_cache_check_and_add_at(
+                  cache, "scope-a", nonce,
+                  1000ULL + (uint64_t) i, 50000ULL, 1000ULL));
+    }
+    CHECK_U64_EQ(cache->count, (uint64_t) OPSLET_SEC_NONCE_CACHE_CAP);
+
+    /* Same-scope insertion with req_ts <= oldest victim_ts (1000) must fail closed */
+    fmt_test_nonce32(90001ULL, nonce);
+    CHECK(!opslet_sec_nonce_cache_check_and_add_at(
+               cache, "scope-a", nonce, 1000ULL, 50000ULL, 1000ULL));
+
+    /* Same-scope insertion with fresher req_ts evicts oldest (ts=1000) -> floor=1001 */
+    fmt_test_nonce32(90002ULL, nonce);
+    CHECK(opslet_sec_nonce_cache_check_and_add_at(
+              cache, "scope-a", nonce, 5000ULL, 50000ULL, 1000ULL));
+
+    /* Floor rejects req_ts < 1001 in scope-a, including fresh nonces */
+    fmt_test_nonce32(90003ULL, nonce);
+    CHECK(!opslet_sec_nonce_cache_check_and_add_at(
+               cache, "scope-a", nonce, 1000ULL, 50000ULL, 1001ULL));
+    CHECK(!opslet_sec_nonce_cache_check_and_add_at(
+               cache, "scope-a", nonce, 999ULL, 50000ULL, 1001ULL));
+
+    /* Cross-scope isolation: scope-b is unaffected by scope-a's floor */
+    fmt_test_nonce32(90004ULL, nonce);
+    CHECK(opslet_sec_nonce_cache_check_and_add_at(
+              cache, "scope-b", nonce, 999ULL, 50000ULL, 1001ULL));
+
+    /* Once monotonic clock passes floor_expires_ms, scope-a floor expires */
+    fmt_test_nonce32(90005ULL, nonce);
+    CHECK(opslet_sec_nonce_cache_check_and_add_at(
+              cache, "scope-a", nonce, 999ULL, 50000ULL,
+              1000ULL + OPSLET_SEC_NONCE_TTL_MS));
+
+    /* Fail-closed when all live entries have req_ts_ms >= now_wall_ms */
+    opslet_sec_nonce_cache_init(cache);
+    for (i = 0u; i < OPSLET_SEC_NONCE_CACHE_CAP; i++) {
+        fmt_test_nonce32(100000ULL + (uint64_t) i, nonce);
+        CHECK(opslet_sec_nonce_cache_check_and_add_at(
+                  cache, "scope-wall", nonce, 60000ULL, 50000ULL, 2000ULL));
+    }
+    fmt_test_nonce32(200000ULL, nonce);
+    CHECK(!opslet_sec_nonce_cache_check_and_add_at(
+               cache, "scope-wall", nonce, 65000ULL, 50000ULL, 2001ULL));
+    /* Once wall clock advances past victim req_ts_ms, eviction succeeds */
+    CHECK(opslet_sec_nonce_cache_check_and_add_at(
+              cache, "scope-wall", nonce, 65000ULL, 70000ULL, 2001ULL));
+
+    free(cache);
+}
+
+static void test_sliding_replay_window(void) {
+    opslet_sec_replay_win_t win;
+    uint64_t s;
+
+    memset(&win, 0, sizeof(win));
+
+    /* NULL and seq == 0 rejection / no-op */
+    CHECK(!opslet_sec_win_check(NULL, 1ULL));
+    CHECK(!opslet_sec_win_check(&win, 0ULL));
+    opslet_sec_win_accept(NULL, 1ULL);
+    opslet_sec_win_accept(&win, 0ULL);
+    CHECK_U64_EQ(win.max_seq, 0ULL);
+    CHECK_U64_EQ(win.bitmap, 0ULL);
+
+    /* First packet seq=1 */
+    CHECK(opslet_sec_win_check(&win, 1ULL));
+    opslet_sec_win_accept(&win, 1ULL);
+    CHECK(!opslet_sec_win_check(&win, 1ULL));
+    CHECK_U64_EQ(win.max_seq, 1ULL);
+
+    /* Out-of-order within window */
+    CHECK(opslet_sec_win_check(&win, 10ULL));
+    opslet_sec_win_accept(&win, 10ULL);
+    CHECK(!opslet_sec_win_check(&win, 10ULL));
+    CHECK(!opslet_sec_win_check(&win, 1ULL));
+    for (s = 2ULL; s <= 9ULL; s++) {
+        CHECK(opslet_sec_win_check(&win, s));
+    }
+    opslet_sec_win_accept(&win, 5ULL);
+    CHECK(!opslet_sec_win_check(&win, 5ULL));
+    CHECK(opslet_sec_win_check(&win, 4ULL));
+    CHECK(opslet_sec_win_check(&win, 6ULL));
+
+    /* Exact 64-slot boundary: max_seq=65 -> seq=2 (diff=63) allowed, seq=1 (diff=64) rejected */
+    CHECK(opslet_sec_win_check(&win, 65ULL));
+    opslet_sec_win_accept(&win, 65ULL);
+    CHECK(!opslet_sec_win_check(&win, 1ULL));
+    CHECK(opslet_sec_win_check(&win, 2ULL));
+    opslet_sec_win_accept(&win, 2ULL);
+    CHECK(!opslet_sec_win_check(&win, 2ULL));
+    CHECK(!opslet_sec_win_check(&win, 5ULL));
+    CHECK(opslet_sec_win_check(&win, 64ULL));
+
+    /* Large forward jump >= 64 resets bitmap to only new max_seq */
+    CHECK(opslet_sec_win_check(&win, 200ULL));
+    opslet_sec_win_accept(&win, 200ULL);
+    CHECK_U64_EQ(win.max_seq, 200ULL);
+    CHECK_U64_EQ(win.bitmap, 1ULL);
+    CHECK(!opslet_sec_win_check(&win, 200ULL));
+    CHECK(!opslet_sec_win_check(&win, 136ULL)); /* diff == 64 */
+    CHECK(opslet_sec_win_check(&win, 137ULL));  /* diff == 63 */
+    opslet_sec_win_accept(&win, 137ULL);
+    CHECK(!opslet_sec_win_check(&win, 137ULL));
+}
+
+static void test_session_pending_prev_and_seen_init(void) {
+    const char *sk = "test-secret-state-machine-024";
+    const char *ch_id = "ws-sm";
+    const char *aad_c2a = "ws-sm:c2a";
+    const char *aad_a2c = "ws-sm:a2c";
+    opslet_sec_session_t cli;
+    opslet_sec_session_t agt;
+    uint8_t init1[256], init2[256], resp1[256], resp2[256];
+    uint8_t pkt_s1_a[256], pkt_s1_b[256], pkt_agt_s1[256], pkt_s2[256];
+    size_t init1_len = 0u, init2_len = 0u, resp1_len = 0u, resp2_len = 0u;
+    size_t pkt_s1_a_len = 0u, pkt_s1_b_len = 0u, pkt_agt_s1_len = 0u, pkt_s2_len = 0u;
+    const uint8_t *payload = NULL;
+    size_t payload_len = 0u;
+    uint8_t rec_type = 0u;
+    uint64_t out_sid = 0u;
+    uint64_t s1_sid = 0u;
+    bool need_rekey = false;
+    size_t i;
+
+    opslet_sec_session_init(&cli, false);
+    opslet_sec_session_init(&agt, true);
+
+    /* Establish initial session S1 at t=10000 */
+    CHECK_INT_EQ(opslet_sec_session_build_init(&cli, sk, strlen(sk),
+                                               aad_c2a, strlen(aad_c2a),
+                                               "n1", 2u, 10000ULL,
+                                               init1, sizeof(init1), &init1_len), 0);
+    CHECK_INT_EQ(opslet_sec_session_handle_init(&agt, sk, strlen(sk),
+                                                aad_c2a, strlen(aad_c2a),
+                                                aad_a2c, strlen(aad_a2c),
+                                                ch_id, strlen(ch_id),
+                                                "n1", true, 10000ULL,
+                                                init1, init1_len,
+                                                NULL, 0u,
+                                                resp1, sizeof(resp1), &resp1_len), 0);
+    CHECK_INT_EQ(opslet_sec_session_handle_resp_at(&cli, sk, strlen(sk),
+                                                   aad_a2c, strlen(aad_a2c),
+                                                   ch_id, strlen(ch_id),
+                                                   10001ULL, resp1, resp1_len), 0);
+    s1_sid = cli.active.sid;
+    CHECK(s1_sid != 0ULL && agt.active.sid == s1_sid);
+
+    /* Immediate replay of init1 must be rejected */
+    CHECK(opslet_sec_session_handle_init(&agt, sk, strlen(sk),
+                                         aad_c2a, strlen(aad_c2a),
+                                         aad_a2c, strlen(aad_a2c),
+                                         ch_id, strlen(ch_id),
+                                         "n1", false, 10002ULL,
+                                         init1, init1_len,
+                                         NULL, 0u,
+                                         resp2, sizeof(resp2), &resp2_len) != 0);
+
+    /* pending[] flood protection: fill all OPSLET_SEC_PENDING_CAP (4) slots */
+    for (i = 0u; i < OPSLET_SEC_PENDING_CAP; i++) {
+        opslet_sec_session_t flood_cli;
+        uint8_t finit[256], fresp[256];
+        size_t finit_len = 0u, fresp_len = 0u;
+        opslet_sec_session_init(&flood_cli, false);
+        CHECK_INT_EQ(opslet_sec_session_build_init(&flood_cli, sk, strlen(sk),
+                                                   aad_c2a, strlen(aad_c2a),
+                                                   "n1", 2u, 10000ULL + (uint64_t) (i * 100u),
+                                                   finit, sizeof(finit), &finit_len), 0);
+        CHECK_INT_EQ(opslet_sec_session_handle_init(&agt, sk, strlen(sk),
+                                                    aad_c2a, strlen(aad_c2a),
+                                                    aad_a2c, strlen(aad_a2c),
+                                                    ch_id, strlen(ch_id),
+                                                    "n1", false, 10000ULL + (uint64_t) (i * 100u),
+                                                    finit, finit_len,
+                                                    NULL, 0u,
+                                                    fresp, sizeof(fresp), &fresp_len), 0);
+    }
+
+    /* 5th AUTH_INIT within 1000ms min-hold period must be rejected */
+    {
+        opslet_sec_session_t extra_cli;
+        uint8_t einit[256], eresp[256];
+        size_t einit_len = 0u, eresp_len = 0u;
+        opslet_sec_session_init(&extra_cli, false);
+        CHECK_INT_EQ(opslet_sec_session_build_init(&extra_cli, sk, strlen(sk),
+                                                   aad_c2a, strlen(aad_c2a),
+                                                   "n1", 2u, 10500ULL,
+                                                   einit, sizeof(einit), &einit_len), 0);
+        CHECK(opslet_sec_session_handle_init(&agt, sk, strlen(sk),
+                                             aad_c2a, strlen(aad_c2a),
+                                             aad_a2c, strlen(aad_a2c),
+                                             ch_id, strlen(ch_id),
+                                             "n1", false, 10500ULL,
+                                             einit, einit_len,
+                                             NULL, 0u,
+                                             eresp, sizeof(eresp), &eresp_len) != 0);
+
+        /* Once oldest pending slot has been held >= 1000ms (t=11000), eviction succeeds */
+        CHECK_INT_EQ(opslet_sec_session_handle_init(&agt, sk, strlen(sk),
+                                                    aad_c2a, strlen(aad_c2a),
+                                                    aad_a2c, strlen(aad_a2c),
+                                                    ch_id, strlen(ch_id),
+                                                    "n1", false, 11000ULL,
+                                                    einit, einit_len,
+                                                    NULL, 0u,
+                                                    eresp, sizeof(eresp), &eresp_len), 0);
+    }
+
+    /* Pre-wrap in-flight S1 packets before rekeying to S2 */
+    CHECK_INT_EQ(opslet_sec_session_wrap_data(&cli, (uint8_t) OPSLET_SEC_REC_DATA_CTRL,
+                                              aad_c2a, strlen(aad_c2a),
+                                              (const uint8_t *) "s1-grace", 8u,
+                                              pkt_s1_a, sizeof(pkt_s1_a), &pkt_s1_a_len,
+                                              &need_rekey), 0);
+    CHECK_INT_EQ(opslet_sec_session_wrap_data(&cli, (uint8_t) OPSLET_SEC_REC_DATA_CTRL,
+                                              aad_c2a, strlen(aad_c2a),
+                                              (const uint8_t *) "s1-late", 7u,
+                                              pkt_s1_b, sizeof(pkt_s1_b), &pkt_s1_b_len,
+                                              &need_rekey), 0);
+    CHECK_INT_EQ(opslet_sec_session_wrap_data(&agt, (uint8_t) OPSLET_SEC_REC_DATA_CTRL,
+                                              aad_a2c, strlen(aad_a2c),
+                                              (const uint8_t *) "agt-s1", 6u,
+                                              pkt_agt_s1, sizeof(pkt_agt_s1), &pkt_agt_s1_len,
+                                              &need_rekey), 0);
+
+    /* Rekey to S2 after previous pending slots age past min-hold (t=12000) */
+    CHECK_INT_EQ(opslet_sec_session_build_init(&cli, sk, strlen(sk),
+                                               aad_c2a, strlen(aad_c2a),
+                                               "n1", 2u, 12000ULL,
+                                               init2, sizeof(init2), &init2_len), 0);
+    CHECK_INT_EQ(opslet_sec_session_handle_init(&agt, sk, strlen(sk),
+                                                aad_c2a, strlen(aad_c2a),
+                                                aad_a2c, strlen(aad_a2c),
+                                                ch_id, strlen(ch_id),
+                                                "n1", false, 12000ULL,
+                                                init2, init2_len,
+                                                NULL, 0u,
+                                                resp2, sizeof(resp2), &resp2_len), 0);
+    CHECK_INT_EQ(opslet_sec_session_handle_resp_at(&cli, sk, strlen(sk),
+                                                   aad_a2c, strlen(aad_a2c),
+                                                   ch_id, strlen(ch_id),
+                                                   12001ULL, resp2, resp2_len), 0);
+    CHECK(cli.active.sid != s1_sid);
+    CHECK(cli.prev.active && cli.prev.sid == s1_sid);
+
+    /* Initiator accepts in-flight S1 packet from responder via prev grace slot, rejects replay */
+    CHECK_INT_EQ(opslet_sec_session_unwrap_data(&cli, aad_a2c, strlen(aad_a2c),
+                                                12002ULL, pkt_agt_s1, pkt_agt_s1_len,
+                                                &rec_type, &payload, &payload_len,
+                                                &out_sid), OPSLET_SEC_UNWRAP_OK);
+    CHECK_U64_EQ(out_sid, s1_sid);
+    CHECK(payload_len == 6u && memcmp(payload, "agt-s1", 6u) == 0);
+    CHECK_INT_EQ(opslet_sec_session_unwrap_data(&cli, aad_a2c, strlen(aad_a2c),
+                                                12003ULL, pkt_agt_s1, pkt_agt_s1_len,
+                                                &rec_type, &payload, &payload_len,
+                                                &out_sid), OPSLET_SEC_UNWRAP_ERR);
+
+    /* First S2 data packet promotes responder pending -> active and shifts S1 -> prev */
+    CHECK_INT_EQ(opslet_sec_session_wrap_data(&cli, (uint8_t) OPSLET_SEC_REC_DATA_CTRL,
+                                              aad_c2a, strlen(aad_c2a),
+                                              (const uint8_t *) "s2-go", 5u,
+                                              pkt_s2, sizeof(pkt_s2), &pkt_s2_len,
+                                              &need_rekey), 0);
+    CHECK_INT_EQ(opslet_sec_session_unwrap_data(&agt, aad_c2a, strlen(aad_c2a),
+                                                12005ULL, pkt_s2, pkt_s2_len,
+                                                &rec_type, &payload, &payload_len,
+                                                &out_sid), OPSLET_SEC_UNWRAP_OK);
+    CHECK_U64_EQ(out_sid, cli.active.sid);
+    CHECK(agt.active.sid == cli.active.sid);
+    CHECK(agt.prev.active && agt.prev.sid == s1_sid);
+
+    /* Responder still accepts S1 packet inside prev grace window */
+    CHECK_INT_EQ(opslet_sec_session_unwrap_data(&agt, aad_c2a, strlen(aad_c2a),
+                                                12005ULL + OPSLET_SEC_PENDING_TTL_MS - 1ULL,
+                                                pkt_s1_a, pkt_s1_a_len,
+                                                &rec_type, &payload, &payload_len,
+                                                &out_sid), OPSLET_SEC_UNWRAP_OK);
+    CHECK_U64_EQ(out_sid, s1_sid);
+    CHECK(payload_len == 8u && memcmp(payload, "s1-grace", 8u) == 0);
+
+    /* After prev grace window expires, S1 packet returns UNKNOWN_SID */
+    CHECK_INT_EQ(opslet_sec_session_unwrap_data(&agt, aad_c2a, strlen(aad_c2a),
+                                                12005ULL + OPSLET_SEC_PENDING_TTL_MS,
+                                                pkt_s1_b, pkt_s1_b_len,
+                                                &rec_type, &payload, &payload_len,
+                                                &out_sid), OPSLET_SEC_UNWRAP_UNKNOWN_SID);
+    CHECK_U64_EQ(out_sid, s1_sid);
+    CHECK(!agt.prev.active);
+
+    /* Even after S1 is completely gone, init1 replay is still rejected via seen_init_nonces */
+    CHECK(opslet_sec_session_handle_init(&agt, sk, strlen(sk),
+                                         aad_c2a, strlen(aad_c2a),
+                                         aad_a2c, strlen(aad_a2c),
+                                         ch_id, strlen(ch_id),
+                                         "n1", false,
+                                         12005ULL + OPSLET_SEC_PENDING_TTL_MS + 1000ULL,
+                                         init1, init1_len,
+                                         NULL, 0u,
+                                         resp2, sizeof(resp2), &resp2_len) != 0);
+}
+
+static void test_sec_023_hardening(void) {
+    const char *sk = "test-secret-023-hardening";
+    const char *ch_id = "ws-023";
+    const char *aad_c2a = "ws-023:c2a";
+    const char *aad_a2c = "ws-023:a2c";
+    uint8_t buf[128];
+    uint8_t pt_buf[128];
+    size_t out_len = 0u;
+    const uint8_t sample[16] = {1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16};
+
+    /* 1. opslet_sec_rec_seal_ex must reject AEAD ver_alg (0x12) for DATA records */
+    CHECK_INT_EQ(opslet_sec_rec_seal_ex(OPSLET_SEC_VER_ALG_AEAD,
+                                        (uint8_t) OPSLET_SEC_REC_DATA_CTRL,
+                                        1ULL, 1ULL, sk, strlen(sk),
+                                        aad_c2a, strlen(aad_c2a),
+                                        sample, 4u, buf, sizeof(buf), &out_len), -1);
+    CHECK_INT_EQ(opslet_sec_rec_seal_ex(OPSLET_SEC_VER_ALG_AEAD,
+                                        (uint8_t) OPSLET_SEC_REC_DATA_FRAME,
+                                        1ULL, 1ULL, sk, strlen(sk),
+                                        aad_c2a, strlen(aad_c2a),
+                                        sample, 4u, buf, sizeof(buf), &out_len), -1);
+    /* Control/handshake records (e.g. AUTH_RESET) with ver_alg=0x12 remain valid */
+    CHECK_INT_EQ(opslet_sec_rec_seal_ex(OPSLET_SEC_VER_ALG_AEAD,
+                                        (uint8_t) OPSLET_SEC_REC_AUTH_RESET,
+                                        1ULL, 0ULL, sk, strlen(sk),
+                                        aad_a2c, strlen(aad_a2c),
+                                        sample, OPSLET_SEC_NONCE_SIZE,
+                                        buf, sizeof(buf), &out_len), 0);
+
+    /* 2. opslet_sec_session_set_encrypt resets session only when toggling mode */
+    {
+        opslet_sec_session_t cli;
+        opslet_sec_session_t agt;
+        uint8_t init_pkt[256], resp_pkt[256];
+        size_t init_len = 0u, resp_len = 0u;
+
+        opslet_sec_session_init_ex(&cli, false, false);
+        opslet_sec_session_init_ex(&agt, true, false);
+        CHECK_INT_EQ(opslet_sec_session_build_init(&cli, sk, strlen(sk),
+                                                   aad_c2a, strlen(aad_c2a),
+                                                   "", 0u, 1000ULL,
+                                                   init_pkt, sizeof(init_pkt), &init_len), 0);
+        CHECK_INT_EQ(opslet_sec_session_handle_init(&agt, sk, strlen(sk),
+                                                    aad_c2a, strlen(aad_c2a),
+                                                    aad_a2c, strlen(aad_a2c),
+                                                    ch_id, strlen(ch_id),
+                                                    NULL, true, 1001ULL,
+                                                    init_pkt, init_len,
+                                                    NULL, 0u,
+                                                    resp_pkt, sizeof(resp_pkt), &resp_len), 0);
+        CHECK_INT_EQ(opslet_sec_session_handle_resp_at(&cli, sk, strlen(sk),
+                                                       aad_a2c, strlen(aad_a2c),
+                                                       ch_id, strlen(ch_id),
+                                                       1002ULL, resp_pkt, resp_len), 0);
+        CHECK(opslet_sec_session_is_ready(&cli));
+
+        /* Same mode is a no-op */
+        opslet_sec_session_set_encrypt(&cli, false);
+        CHECK(opslet_sec_session_is_ready(&cli));
+        CHECK(cli.encrypt == false);
+
+        /* Toggling mode wipes active session */
+        opslet_sec_session_set_encrypt(&cli, true);
+        CHECK(cli.encrypt == true);
+        CHECK(!opslet_sec_session_is_ready(&cli));
+        CHECK_U64_EQ(cli.active.sid, 0ULL);
+    }
+
+    /* 3. unwrap_data_ex returns ERR before VER_MISMATCH for malformed flags/sid/seq */
+    {
+        opslet_sec_session_t enc_sess;
+        const uint8_t *payload = NULL;
+        size_t payload_len = 0u;
+        uint8_t rec_type = 0u;
+        uint64_t out_sid = 0u;
+
+        opslet_sec_session_init_ex(&enc_sess, true, true);
+
+        /* Mismatched ver_alg (0x11) + non-data flag (AUTH_INIT) -> ERR */
+        CHECK_INT_EQ(opslet_sec_rec_seal((uint8_t) OPSLET_SEC_REC_AUTH_INIT,
+                                         1ULL, 1ULL, sk, strlen(sk),
+                                         aad_c2a, strlen(aad_c2a),
+                                         sample, 4u, buf, sizeof(buf), &out_len), 0);
+        CHECK_INT_EQ(opslet_sec_session_unwrap_data_ex(
+                         &enc_sess, aad_c2a, strlen(aad_c2a), 2000ULL,
+                         buf, out_len, &rec_type, pt_buf, sizeof(pt_buf),
+                         &payload, &payload_len, &out_sid),
+                     OPSLET_SEC_UNWRAP_ERR);
+
+        /* Mismatched ver_alg (0x11) + sid==0 -> ERR */
+        CHECK_INT_EQ(opslet_sec_rec_seal((uint8_t) OPSLET_SEC_REC_DATA_CTRL,
+                                         0ULL, 1ULL, sk, strlen(sk),
+                                         aad_c2a, strlen(aad_c2a),
+                                         sample, 4u, buf, sizeof(buf), &out_len), 0);
+        CHECK_INT_EQ(opslet_sec_session_unwrap_data_ex(
+                         &enc_sess, aad_c2a, strlen(aad_c2a), 2000ULL,
+                         buf, out_len, &rec_type, pt_buf, sizeof(pt_buf),
+                         &payload, &payload_len, &out_sid),
+                     OPSLET_SEC_UNWRAP_ERR);
+
+        /* Mismatched ver_alg (0x11) + seq==0 -> ERR */
+        CHECK_INT_EQ(opslet_sec_rec_seal((uint8_t) OPSLET_SEC_REC_DATA_CTRL,
+                                         1ULL, 0ULL, sk, strlen(sk),
+                                         aad_c2a, strlen(aad_c2a),
+                                         sample, 4u, buf, sizeof(buf), &out_len), 0);
+        CHECK_INT_EQ(opslet_sec_session_unwrap_data_ex(
+                         &enc_sess, aad_c2a, strlen(aad_c2a), 2000ULL,
+                         buf, out_len, &rec_type, pt_buf, sizeof(pt_buf),
+                         &payload, &payload_len, &out_sid),
+                     OPSLET_SEC_UNWRAP_ERR);
+
+        /* Valid DATA_CTRL + non-zero sid + non-zero seq + mismatched ver_alg -> VER_MISMATCH */
+        CHECK_INT_EQ(opslet_sec_rec_seal((uint8_t) OPSLET_SEC_REC_DATA_CTRL,
+                                         1ULL, 1ULL, sk, strlen(sk),
+                                         aad_c2a, strlen(aad_c2a),
+                                         sample, 4u, buf, sizeof(buf), &out_len), 0);
+        CHECK_INT_EQ(opslet_sec_session_unwrap_data_ex(
+                         &enc_sess, aad_c2a, strlen(aad_c2a), 2000ULL,
+                         buf, out_len, &rec_type, pt_buf, sizeof(pt_buf),
+                         &payload, &payload_len, &out_sid),
+                     OPSLET_SEC_UNWRAP_VER_MISMATCH);
+    }
+}
+
 int main(void) {
     test_validators();
     test_mqtt_client_id();
     test_max_channel_handshake_and_isolation();
     test_rfc8439_and_hex_decode();
     test_aead_session_and_status_and_http_enc();
+    test_nonce_cache();
+    test_sliding_replay_window();
+    test_session_pending_prev_and_seen_init();
+    test_sec_023_hardening();
 
     if (g_failures != 0) {
         fprintf(stderr, "FAILED: %d/%d checks failed\n", g_failures, g_checks);
