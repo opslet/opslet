@@ -138,7 +138,7 @@ make build TLS_BACKEND=MBEDTLS MTLS=ON
 - **独立分发与 GitHub Release 包结构**：当使用 `-static` 或内置静态交叉工具链时，若启用 `MBEDTLS` 或 `OPENSSL`，必须在目标 sysroot / `CMAKE_PREFIX_PATH` / `OPENSSL_ROOT_DIR` 中提供对应的静态归档（`.a`），构建配置阶段会检查并拦截动态库（`.so`/`.dylib`/`.dll`/`.dll.a`）。GitHub Release 按平台发布 12 份归档：`opslet-<version>-<os>-<arch>.tar.gz`（Linux `amd64` / `386` / `arm64` / `armv7` / `mipsle` / `mips` / `riscv64`、macOS `darwin-arm64` / `darwin-amd64`）与 `.zip`（Windows `amd64` / `386` / `arm64`），解压后顶层目录包含以下 4 个全协议独立可执行文件与许可声明（Linux musl 为全静态，Windows 与 macOS 仅依赖系统基础库并静态链接 Mbed TLS）：
   - `opsctl`（Windows 为 `opsctl.exe`）：全功能独立版（静态链接 `MBEDTLS` + `MTLS=ON`），按 URL 协议自动适配明文与加密连接，兼容全部 3 个版本的 `opslet`。
   - `opslet-<os>-<arch>-tls-none`（`.exe`）：全协议无 TLS，体积最小，适合内网/隧道或前置反代终结 TLS。
-  - `opslet-<os>-<arch>-tls-builtin`（`.exe`）：全协议内置轻量 TLS 1.3，零外部依赖；**仅加密，无 CA 证书链校验与 mTLS，私钥仅支持 SEC1 `secp256r1`**。
+  - `opslet-<os>-<arch>-tls-builtin`（`.exe`）：全协议内置轻量 TLS 1.3，零外部依赖；**仅加密，无 CA 证书链校验与 mTLS；支持 SEC1 / PKCS#1 / PKCS#8 格式的 `secp256r1` EC 与 RSA 私钥（受限设备优先推荐 `secp256r1` EC）**。
   - `opslet-<os>-<arch>-tls-mbedtls`（`.exe`）：全协议完整 Mbed TLS + mTLS，生产公网推荐（许可说明见 `THIRD_PARTY_NOTICES.md`）。
 
 ### 3.2 运行 C 单元测试

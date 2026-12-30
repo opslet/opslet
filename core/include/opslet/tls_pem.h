@@ -55,7 +55,8 @@ int opslet_tls_validate_pem_bundle(const char *ca_buf, size_t ca_len,
                                    char *err_buf, size_t err_cap);
 
 #if OPSLET_TLS_BUILTIN
-/* Validate PEM blocks for Mongoose BUILTIN TLS 1.3 (SEC1 secp256r1 EC keys).
+/* Validate PEM blocks for Mongoose BUILTIN TLS 1.3 (PEM certificate chains and
+ * SEC1/PKCS#8 secp256r1 EC or PKCS#1/PKCS#8 RSA private keys).
  * Returns NULL when valid (or empty/NULL), or a static human-readable error message. */
 const char *opslet_tls_validate_builtin_cert_pem(const char *buf, size_t len);
 const char *opslet_tls_validate_builtin_key_pem(const char *buf, size_t len);

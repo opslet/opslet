@@ -30,7 +30,7 @@ TLS 能力由编译选项 `OPSLET_TLS_BACKEND` 决定（完整选项与限制见
 | 场景需求 | 推荐 `OPSLET_TLS_BACKEND` | 说明 |
 | :--- | :--- | :--- |
 | 仅跑在内网/VPN 隧道内 | `NONE`（默认） | 体积最小；明文传输，启动时拒绝 `https://` / `wss://` / `mqtts://` 地址 |
-| 资源受限边缘设备，仅需链路加密 | `BUILTIN` | 内置轻量 TLS 1.3；不支持 CA 校验、mTLS 与出站 SNI；要求本机时钟准确且对端证书有效；本地私钥仅支持 SEC1 `EC PRIVATE KEY`（`secp256r1`） |
+| 资源受限边缘设备，仅需链路加密 | `BUILTIN` | 内置轻量 TLS 1.3；不支持 CA 校验、mTLS 与出站 SNI；要求本机时钟准确且对端证书有效；本地私钥支持 SEC1 / PKCS#1 / PKCS#8 格式的 `secp256r1` EC 与 RSA（最高 4096 位） |
 | 生产公网 / 跨网传输，需 CA 校验或双向认证 | `OPENSSL` / `MBEDTLS` | 支持 TLS 1.2+ 完整证书链校验、SNI/IP SAN 与可选 mTLS（生产推荐；通用 Linux 源码编译常用 `OPENSSL`，OpenWrt 与官方发行包使用 `MBEDTLS`） |
 
 ### 部署建议与注意事项
@@ -41,7 +41,7 @@ TLS 能力由编译选项 `OPSLET_TLS_BACKEND` 决定（完整选项与限制见
      - 正向监听（`--listen https://...` / `wss://...`）：成对配置 `--tls-server-cert` 与 `--tls-server-key`；若需校验来访客户端证书（服务端 mTLS），额外传入 `--tls-server-ca`（要求 `OPSLET_ENABLE_MTLS=ON`）。
      - 反向出站（`--console` / `--mqtt`）：配置 `--tls-client-ca` 校验上游证书；若上游要求客户端证书，额外成对配置 `--tls-client-cert` 与 `--tls-client-key`。
    - 命令行控制端 `opsctl` 仅作为客户端，使用 `--tls-ca`、`--tls-cert` 与 `--tls-key`。
-3. **私钥格式与文件大小限制**：单份 PEM 文件上限为 `2 MiB`；使用 `BUILTIN` 后端时，传入的所有私钥仅支持 SEC1 `EC PRIVATE KEY`（`secp256r1`）。
+3. **私钥格式与文件大小限制**：单份 PEM 文件上限为 `2 MiB`；使用 `BUILTIN` 后端时，私钥支持未加密的 SEC1 / PKCS#1 / PKCS#8 PEM 格式的 `secp256r1` EC 与 RSA（1024–4096 位；低算力嵌入式设备优先推荐 `secp256r1` EC 以减少握手 CPU 开销）。
 
 ### 2.1 生产 MQTT Broker Topic ACL 示例（Mosquitto）
 

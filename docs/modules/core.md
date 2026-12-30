@@ -75,7 +75,7 @@ Compiled in when `OPSLET_TLS_BACKEND` is not `NONE`, shared by `opslet` and `ops
 
 - **PEM loading**: Reads certificate/CA/private-key PEM files into NUL-terminated buffers (`2 MiB` per file max), validating empty files, size limits, and short reads.
 - **Connection initialization**: Handles IPv6 bracket stripping, SNI setup, mTLS toggling, and required CA/certificate checks. Under the `BUILTIN` backend, outbound client connections automatically skip server certificate verification.
-- **`BUILTIN` private-key pre-check**: Active only when `OPSLET_TLS_BACKEND=BUILTIN`; validates certificates and SEC1 `secp256r1` EC private keys at startup, rejecting unsupported RSA / PKCS#8 keys with a clear error message.
+- **`BUILTIN` certificate/key pre-check**: Active only when `OPSLET_TLS_BACKEND=BUILTIN`; validates PEM certificate chains and unencrypted `secp256r1` EC or RSA (1024–4096 bits) private keys in SEC1 / PKCS#1 / PKCS#8 format at startup, rejecting unsupported curves/algorithms or encrypted keys with a clear error message.
 
 ---
 

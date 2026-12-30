@@ -44,7 +44,7 @@ CMake enables all 5 transport adapters by default:
 
 `OPSLET_TLS_BACKEND` values:
 - `NONE`: Disables TLS.
-- `BUILTIN`: Mongoose built-in lightweight TLS 1.3. Does not support CA verification or mTLS (`opslet --tls-server-ca` is rejected; `opslet --tls-client-ca` and `opsctl --tls-ca` are skipped with a `WARN` log); outbound TLS client links skip server certificate verification by default with a `WARN` log, do not send TLS SNI, and require a synced system clock along with valid, unexpired peer certificates supported by the built-in parser; local private keys only support SEC1 `secp256r1` (RSA / PKCS#8 unsupported).
+- `BUILTIN`: Mongoose built-in lightweight TLS 1.3. Does not support CA verification or mTLS (`opslet --tls-server-ca` is rejected; `opslet --tls-client-ca` and `opsctl --tls-ca` are skipped with a `WARN` log); outbound TLS client links skip server certificate verification by default with a `WARN` log, do not send TLS SNI, and require a synced system clock along with valid, unexpired peer certificates supported by the built-in parser; local certificates support PEM chains and private keys support unencrypted `secp256r1` EC and RSA (1024–4096 bits) in SEC1 / PKCS#1 / PKCS#8 format (`secp256r1` EC recommended on constrained devices).
 - `MBEDTLS`: Links system Mbed TLS (`>= 2.28`), supporting full certificate chain verification and mTLS; recommended for OpenWrt / Alpine static distributions.
 - `OPENSSL`: Links system OpenSSL (`>= 3.0`, discovered via `find_package(OpenSSL)`), supporting full certificate chain verification and mTLS; recommended for general Linux / container environments.
 

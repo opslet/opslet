@@ -38,7 +38,7 @@ Running either installer without extra options performs the following steps:
 
 - **Components**: Installs the `opslet` agent only (`opsctl` is not installed by default; enable with `--install-cli` / `OPSLET_INSTALL_CLI=1`).
 - **TLS variant**: Installs the `tls-builtin` variant as `opslet` (or `opslet.exe` on Windows). Switch with `--tls none|builtin|mbedtls` or `OPSLET_INSTALL_TLS`.
-  > `tls-builtin` provides lightweight TLS 1.3 encryption without CA chain verification or mTLS, and server private keys are limited to SEC1 `secp256r1`. For public networks that require CA verification, RSA keys, or mTLS, install the `mbedtls` variant (`OPSLET_INSTALL_TLS=mbedtls`).
+  > `tls-builtin` provides lightweight TLS 1.3 encryption without CA chain verification or mTLS (supports `secp256r1` EC and RSA keys in SEC1 / PKCS#1 / PKCS#8; `secp256r1` EC is recommended on constrained devices). For public networks that require CA verification or mTLS, install the `mbedtls` variant (`OPSLET_INSTALL_TLS=mbedtls`).
 - **Integrity check**: Downloads the release archive and `SHA256SUMS.txt` and verifies the SHA-256 digest before extracting.
 - **Configuration file**:
   - Path: `/etc/opslet/opslet.conf` on Linux/OpenWrt/macOS, `%ProgramData%\opslet\opslet.conf` on Windows (created with the system's default file permissions).
@@ -371,7 +371,7 @@ Each release archive extracts flatly to 4 standalone binaries plus license and t
 | :--- | :--- |
 | `opsctl` | Full-featured CLI control client (statically linked Mbed TLS + mTLS); automatically adapts to plaintext or encrypted agents based on URL scheme and works with all `opslet` variants below |
 | `opslet-<os>-<arch>-tls-none` | Full-protocol agent without TLS; smallest footprint, suited for private LANs, tunnels, or TLS-terminating reverse proxies |
-| `opslet-<os>-<arch>-tls-builtin` | Full-protocol agent with built-in lightweight TLS 1.3 and zero external dependencies; encryption only, no CA chain verification or mTLS (server private keys limited to SEC1 `secp256r1`) |
+| `opslet-<os>-<arch>-tls-builtin` | Full-protocol agent with built-in lightweight TLS 1.3 and zero external dependencies; encryption only, no CA chain verification or mTLS (supports `secp256r1` EC and RSA keys in SEC1 / PKCS#1 / PKCS#8) |
 | `opslet-<os>-<arch>-tls-mbedtls` | Full-protocol agent with full Mbed TLS + mTLS; supports CA/SAN verification and mutual authentication, recommended for public/production networks |
 
 For smaller single-protocol binaries (such as `direct` / `edge-http` / `edge-ws` / `iot-mqtt`), see [Build & Profiles](./build-and-profiles.md).

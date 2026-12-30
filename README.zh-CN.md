@@ -300,7 +300,7 @@ opsctl \
 | :--- | :--- |
 | `opsctl` | 全功能独立控制端（静态链接 Mbed TLS + mTLS），按 URL 协议自动适配明文与加密受控端 |
 | `opslet-<os>-<arch>-tls-none` | 全协议无 TLS，体积最小，适合纯内网、隧道内或前置反代终结 TLS |
-| `opslet-<os>-<arch>-tls-builtin` | 全协议内置轻量 TLS 1.3，零外部依赖；仅加密、无 CA 证书链校验与 mTLS（私钥仅支持 SEC1 `secp256r1`） |
+| `opslet-<os>-<arch>-tls-builtin` | 全协议内置轻量 TLS 1.3，零外部依赖；仅加密、无 CA 证书链校验与 mTLS（支持 SEC1 / PKCS#1 / PKCS#8 格式的 `secp256r1` EC 与 RSA 私钥） |
 | `opslet-<os>-<arch>-tls-mbedtls` | 全协议完整 Mbed TLS + mTLS，支持 CA/SAN 校验与双向认证，生产公网推荐 |
 
 ## 配套生态

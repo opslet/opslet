@@ -75,7 +75,7 @@ PAL 屏蔽 Linux/macOS/BSD 与 Windows 的系统差异，分为 4 组能力：
 
 - **PEM 加载**：统一读取证书/CA/私钥 PEM 文件至 NUL 结尾缓冲（单文件上限 `2 MiB`），校验空文件、超限与短读错误。
 - **连接初始化**：统一处理 IPv6 主机名方括号剥离、SNI 设置、mTLS 开关与 CA/证书必填校验；`BUILTIN` 后端下客户端连接自动跳过服务端证书校验。
-- **`BUILTIN` 私钥预检**：仅 `OPSLET_TLS_BACKEND=BUILTIN` 时启用，在启动阶段提前校验证书与 SEC1 `secp256r1` EC 私钥格式，拦截不兼容的 RSA / PKCS#8 密钥并输出明确错误提示。
+- **`BUILTIN` 证书与私钥预检**：仅 `OPSLET_TLS_BACKEND=BUILTIN` 时启用，在启动阶段提前校验 PEM 证书链以及未加密的 SEC1 / PKCS#1 / PKCS#8 格式的 `secp256r1` EC 或 RSA（1024–4096 位）私钥，拦截不支持的曲线/算法或加密私钥并输出明确错误提示。
 
 ---
 

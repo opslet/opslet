@@ -62,7 +62,7 @@ elseif(OPSLET_TLS_BACKEND_UPPER STREQUAL "BUILTIN")
     message(WARNING
         "OPSLET_TLS_BACKEND=BUILTIN provides lightweight TLS 1.3 encryption only: "
         "it does NOT verify CA certificate chains (client connections skip certificate verification by default and ignore --tls-client-ca / --tls-ca with a WARN log; --tls-server-ca is rejected) "
-        "and only supports SEC1 EC PRIVATE KEY (secp256r1; RSA and PKCS#8 keys are unsupported). "
+        "and supports EC (secp256r1) or RSA (up to 4096-bit) keys in SEC1/PKCS#1/PKCS#8 PEM format (secp256r1 EC recommended on constrained devices). "
         "Use OPSLET_TLS_BACKEND=MBEDTLS or OPENSSL for production certificate verification.")
 elseif(OPSLET_TLS_BACKEND_UPPER STREQUAL "MBEDTLS")
     set(OPSLET_TLS_MBEDTLS 1)

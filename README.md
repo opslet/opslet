@@ -300,7 +300,7 @@ Download prebuilt standalone release archives for your target platform from GitH
 | :--- | :--- |
 | `opsctl` | Full-featured standalone CLI client (statically linked Mbed TLS + mTLS); automatically adapts to plaintext or encrypted agents based on URL scheme |
 | `opslet-<os>-<arch>-tls-none` | Full-protocol without TLS; smallest footprint, suited for private LANs, tunnels, or TLS-terminating reverse proxies |
-| `opslet-<os>-<arch>-tls-builtin` | Full-protocol with built-in lightweight TLS 1.3 and zero external dependencies; encryption only, no CA chain verification or mTLS (private keys limited to SEC1 `secp256r1`) |
+| `opslet-<os>-<arch>-tls-builtin` | Full-protocol with built-in lightweight TLS 1.3 and zero external dependencies; encryption only, no CA chain verification or mTLS (supports `secp256r1` EC and RSA keys in SEC1 / PKCS#1 / PKCS#8) |
 | `opslet-<os>-<arch>-tls-mbedtls` | Full-protocol with full Mbed TLS + mTLS; supports CA/SAN verification and mutual authentication, recommended for public/production networks |
 
 ## Ecosystem

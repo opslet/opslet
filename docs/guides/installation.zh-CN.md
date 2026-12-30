@@ -38,7 +38,7 @@ irm https://github.com/opslet/opslet/releases/latest/download/install.ps1 | iex
 
 - **安装组件**：仅安装 `opslet` 受控端；默认不安装 `opsctl`（可通过 `--install-cli` 或 `OPSLET_INSTALL_CLI=1` 启用）。
 - **TLS 变体**：默认安装 `tls-builtin` 变体并统一命名为 `opslet`（Windows 为 `opslet.exe`），可通过 `--tls none|builtin|mbedtls` 或 `OPSLET_INSTALL_TLS` 切换。
-  > `tls-builtin` 提供零外部依赖的轻量 TLS 1.3 加密，但不做 CA 证书链校验与 mTLS，且服务端私钥仅支持 SEC1 `secp256r1`。若生产公网需要 CA 校验、RSA 私钥或双向认证，请显式指定 `OPSLET_INSTALL_TLS=mbedtls`。
+  > `tls-builtin` 提供零外部依赖的轻量 TLS 1.3 加密，但不做 CA 证书链校验与 mTLS（支持 SEC1 / PKCS#1 / PKCS#8 格式的 `secp256r1` EC 与 RSA 私钥；受限设备优先推荐 `secp256r1` EC）。若生产公网需要 CA 校验或双向认证，请显式指定 `OPSLET_INSTALL_TLS=mbedtls`。
 - **完整性校验**：自动下载同版本发布压缩包与 `SHA256SUMS.txt` 并完成 SHA-256 校验后再解压安装。
 - **配置文件**：
   - 路径：Linux / OpenWrt / macOS 为 `/etc/opslet/opslet.conf`，Windows 为 `%ProgramData%\opslet\opslet.conf`（使用系统默认文件创建权限）。
@@ -371,7 +371,7 @@ Remove-Item Env:OPSLET_INSTALL_UNINSTALL, Env:OPSLET_INSTALL_BIN_DIR -ErrorActio
 | :--- | :--- |
 | `opsctl` | 全功能命令行控制端（静态链接 Mbed TLS + mTLS）；按 URL 协议自动适配明文与加密受控端，可对接下方全部 `opslet` 变体 |
 | `opslet-<os>-<arch>-tls-none` | 全协议受控端（无 TLS）；体积最小，适合内网、隧道或由反向代理终结 TLS 的场景 |
-| `opslet-<os>-<arch>-tls-builtin` | 全协议受控端（内置轻量 TLS 1.3，零外部依赖）；仅加密，不做 CA 证书链校验或 mTLS，服务端私钥仅限 SEC1 `secp256r1` |
+| `opslet-<os>-<arch>-tls-builtin` | 全协议受控端（内置轻量 TLS 1.3，零外部依赖）；仅加密，不做 CA 证书链校验或 mTLS（支持 SEC1 / PKCS#1 / PKCS#8 格式的 `secp256r1` EC 与 RSA 私钥） |
 | `opslet-<os>-<arch>-tls-mbedtls` | 全协议受控端（完整 Mbed TLS + mTLS）；支持 CA / SAN 校验与双向认证，适合公网与生产环境 |
 
 如需更小体积的单协议裁剪版本（如 `direct` / `edge-http` / `edge-ws` / `iot-mqtt`），见[编译与裁剪](./build-and-profiles.zh-CN.md)。

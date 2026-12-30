@@ -292,43 +292,92 @@ int opslet_tls_init_conn(struct mg_connection *c, const char *url,
 }
 
 #if OPSLET_TLS_BUILTIN
-/* Extract and Base64-decode the first PEM block to verify header/footer
- * label parity and non-empty DER payload. */
-static int decode_pem_block(const char *buf, size_t len,
-                            struct mg_str *out_label,
-                            unsigned char **out_der, size_t *out_der_len,
-                            size_t *out_der_cap) {
-    struct mg_str caps[6];
+static bool is_pem_b64_char(char ch) {
+    return (ch >= 'A' && ch <= 'Z') ||
+           (ch >= 'a' && ch <= 'z') ||
+           (ch >= '0' && ch <= '9') ||
+           ch == '+' || ch == '/' || ch == '=';
+}
+
+typedef struct {
+    unsigned char tag;
+    const unsigned char *val;
+    size_t len;
+} builtin_der_tlv_t;
+
+static int builtin_der_next(const unsigned char **p, const unsigned char *end,
+                            builtin_der_tlv_t *out) {
+    unsigned char tag;
+    size_t len;
+
+    if (*p >= end) {
+        return -1;
+    }
+    tag = (*p)[0];
+    (*p)++;
+    if (*p >= end) {
+        return -1;
+    }
+    len = (*p)[0];
+    (*p)++;
+    if (len == 0x80u) {
+        return -1; /* indefinite length unsupported in DER */
+    }
+    if ((len & 0x80u) != 0u) {
+        size_t nbytes = len & 0x7Fu;
+        size_t i;
+        if (nbytes == 0u || nbytes > 4u || (size_t) (end - *p) < nbytes) {
+            return -1;
+        }
+        len = 0u;
+        for (i = 0u; i < nbytes; i++) {
+            len = (len << 8) | (*p)[i];
+        }
+        *p += nbytes;
+    }
+    if ((size_t) (end - *p) < len) {
+        return -1;
+    }
+    out->tag = tag;
+    out->val = *p;
+    out->len = len;
+    *p += len;
+    return 0;
+}
+
+static int decode_pem_body_strict(const char *body, size_t body_len,
+                                  unsigned char **out_der, size_t *out_der_len,
+                                  size_t *out_der_cap) {
     char *b64;
     size_t b64_cap;
     size_t i;
     size_t n = 0u;
     size_t m;
 
-    if (out_der != NULL) *out_der = NULL;
-    if (out_der_len != NULL) *out_der_len = 0u;
-    if (out_der_cap != NULL) *out_der_cap = 0u;
-
-    if (!mg_match(mg_str_n(buf, len),
-                  mg_str("#-----BEGIN #-----#-----END #-----#"), caps)) {
+    *out_der = NULL;
+    *out_der_len = 0u;
+    *out_der_cap = 0u;
+    if (body == NULL || body_len == 0u) {
         return -1;
     }
-    if (mg_strcmp(caps[1], caps[3]) != 0 || caps[2].len == 0u) {
-        return -1;
-    }
-    b64_cap = caps[2].len + 1u;
+    b64_cap = body_len + 1u;
     b64 = (char *) malloc(b64_cap);
     if (b64 == NULL) {
         return -2;
     }
-    for (i = 0u; i < caps[2].len; i++) {
-        char ch = caps[2].buf[i];
+    for (i = 0u; i < body_len; i++) {
+        char ch = body[i];
         if (ch == ' ' || ch == '\n' || ch == '\r' || ch == '\t') {
             continue;
         }
+        if (!is_pem_b64_char(ch)) {
+            opslet_sec_wipe(b64, b64_cap);
+            free(b64);
+            return -1;
+        }
         b64[n++] = ch;
     }
-    if (n == 0u) {
+    if (n == 0u || (n % 4u) != 0u) {
         opslet_sec_wipe(b64, b64_cap);
         free(b64);
         return -1;
@@ -342,34 +391,239 @@ static int decode_pem_block(const char *buf, size_t len,
     if (m < b64_cap) {
         opslet_sec_wipe(b64 + m, b64_cap - m);
     }
-    *out_label = caps[1];
     *out_der = (unsigned char *) b64;
     *out_der_len = m;
     *out_der_cap = b64_cap;
     return 0;
 }
 
-const char *opslet_tls_validate_builtin_cert_pem(const char *buf, size_t len) {
-    struct mg_str label;
-    unsigned char *der = NULL;
-    size_t der_len = 0u;
-    size_t der_cap = 0u;
+/* Extract and Base64-decode the first PEM block to verify header/footer
+ * label parity and non-empty DER payload. */
+static int decode_pem_block(const char *buf, size_t len,
+                            struct mg_str *out_label,
+                            unsigned char **out_der, size_t *out_der_len,
+                            size_t *out_der_cap) {
+    struct mg_str caps[6];
     int rc;
+
+    if (out_der != NULL) *out_der = NULL;
+    if (out_der_len != NULL) *out_der_len = 0u;
+    if (out_der_cap != NULL) *out_der_cap = 0u;
+
+    if (!mg_match(mg_str_n(buf, len),
+                  mg_str("#-----BEGIN #-----#-----END #-----#"), caps)) {
+        return -1;
+    }
+    if (mg_strcmp(caps[1], caps[3]) != 0 || caps[2].len == 0u) {
+        return -1;
+    }
+    rc = decode_pem_body_strict(caps[2].buf, caps[2].len,
+                                out_der, out_der_len, out_der_cap);
+    if (rc != 0) {
+        return rc;
+    }
+    *out_label = caps[1];
+    return 0;
+}
+
+static const char *validate_builtin_rsa_der(const unsigned char *der, size_t der_len) {
+    const unsigned char *p = der;
+    const unsigned char *end = der + der_len;
+    builtin_der_tlv_t seq;
+    builtin_der_tlv_t fields[9];
+    const unsigned char *sp;
+    const unsigned char *send;
+    const unsigned char *n_buf;
+    size_t n_len;
+    size_t i;
+
+    if (builtin_der_next(&p, end, &seq) != 0 || seq.tag != 0x30u) {
+        return "BUILTIN TLS: invalid RSA private key";
+    }
+    sp = seq.val;
+    send = seq.val + seq.len;
+    /* version, n, e, d, p, q, dP, dQ, qInv */
+    for (i = 0u; i < 9u; i++) {
+        if (builtin_der_next(&sp, send, &fields[i]) != 0 || fields[i].tag != 0x02u ||
+            fields[i].len == 0u) {
+            return "BUILTIN TLS: invalid RSA private key";
+        }
+    }
+    n_buf = fields[1].val;
+    n_len = fields[1].len;
+    while (n_len > 0u && n_buf[0] == 0x00u) {
+        n_buf++;
+        n_len--;
+    }
+    if (n_len < 128u || n_len > 512u) {
+        return "BUILTIN TLS: RSA key size must be 1024-4096 bits";
+    }
+    return NULL;
+}
+
+static const char *validate_builtin_ec_p256_der(const unsigned char *der,
+                                                size_t der_len,
+                                                bool sec1_format) {
+    static const unsigned char secp256r1_oid[10] = {
+        0x06u, 0x08u, 0x2Au, 0x86u, 0x48u, 0xCEu, 0x3Du, 0x03u, 0x01u, 0x07u
+    };
+    const unsigned char *p = der;
+    const unsigned char *end = der + der_len;
+    builtin_der_tlv_t seq;
+    builtin_der_tlv_t ver;
+    builtin_der_tlv_t priv;
+    const unsigned char *sp;
+    const unsigned char *send;
+
+    if (sec1_format) {
+        int has_p256_oid = 0;
+        size_t i;
+        if (der_len < 39u || der[0] != 0x30u || (der[1] & 0x80u) != 0u ||
+            memcmp(der + 2, "\x02\x01\x01\x04\x20", 5) != 0) {
+            return "BUILTIN TLS: requires secp256r1 (32B) EC key";
+        }
+        for (i = 39u; i + sizeof(secp256r1_oid) <= der_len; i++) {
+            if (memcmp(der + i, secp256r1_oid, sizeof(secp256r1_oid)) == 0) {
+                has_p256_oid = 1;
+                break;
+            }
+        }
+        if (!has_p256_oid) {
+            return "BUILTIN TLS: requires secp256r1 (32B) EC key";
+        }
+        return NULL;
+    }
+
+    if (builtin_der_next(&p, end, &seq) != 0 || seq.tag != 0x30u) {
+        return "BUILTIN TLS: invalid EC private key";
+    }
+    sp = seq.val;
+    send = seq.val + seq.len;
+    if (builtin_der_next(&sp, send, &ver) != 0 || ver.tag != 0x02u ||
+        ver.len != 1u || ver.val[0] != 0x01u) {
+        return "BUILTIN TLS: invalid EC private key";
+    }
+    if (builtin_der_next(&sp, send, &priv) != 0 || priv.tag != 0x04u ||
+        priv.len != 32u) {
+        return "BUILTIN TLS: requires secp256r1 (32B) EC key";
+    }
+    return NULL;
+}
+
+static const char *validate_builtin_pkcs8_der(const unsigned char *der, size_t der_len) {
+    static const unsigned char rsa_oid[9] = {
+        0x2Au, 0x86u, 0x48u, 0x86u, 0xF7u, 0x0Du, 0x01u, 0x01u, 0x01u
+    };
+    static const unsigned char ec_oid[7] = {
+        0x2Au, 0x86u, 0x48u, 0xCEu, 0x3Du, 0x02u, 0x01u
+    };
+    static const unsigned char p256_oid[8] = {
+        0x2Au, 0x86u, 0x48u, 0xCEu, 0x3Du, 0x03u, 0x01u, 0x07u
+    };
+    const unsigned char *p = der;
+    const unsigned char *end = der + der_len;
+    builtin_der_tlv_t root, ver, alg_seq, alg_oid, alg_param, pk_octets;
+    const unsigned char *rp, *rend, *ap, *aend;
+
+    if (builtin_der_next(&p, end, &root) != 0 || root.tag != 0x30u) {
+        return "BUILTIN TLS: invalid PKCS#8 private key";
+    }
+    rp = root.val;
+    rend = root.val + root.len;
+    if (builtin_der_next(&rp, rend, &ver) != 0 || ver.tag != 0x02u ||
+        builtin_der_next(&rp, rend, &alg_seq) != 0 || alg_seq.tag != 0x30u ||
+        builtin_der_next(&rp, rend, &pk_octets) != 0 || pk_octets.tag != 0x04u) {
+        return "BUILTIN TLS: invalid PKCS#8 private key";
+    }
+    ap = alg_seq.val;
+    aend = alg_seq.val + alg_seq.len;
+    if (builtin_der_next(&ap, aend, &alg_oid) != 0 || alg_oid.tag != 0x06u) {
+        return "BUILTIN TLS: invalid PKCS#8 private key";
+    }
+    if (alg_oid.len == sizeof(rsa_oid) &&
+        memcmp(alg_oid.val, rsa_oid, sizeof(rsa_oid)) == 0) {
+        return validate_builtin_rsa_der(pk_octets.val, pk_octets.len);
+    }
+    if (alg_oid.len == sizeof(ec_oid) &&
+        memcmp(alg_oid.val, ec_oid, sizeof(ec_oid)) == 0) {
+        if (builtin_der_next(&ap, aend, &alg_param) != 0 || alg_param.tag != 0x06u ||
+            alg_param.len != sizeof(p256_oid) ||
+            memcmp(alg_param.val, p256_oid, sizeof(p256_oid)) != 0) {
+            return "BUILTIN TLS: unsupported EC curve (requires secp256r1)";
+        }
+        return validate_builtin_ec_p256_der(pk_octets.val, pk_octets.len, false);
+    }
+    return "BUILTIN TLS: unsupported PKCS#8 key (requires secp256r1 EC or RSA)";
+}
+
+const char *opslet_tls_validate_builtin_cert_pem(const char *buf, size_t len) {
+    static const char begin_hdr[] = "-----BEGIN CERTIFICATE-----";
+    static const char end_hdr[] = "-----END CERTIFICATE-----";
+    const size_t begin_len = sizeof(begin_hdr) - 1u;
+    const size_t end_len = sizeof(end_hdr) - 1u;
+    const char *p = buf;
+    const char *end = buf + len;
+    size_t count = 0u;
 
     if (buf == NULL || len == 0u) {
         return NULL;
     }
-    rc = decode_pem_block(buf, len, &label, &der, &der_len, &der_cap);
-    if (rc == -2) {
-        return "out of memory while validating TLS certificate";
-    }
-    if (rc != 0 || mg_strcmp(label, mg_str("CERTIFICATE")) != 0) {
+    while (p < end) {
+        const char *begin = NULL;
+        const char *finish = NULL;
+        const char *s;
+        unsigned char *der = NULL;
+        size_t der_len = 0u;
+        size_t der_cap = 0u;
+        const unsigned char *dp;
+        builtin_der_tlv_t root;
+        int rc;
+
+        for (s = p; (size_t) (end - s) >= 11u; s++) {
+            if (memcmp(s, "-----BEGIN ", 11) == 0) {
+                begin = s;
+                break;
+            }
+        }
+        if (begin == NULL) {
+            break;
+        }
+        if ((size_t) (end - begin) < begin_len ||
+            memcmp(begin, begin_hdr, begin_len) != 0) {
+            return "OPSLET_TLS_BACKEND=BUILTIN requires valid PEM CERTIFICATE blocks";
+        }
+        for (s = begin + begin_len; (size_t) (end - s) >= end_len; s++) {
+            if (memcmp(s, end_hdr, end_len) == 0) {
+                finish = s;
+                break;
+            }
+        }
+        if (finish == NULL) {
+            return "OPSLET_TLS_BACKEND=BUILTIN requires valid PEM CERTIFICATE blocks";
+        }
+        rc = decode_pem_body_strict(begin + begin_len,
+                                    (size_t) (finish - (begin + begin_len)),
+                                    &der, &der_len, &der_cap);
+        if (rc == -2) {
+            return "out of memory while validating TLS certificate";
+        }
+        if (rc != 0) {
+            return "OPSLET_TLS_BACKEND=BUILTIN requires valid PEM CERTIFICATE blocks";
+        }
+        dp = der;
+        if (builtin_der_next(&dp, der + der_len, &root) != 0 || root.tag != 0x30u) {
+            opslet_sec_wipe(der, der_cap);
+            free(der);
+            return "OPSLET_TLS_BACKEND=BUILTIN requires valid PEM CERTIFICATE blocks";
+        }
         opslet_sec_wipe(der, der_cap);
         free(der);
+        count++;
+        p = finish + end_len;
+    }
+    if (count == 0u) {
         return "OPSLET_TLS_BACKEND=BUILTIN requires a valid PEM CERTIFICATE";
     }
-    opslet_sec_wipe(der, der_cap);
-    free(der);
     return NULL;
 }
 
@@ -378,10 +632,14 @@ const char *opslet_tls_validate_builtin_key_pem(const char *buf, size_t len) {
     unsigned char *der = NULL;
     size_t der_len = 0u;
     size_t der_cap = 0u;
+    const char *err = NULL;
     int rc;
 
     if (buf == NULL || len == 0u) {
         return NULL;
+    }
+    if (strstr(buf, "ENCRYPTED") != NULL) {
+        return "BUILTIN TLS: encrypted private key is unsupported";
     }
     rc = decode_pem_block(buf, len, &label, &der, &der_len, &der_cap);
     if (rc == -2) {
@@ -390,48 +648,23 @@ const char *opslet_tls_validate_builtin_key_pem(const char *buf, size_t len) {
     if (rc != 0) {
         opslet_sec_wipe(der, der_cap);
         free(der);
-        return "BUILTIN TLS: requires PEM SEC1 EC key (secp256r1)";
+        return "BUILTIN TLS: invalid PEM private key (requires secp256r1 EC or RSA)";
     }
-    /* Mongoose's built-in TLS 1.3 only supports SEC1 EC private keys on secp256r1
-     * (32-byte scalar with curve OID 1.2.840.10045.3.1.7); fail fast with an
-     * actionable message before Mongoose built-in TLS fails obscurely at handshake. */
-    if (mg_strcmp(label, mg_str("PRIVATE KEY")) == 0) {
-        opslet_sec_wipe(der, der_cap);
-        free(der);
-        return "BUILTIN TLS: PKCS#8 key unsupported (use SEC1 P-256)";
+    /* Mongoose 7.24 built-in TLS 1.3 supports SEC1 EC (secp256r1), PKCS#1 RSA
+     * (up to 4096-bit), and PKCS#8 (secp256r1 EC or RSA). Fail fast at startup
+     * on unsupported curves/algorithms before handshake. */
+    if (mg_strcmp(label, mg_str("EC PRIVATE KEY")) == 0) {
+        err = validate_builtin_ec_p256_der(der, der_len, true);
+    } else if (mg_strcmp(label, mg_str("RSA PRIVATE KEY")) == 0) {
+        err = validate_builtin_rsa_der(der, der_len);
+    } else if (mg_strcmp(label, mg_str("PRIVATE KEY")) == 0) {
+        err = validate_builtin_pkcs8_der(der, der_len);
+    } else {
+        err = "BUILTIN TLS: expected EC (secp256r1), RSA, or PKCS#8 private key";
     }
-    if (mg_strcmp(label, mg_str("RSA PRIVATE KEY")) == 0) {
-        opslet_sec_wipe(der, der_cap);
-        free(der);
-        return "BUILTIN TLS: RSA key unsupported (use SEC1 P-256)";
-    }
-    if (mg_strcmp(label, mg_str("EC PRIVATE KEY")) != 0) {
-        opslet_sec_wipe(der, der_cap);
-        free(der);
-        return "BUILTIN TLS: requires SEC1 EC key (secp256r1)";
-    }
-    {
-        static const unsigned char secp256r1_oid[10] = {
-            0x06u, 0x08u, 0x2Au, 0x86u, 0x48u, 0xCEu, 0x3Du, 0x03u, 0x01u, 0x07u
-        };
-        int has_p256_oid = 0;
-        size_t i;
-        if (der_len >= 39u && der[0] == 0x30u && (der[1] & 0x80u) == 0u &&
-            memcmp(der + 2, "\x02\x01\x01\x04\x20", 5) == 0) {
-            for (i = 39u; i + sizeof(secp256r1_oid) <= der_len; i++) {
-                if (memcmp(der + i, secp256r1_oid, sizeof(secp256r1_oid)) == 0) {
-                    has_p256_oid = 1;
-                    break;
-                }
-            }
-        }
-        opslet_sec_wipe(der, der_cap);
-        free(der);
-        if (!has_p256_oid) {
-            return "BUILTIN TLS: requires secp256r1 (32B) EC key";
-        }
-    }
-    return NULL;
+    opslet_sec_wipe(der, der_cap);
+    free(der);
+    return err;
 }
 #endif
 
