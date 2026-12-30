@@ -13,12 +13,12 @@
 
 #include "client_internal.h"
 
+#include "opslet/fmt.h"
 #include "opslet/log.h"
 #include "opslet/mqtt_ws.h"
 #include "opslet/pal.h"
 #include "opslet/sec.h"
 
-#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -40,7 +40,7 @@ int cli_mqtt_configure(cli_client_t *cli, const cli_args_t *args, cli_err_t *err
 
     memset(norm, 0, sizeof(norm));
     memset(url_buf, 0, sizeof(url_buf));
-    snprintf(norm, sizeof(norm), "%s", args->host);
+    opslet_snprintf(norm, sizeof(norm), "%s", args->host);
     if (!opslet_mqtt_url_is_ws(norm)) {
         hlen = strlen(norm);
         while (hlen > 0u && norm[hlen - 1u] == '/') {
@@ -49,16 +49,16 @@ int cli_mqtt_configure(cli_client_t *cli, const cli_args_t *args, cli_err_t *err
     }
 
     if (strncmp(norm, "tcp://", 6) == 0) {
-        n = snprintf(url_buf, sizeof(url_buf), "mqtt://%s", norm + 6);
+        n = opslet_snprintf(url_buf, sizeof(url_buf), "mqtt://%s", norm + 6);
     } else if (strncmp(norm, "tcps://", 7) == 0) {
-        n = snprintf(url_buf, sizeof(url_buf), "mqtts://%s", norm + 7);
+        n = opslet_snprintf(url_buf, sizeof(url_buf), "mqtts://%s", norm + 7);
     } else if (strncmp(norm, "ssl://", 6) == 0) {
-        n = snprintf(url_buf, sizeof(url_buf), "mqtts://%s", norm + 6);
+        n = opslet_snprintf(url_buf, sizeof(url_buf), "mqtts://%s", norm + 6);
     } else if (strncmp(norm, "tls://", 6) == 0) {
-        n = snprintf(url_buf, sizeof(url_buf), "mqtts://%s", norm + 6);
+        n = opslet_snprintf(url_buf, sizeof(url_buf), "mqtts://%s", norm + 6);
     } else if (strncmp(norm, "mqtt://", 7) == 0 || strncmp(norm, "mqtts://", 8) == 0 ||
                opslet_mqtt_url_is_ws(norm)) {
-        n = snprintf(url_buf, sizeof(url_buf), "%s", norm);
+        n = opslet_snprintf(url_buf, sizeof(url_buf), "%s", norm);
     } else {
         opslet_sec_wipe(norm, sizeof(norm));
         set_cli_err(err, OPSLET_ERR_BAD_REQUEST, "unsupported MQTT host URL scheme");
@@ -70,7 +70,7 @@ int cli_mqtt_configure(cli_client_t *cli, const cli_args_t *args, cli_err_t *err
         set_cli_err(err, OPSLET_ERR_BAD_REQUEST, "MQTT host URL is too long");
         return CLI_E_PROTO;
     }
-    snprintf(cli->mqtt_url, sizeof(cli->mqtt_url), "%s", url_buf);
+    opslet_snprintf(cli->mqtt_url, sizeof(cli->mqtt_url), "%s", url_buf);
     opslet_sec_wipe(url_buf, sizeof(url_buf));
 
     if (mg_url_host(cli->mqtt_url).len == 0u) {
@@ -78,11 +78,11 @@ int cli_mqtt_configure(cli_client_t *cli, const cli_args_t *args, cli_err_t *err
         return CLI_E_PROTO;
     }
 
-    snprintf(cli->node_id, sizeof(cli->node_id), "%s", args->node_id);
+    opslet_snprintf(cli->node_id, sizeof(cli->node_id), "%s", args->node_id);
     pfx = (args->mqtt_prefix[0] != '\0') ? args->mqtt_prefix : "opslet";
-    snprintf(cli->mqtt_prefix, sizeof(cli->mqtt_prefix), "%s", pfx);
-    snprintf(cli->mqtt_user, sizeof(cli->mqtt_user), "%s", args->mqtt_user);
-    snprintf(cli->mqtt_pass, sizeof(cli->mqtt_pass), "%s", args->mqtt_pass);
+    opslet_snprintf(cli->mqtt_prefix, sizeof(cli->mqtt_prefix), "%s", pfx);
+    opslet_snprintf(cli->mqtt_user, sizeof(cli->mqtt_user), "%s", args->mqtt_user);
+    opslet_snprintf(cli->mqtt_pass, sizeof(cli->mqtt_pass), "%s", args->mqtt_pass);
 
     if (pal_random_bytes(rnd, sizeof(rnd)) != 0) {
         set_cli_err(err, OPSLET_ERR_INTERNAL_ERROR, "failed to generate MQTT controller id");
@@ -90,49 +90,49 @@ int cli_mqtt_configure(cli_client_t *cli, const cli_args_t *args, cli_err_t *err
     }
     opslet_sec_hex_encode(rnd, sizeof(rnd), hex);
     opslet_sec_wipe(rnd, sizeof(rnd));
-    n = snprintf(cli->mqtt_ctrl_id, sizeof(cli->mqtt_ctrl_id), "c-%s", hex);
+    n = opslet_snprintf(cli->mqtt_ctrl_id, sizeof(cli->mqtt_ctrl_id), "c-%s", hex);
     if (n <= 0 || (size_t) n >= sizeof(cli->mqtt_ctrl_id)) {
         rc = CLI_E_PROTO;
         goto fail;
     }
-    n = snprintf(cli->mqtt_client_id, sizeof(cli->mqtt_client_id), "opsctl-%s", hex);
+    n = opslet_snprintf(cli->mqtt_client_id, sizeof(cli->mqtt_client_id), "opsctl-%s", hex);
     opslet_sec_wipe(hex, sizeof(hex));
     if (n <= 0 || (size_t) n >= sizeof(cli->mqtt_client_id)) {
         rc = CLI_E_PROTO;
         goto fail;
     }
 
-    n = snprintf(base, sizeof(base), "%s/%s/c/%s",
+    n = opslet_snprintf(base, sizeof(base), "%s/%s/c/%s",
                  cli->mqtt_prefix, cli->node_id, cli->mqtt_ctrl_id);
     if (n <= 0 || (size_t) n >= sizeof(base)) {
         goto fail;
     }
-    n = snprintf(cli->mqtt_topic_ctrl_down, sizeof(cli->mqtt_topic_ctrl_down),
+    n = opslet_snprintf(cli->mqtt_topic_ctrl_down, sizeof(cli->mqtt_topic_ctrl_down),
                  "%s/ctrl/down", base);
     if (n <= 0 || (size_t) n >= sizeof(cli->mqtt_topic_ctrl_down)) goto fail;
-    n = snprintf(cli->mqtt_topic_ctrl_up, sizeof(cli->mqtt_topic_ctrl_up),
+    n = opslet_snprintf(cli->mqtt_topic_ctrl_up, sizeof(cli->mqtt_topic_ctrl_up),
                  "%s/ctrl/up", base);
     if (n <= 0 || (size_t) n >= sizeof(cli->mqtt_topic_ctrl_up)) goto fail;
-    n = snprintf(cli->mqtt_topic_stream_down, sizeof(cli->mqtt_topic_stream_down),
+    n = opslet_snprintf(cli->mqtt_topic_stream_down, sizeof(cli->mqtt_topic_stream_down),
                  "%s/stream/down", base);
     if (n <= 0 || (size_t) n >= sizeof(cli->mqtt_topic_stream_down)) goto fail;
-    n = snprintf(cli->mqtt_topic_stream_up, sizeof(cli->mqtt_topic_stream_up),
+    n = opslet_snprintf(cli->mqtt_topic_stream_up, sizeof(cli->mqtt_topic_stream_up),
                  "%s/stream/up", base);
     if (n <= 0 || (size_t) n >= sizeof(cli->mqtt_topic_stream_up)) goto fail;
 
-    n = snprintf(cli->mqtt_aad_ctrl_down, sizeof(cli->mqtt_aad_ctrl_down),
+    n = opslet_snprintf(cli->mqtt_aad_ctrl_down, sizeof(cli->mqtt_aad_ctrl_down),
                  "mqtt:c2a:%s", cli->mqtt_topic_ctrl_down);
     if (n <= 0 || (size_t) n >= sizeof(cli->mqtt_aad_ctrl_down)) goto fail;
-    n = snprintf(cli->mqtt_aad_ctrl_up, sizeof(cli->mqtt_aad_ctrl_up),
+    n = opslet_snprintf(cli->mqtt_aad_ctrl_up, sizeof(cli->mqtt_aad_ctrl_up),
                  "mqtt:a2c:%s", cli->mqtt_topic_ctrl_up);
     if (n <= 0 || (size_t) n >= sizeof(cli->mqtt_aad_ctrl_up)) goto fail;
-    n = snprintf(cli->mqtt_aad_stream_down, sizeof(cli->mqtt_aad_stream_down),
+    n = opslet_snprintf(cli->mqtt_aad_stream_down, sizeof(cli->mqtt_aad_stream_down),
                  "mqtt:c2a:%s", cli->mqtt_topic_stream_down);
     if (n <= 0 || (size_t) n >= sizeof(cli->mqtt_aad_stream_down)) goto fail;
-    n = snprintf(cli->mqtt_aad_stream_up, sizeof(cli->mqtt_aad_stream_up),
+    n = opslet_snprintf(cli->mqtt_aad_stream_up, sizeof(cli->mqtt_aad_stream_up),
                  "mqtt:a2c:%s", cli->mqtt_topic_stream_up);
     if (n <= 0 || (size_t) n >= sizeof(cli->mqtt_aad_stream_up)) goto fail;
-    n = snprintf(cli->mqtt_channel_id, sizeof(cli->mqtt_channel_id), "mqtt:%s", base);
+    n = opslet_snprintf(cli->mqtt_channel_id, sizeof(cli->mqtt_channel_id), "mqtt:%s", base);
     if (n <= 0 || (size_t) n >= sizeof(cli->mqtt_channel_id)) goto fail;
 
     return CLI_OK;
@@ -630,7 +630,7 @@ static void mqtt_ev_handler(struct mg_connection *c, int ev, void *ev_data) {
         }
     } else if (ev == MG_EV_ERROR) {
         if (ev_data != NULL) {
-            snprintf(cli->mqtt_last_err, sizeof(cli->mqtt_last_err), "%s",
+            opslet_snprintf(cli->mqtt_last_err, sizeof(cli->mqtt_last_err), "%s",
                      (const char *) ev_data);
         }
     } else if (ev == MG_EV_CLOSE) {
@@ -651,7 +651,7 @@ static void mqtt_ev_handler(struct mg_connection *c, int ev, void *ev_data) {
         if (!cli->mqtt_handshake_done) {
             cli->mqtt_handshake_done = true;
             if (cli->mqtt_handshake_status == 0 && cli->mqtt_last_err[0] == '\0') {
-                snprintf(cli->mqtt_last_err, sizeof(cli->mqtt_last_err), "%s",
+                opslet_snprintf(cli->mqtt_last_err, sizeof(cli->mqtt_last_err), "%s",
                          "MQTT connection closed during handshake");
             }
         }

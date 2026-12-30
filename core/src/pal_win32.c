@@ -11,6 +11,7 @@
 #define _WIN32_WINNT 0x0600
 #endif
 
+#include "opslet/fmt.h"
 #include "opslet/pal.h"
 #include "opslet/sec.h"
 #include "opslet/utf8_win.h"
@@ -803,12 +804,12 @@ static void pal_win_get_chcp_cmd(char *out, size_t out_cap) {
         u8dir[0] != '\0' && strchr(u8dir, '"') == NULL) {
         size_t dlen = strlen(u8dir);
         const char *sep = (u8dir[dlen - 1u] == '\\' || u8dir[dlen - 1u] == '/') ? "" : "\\";
-        int written = snprintf(out, out_cap, "\"%s%sSystem32\\chcp.com\"", u8dir, sep);
+        int written = opslet_snprintf(out, out_cap, "\"%s%sSystem32\\chcp.com\"", u8dir, sep);
         if (written > 0 && (size_t) written < out_cap) {
             return;
         }
     }
-    snprintf(out, out_cap, "%s", "chcp");
+    opslet_snprintf(out, out_cap, "%s", "chcp");
 }
 
 static size_t pal_win_cp_to_utf8(const uint8_t *src, size_t src_len,
@@ -1015,7 +1016,7 @@ int pal_proc_spawn(pal_proc_t **proc, const pal_spawn_opts_t *opts) {
             fail_errno = ENOMEM;
             goto fail;
         }
-        snprintf(cmd_utf8, cmd_buf_len, "\"%s\" /D /S /C \"%s 65001 >nul 2>nul & (call ) & %s\"",
+        opslet_snprintf(cmd_utf8, cmd_buf_len, "\"%s\" /D /S /C \"%s 65001 >nul 2>nul & (call ) & %s\"",
                  shell, chcp_cmd, opts->cmd);
     } else if (pal_is_powershell(shell)) {
         static const char k_ps_utf8_prefix[] =
@@ -2487,14 +2488,14 @@ int pal_run_probe(const char *exe_path,
     if (exe_path == NULL || exe_path[0] == '\0' || argv == NULL || argv[0] == NULL) {
         errno = EINVAL;
         if (err_buf != NULL && err_cap > 0u) {
-            snprintf(err_buf, err_cap, "invalid probe arguments");
+            opslet_snprintf(err_buf, err_cap, "invalid probe arguments");
         }
         return PAL_PROBE_ERR;
     }
 
     if (pal_flag_get(cancel_flag)) {
         if (err_buf != NULL && err_cap > 0u) {
-            snprintf(err_buf, err_cap, "probe canceled");
+            opslet_snprintf(err_buf, err_cap, "probe canceled");
         }
         return PAL_PROBE_CANCELED;
     }
@@ -2504,7 +2505,7 @@ int pal_run_probe(const char *exe_path,
     if (exe_w == NULL || cmdline == NULL) {
         fail_errno = ENOMEM;
         if (err_buf != NULL && err_cap > 0u) {
-            snprintf(err_buf, err_cap, "failed to encode probe command line");
+            opslet_snprintf(err_buf, err_cap, "failed to encode probe command line");
         }
         goto cleanup;
     }
@@ -2519,7 +2520,7 @@ int pal_run_probe(const char *exe_path,
         in_rd = NULL;
         fail_errno = pal_map_win_err(GetLastError());
         if (err_buf != NULL && err_cap > 0u) {
-            snprintf(err_buf, err_cap, "failed to open NUL device");
+            opslet_snprintf(err_buf, err_cap, "failed to open NUL device");
         }
         goto cleanup;
     }
@@ -2528,7 +2529,7 @@ int pal_run_probe(const char *exe_path,
         !CreatePipe(&err_rd, &err_wr, &sa, 0)) {
         fail_errno = pal_map_win_err(GetLastError());
         if (err_buf != NULL && err_cap > 0u) {
-            snprintf(err_buf, err_cap, "failed to create probe pipes");
+            opslet_snprintf(err_buf, err_cap, "failed to create probe pipes");
         }
         goto cleanup;
     }
@@ -2576,7 +2577,7 @@ int pal_run_probe(const char *exe_path,
         DWORD werr = GetLastError();
         fail_errno = pal_map_win_err(werr);
         if (err_buf != NULL && err_cap > 0u) {
-            snprintf(err_buf, err_cap, "CreateProcessW failed (error %lu)", (unsigned long) werr);
+            opslet_snprintf(err_buf, err_cap, "CreateProcessW failed (error %lu)", (unsigned long) werr);
         }
         goto cleanup;
     }
@@ -2639,7 +2640,7 @@ int pal_run_probe(const char *exe_path,
             (void) WaitForSingleObject(pi.hProcess, 1000);
             rc = PAL_PROBE_CANCELED;
             if (err_buf != NULL && err_cap > 0u) {
-                snprintf(err_buf, err_cap, "probe canceled");
+                opslet_snprintf(err_buf, err_cap, "probe canceled");
             }
             goto cleanup;
         }
@@ -2671,7 +2672,7 @@ int pal_run_probe(const char *exe_path,
             fail_errno = ETIMEDOUT;
             rc = PAL_PROBE_TIMEOUT;
             if (err_buf != NULL && err_cap > 0u) {
-                snprintf(err_buf, err_cap, "probe timed out after %u ms",
+                opslet_snprintf(err_buf, err_cap, "probe timed out after %u ms",
                          (unsigned) eff_timeout_ms);
             }
             goto cleanup;

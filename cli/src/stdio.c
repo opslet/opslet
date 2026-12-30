@@ -13,6 +13,7 @@
 
 #include "client_internal.h"
 
+#include "opslet/fmt.h"
 #include "opslet/pal.h"
 #include "opslet/utf8_win.h"
 
@@ -520,6 +521,7 @@ void cli_fputs_stderr(const char *s) {
     }
 }
 
+CLI_PRINTF_ATTR(2, 0)
 static void cli_vprintf_common(bool to_stderr, const char *fmt, va_list ap) {
     char stack_buf[1024];
     va_list ap2;
@@ -529,7 +531,7 @@ static void cli_vprintf_common(bool to_stderr, const char *fmt, va_list ap) {
         return;
     }
     va_copy(ap2, ap);
-    n = vsnprintf(stack_buf, sizeof(stack_buf), fmt, ap);
+    n = opslet_vsnprintf(stack_buf, sizeof(stack_buf), fmt, ap);
     if (n < 0) {
         va_end(ap2);
         return;
@@ -547,7 +549,7 @@ static void cli_vprintf_common(bool to_stderr, const char *fmt, va_list ap) {
         size_t cap = (size_t) n + 1u;
         char *heap_buf = (char *) malloc(cap);
         if (heap_buf != NULL) {
-            int n2 = vsnprintf(heap_buf, cap, fmt, ap2);
+            int n2 = opslet_vsnprintf(heap_buf, cap, fmt, ap2);
             if (n2 > 0) {
                 size_t wlen = ((size_t) n2 < cap) ? (size_t) n2 : (cap - 1u);
                 if (to_stderr) {

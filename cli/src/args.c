@@ -13,6 +13,7 @@
 
 #include "args.h"
 
+#include "opslet/fmt.h"
 #include "opslet/conf.h"
 #include "opslet/config_defs.h"
 #include "opslet/dns.h"
@@ -29,7 +30,7 @@
 
 static void set_err(char *err_buf, size_t err_cap, const char *msg) {
     if (err_buf != NULL && err_cap > 0u) {
-        snprintf(err_buf, err_cap, "%s", msg != NULL ? msg : "invalid arguments");
+        opslet_snprintf(err_buf, err_cap, "%s", msg != NULL ? msg : "invalid arguments");
     }
 }
 
@@ -40,7 +41,7 @@ static void set_errf(char *err_buf, size_t err_cap, const char *fmt, ...) {
         return;
     }
     va_start(ap, fmt);
-    vsnprintf(err_buf, err_cap, fmt, ap);
+    opslet_vsnprintf(err_buf, err_cap, fmt, ap);
     va_end(ap);
 }
 
@@ -756,7 +757,7 @@ static int apply_cli_env_vars(cli_args_t *args, char *err_buf, size_t err_cap) {
             args->log_level_env_raw[0] = '\0';
         } else {
             args->log_level_env_invalid = true;
-            (void) snprintf(args->log_level_env_raw, sizeof(args->log_level_env_raw),
+            (void) opslet_snprintf(args->log_level_env_raw, sizeof(args->log_level_env_raw),
                             "%s", env_buf);
         }
     }
@@ -1593,7 +1594,7 @@ void cli_print_version(FILE *out) {
     if (pal_get_sysinfo(&info) != 0) {
         memset(&info, 0, sizeof(info));
     }
-    fprintf(out, "opsctl %s (%s/%s, tls=%s, log_max=%s)\n",
+    opslet_fprintf(out, "opsctl %s (%s/%s, tls=%s, log_max=%s)\n",
             OPSLET_VERSION,
             info.os[0] != '\0' ? info.os : "unknown",
             info.arch[0] != '\0' ? info.arch : "unknown",
@@ -1603,7 +1604,7 @@ void cli_print_version(FILE *out) {
 
 void cli_print_usage(FILE *out, const char *prog_name) {
     const char *prog = (prog_name != NULL && prog_name[0] != '\0') ? prog_name : "opsctl";
-    fprintf(out,
+    opslet_fprintf(out,
             "Usage: %s [GLOBAL OPTIONS] <SUBCOMMAND> [ARGS...]\n"
             "\n"
             "Global Options:\n"

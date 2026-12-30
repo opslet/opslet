@@ -5,6 +5,7 @@
 
 #if !OPSLET_TLS_NONE
 
+#include "opslet/fmt.h"
 #include "opslet/mg.h"
 #include "opslet/pal.h"
 #include "opslet/sec.h"
@@ -35,7 +36,7 @@
 
 static void set_pem_err(char *err_buf, size_t err_cap, const char *msg) {
     if (err_buf != NULL && err_cap > 0u) {
-        snprintf(err_buf, err_cap, "%s", msg != NULL ? msg : "TLS PEM error");
+        opslet_snprintf(err_buf, err_cap, "%s", msg != NULL ? msg : "TLS PEM error");
     }
 }
 
@@ -60,14 +61,14 @@ int opslet_tls_load_pem_file(const char *path, char **out_buf, size_t *out_len,
     fp = pal_file_open_read_reg(path, true, &file_size, NULL);
     if (fp == NULL) {
         if (err_buf != NULL && err_cap > 0u) {
-            snprintf(err_buf, err_cap, "cannot open TLS file '%s': %s", path, strerror(errno));
+            opslet_snprintf(err_buf, err_cap, "cannot open TLS file '%s': %s", path, strerror(errno));
         }
         return -1;
     }
     if (file_size == 0u || file_size > 2ULL * 1024ULL * 1024ULL) {
         fclose(fp);
         if (err_buf != NULL && err_cap > 0u) {
-            snprintf(err_buf, err_cap, "invalid TLS PEM file '%s'", path);
+            opslet_snprintf(err_buf, err_cap, "invalid TLS PEM file '%s'", path);
         }
         return -2;
     }
@@ -84,7 +85,7 @@ int opslet_tls_load_pem_file(const char *path, char **out_buf, size_t *out_len,
         opslet_sec_wipe(buf, cap);
         free(buf);
         if (err_buf != NULL && err_cap > 0u) {
-            snprintf(err_buf, err_cap, "failed to read TLS PEM file '%s'", path);
+            opslet_snprintf(err_buf, err_cap, "failed to read TLS PEM file '%s'", path);
         }
         return -1;
     }
@@ -121,7 +122,7 @@ int opslet_tls_load_pem_file(const char *path, char **out_buf, size_t *out_len,
         opslet_sec_wipe(buf, cap);
         free(buf);
         if (err_buf != NULL && err_cap > 0u) {
-            snprintf(err_buf, err_cap, "invalid TLS PEM file '%s'", path);
+            opslet_snprintf(err_buf, err_cap, "invalid TLS PEM file '%s'", path);
         }
         return -2;
     }
@@ -140,7 +141,7 @@ int opslet_tls_load_pem_file(const char *path, char **out_buf, size_t *out_len,
             opslet_sec_wipe(buf, cap);
             free(buf);
             if (err_buf != NULL && err_cap > 0u) {
-                snprintf(err_buf, err_cap, "invalid TLS PEM file '%s'", path);
+                opslet_snprintf(err_buf, err_cap, "invalid TLS PEM file '%s'", path);
             }
             return -2;
         }
@@ -399,7 +400,7 @@ static int openssl_validate_ca_pem(SSL_CTX *ctx, const char *ca_buf, size_t ca_l
                 X509_free(x);
                 BIO_free(bio);
                 if (err_buf != NULL && err_cap > 0u) {
-                    snprintf(err_buf, err_cap, "invalid %s TLS CA certificate", role);
+                    opslet_snprintf(err_buf, err_cap, "invalid %s TLS CA certificate", role);
                 }
                 return -1;
             }
@@ -414,7 +415,7 @@ static int openssl_validate_ca_pem(SSL_CTX *ctx, const char *ca_buf, size_t ca_l
             !(ERR_GET_LIB(err) == ERR_LIB_PEM && ERR_GET_REASON(err) == PEM_R_NO_START_LINE)) {
             BIO_free(bio);
             if (err_buf != NULL && err_cap > 0u) {
-                snprintf(err_buf, err_cap, "invalid %s TLS CA PEM certificate", role);
+                opslet_snprintf(err_buf, err_cap, "invalid %s TLS CA PEM certificate", role);
             }
             return -1;
         }
@@ -422,7 +423,7 @@ static int openssl_validate_ca_pem(SSL_CTX *ctx, const char *ca_buf, size_t ca_l
     BIO_free(bio);
     if (count == 0u) {
         if (err_buf != NULL && err_cap > 0u) {
-            snprintf(err_buf, err_cap, "invalid %s TLS CA PEM certificate", role);
+            opslet_snprintf(err_buf, err_cap, "invalid %s TLS CA PEM certificate", role);
         }
         return -1;
     }
@@ -454,7 +455,7 @@ static int openssl_validate_cert_chain(SSL_CTX *ctx, const char *cert_buf, size_
         X509_free(leaf);
         BIO_free(bio);
         if (err_buf != NULL && err_cap > 0u) {
-            snprintf(err_buf, err_cap, "invalid %s TLS certificate PEM", role);
+            opslet_snprintf(err_buf, err_cap, "invalid %s TLS certificate PEM", role);
         }
         return -1;
     }
@@ -465,7 +466,7 @@ static int openssl_validate_cert_chain(SSL_CTX *ctx, const char *cert_buf, size_
             X509_free(extra);
             BIO_free(bio);
             if (err_buf != NULL && err_cap > 0u) {
-                snprintf(err_buf, err_cap, "invalid %s TLS certificate chain", role);
+                opslet_snprintf(err_buf, err_cap, "invalid %s TLS certificate chain", role);
             }
             return -1;
         }
@@ -476,7 +477,7 @@ static int openssl_validate_cert_chain(SSL_CTX *ctx, const char *cert_buf, size_
             !(ERR_GET_LIB(err) == ERR_LIB_PEM && ERR_GET_REASON(err) == PEM_R_NO_START_LINE)) {
             BIO_free(bio);
             if (err_buf != NULL && err_cap > 0u) {
-                snprintf(err_buf, err_cap, "invalid %s TLS certificate chain", role);
+                opslet_snprintf(err_buf, err_cap, "invalid %s TLS certificate chain", role);
             }
             return -1;
         }
@@ -508,7 +509,7 @@ static int openssl_validate_key(SSL_CTX *ctx, const char *key_buf, size_t key_le
     BIO_free(bio);
     if (pkey == NULL) {
         if (err_buf != NULL && err_cap > 0u) {
-            snprintf(err_buf, err_cap, "invalid or encrypted %s TLS private key PEM", role);
+            opslet_snprintf(err_buf, err_cap, "invalid or encrypted %s TLS private key PEM", role);
         }
         return -1;
     }
@@ -522,9 +523,9 @@ static int openssl_validate_key(SSL_CTX *ctx, const char *key_buf, size_t key_le
                 || reason == SSL_R_KEY_VALUES_MISMATCH
 #endif
             ) {
-                snprintf(err_buf, err_cap, "%s TLS certificate and private key do not match", role);
+                opslet_snprintf(err_buf, err_cap, "%s TLS certificate and private key do not match", role);
             } else {
-                snprintf(err_buf, err_cap, "invalid %s TLS private key PEM", role);
+                opslet_snprintf(err_buf, err_cap, "invalid %s TLS private key PEM", role);
             }
         }
         return -1;
@@ -591,7 +592,7 @@ int opslet_tls_validate_pem_bundle(const char *ca_buf, size_t ca_len,
         if (cert_buf != NULL && cert_len > 0u && key_buf != NULL && key_len > 0u) {
             if (SSL_CTX_check_private_key(ctx) != 1) {
                 if (err_buf != NULL && err_cap > 0u) {
-                    snprintf(err_buf, err_cap, "%s TLS certificate and private key do not match", role);
+                    opslet_snprintf(err_buf, err_cap, "%s TLS certificate and private key do not match", role);
                 }
                 goto done;
             }
@@ -623,7 +624,7 @@ int opslet_tls_validate_pem_bundle(const char *ca_buf, size_t ca_len,
         if (ca_buf != NULL && ca_len > 0u) {
             if (mbedtls_x509_crt_parse(&ca, (const unsigned char *) ca_buf, ca_len + 1u) != 0) {
                 if (err_buf != NULL && err_cap > 0u) {
-                    snprintf(err_buf, err_cap, "invalid %s TLS CA PEM certificate", role);
+                    opslet_snprintf(err_buf, err_cap, "invalid %s TLS CA PEM certificate", role);
                 }
                 goto mbed_done;
             }
@@ -631,7 +632,7 @@ int opslet_tls_validate_pem_bundle(const char *ca_buf, size_t ca_len,
         if (cert_buf != NULL && cert_len > 0u) {
             if (mbedtls_x509_crt_parse(&cert, (const unsigned char *) cert_buf, cert_len + 1u) != 0) {
                 if (err_buf != NULL && err_cap > 0u) {
-                    snprintf(err_buf, err_cap, "invalid %s TLS certificate PEM", role);
+                    opslet_snprintf(err_buf, err_cap, "invalid %s TLS certificate PEM", role);
                 }
                 goto mbed_done;
             }
@@ -645,7 +646,7 @@ int opslet_tls_validate_pem_bundle(const char *ca_buf, size_t ca_len,
                                      NULL, 0u) != 0) {
 #endif
                 if (err_buf != NULL && err_cap > 0u) {
-                    snprintf(err_buf, err_cap, "invalid or encrypted %s TLS private key PEM", role);
+                    opslet_snprintf(err_buf, err_cap, "invalid or encrypted %s TLS private key PEM", role);
                 }
                 goto mbed_done;
             }
@@ -657,7 +658,7 @@ int opslet_tls_validate_pem_bundle(const char *ca_buf, size_t ca_len,
             if (mbedtls_pk_check_pair(&cert.pk, &pk) != 0) {
 #endif
                 if (err_buf != NULL && err_cap > 0u) {
-                    snprintf(err_buf, err_cap, "%s TLS certificate and private key do not match", role);
+                    opslet_snprintf(err_buf, err_cap, "%s TLS certificate and private key do not match", role);
                 }
                 goto mbed_done;
             }

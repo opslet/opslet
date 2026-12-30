@@ -14,6 +14,7 @@
 #include "exec/exec_mgr.h"
 
 #include "dispatcher.h"
+#include "opslet/fmt.h"
 #include "opslet/log.h"
 #include "opslet/pal.h"
 #include "opslet/protocol.h"
@@ -475,7 +476,7 @@ static int write_temp_script(uint32_t stream_id, const char *shell,
     (void) shell;
     if (strchr(tmp_dir, '\'') != NULL || strchr(tmp_dir, '"') != NULL ||
         strchr(tmp_dir, '\n') != NULL) {
-        snprintf(tmp_dir, sizeof(tmp_dir), "%s", "/tmp");
+        opslet_snprintf(tmp_dir, sizeof(tmp_dir), "%s", "/tmp");
     }
 #endif
 
@@ -501,11 +502,11 @@ static int write_temp_script(uint32_t stream_id, const char *shell,
             const char *sep = (dlen > 0u && (tmp_dir[dlen - 1u] == '\\' || tmp_dir[dlen - 1u] == '/'))
                                   ? ""
                                   : "\\";
-            n = snprintf(out_path, out_cap, "%s%s.opslet_scr_%lu_%u_%s%s",
+            n = opslet_snprintf(out_path, out_cap, "%s%s.opslet_scr_%lu_%u_%s%s",
                          tmp_dir, sep, pal_getpid(), (unsigned) stream_id, rhex, ext);
         }
 #else
-        n = snprintf(out_path, out_cap, "%s/.opslet_scr_%lu_%u_%s%s",
+        n = opslet_snprintf(out_path, out_cap, "%s/.opslet_scr_%lu_%u_%s%s",
                      tmp_dir, pal_getpid(), (unsigned) stream_id, rhex, ext);
 #endif
         if (n < 0 || (size_t) n >= out_cap) {
@@ -574,7 +575,7 @@ static bool exec_json_opt_ok(uint64_t ch_id, const opslet_envelope_t *env,
                                         OPSLET_ERR_INTERNAL_ERROR, "out of memory");
         return false;
     }
-    snprintf(msg, sizeof(msg), "invalid %s parameter", field);
+    opslet_snprintf(msg, sizeof(msg), "invalid %s parameter", field);
     (void) dispatcher_send_resp_err(ch_id, env->id, env->op,
                                     OPSLET_ERR_BAD_REQUEST, msg);
     return false;
@@ -706,7 +707,7 @@ void exec_mgr_handle_run(uint64_t ch_id, const opslet_envelope_t *env) {
             goto cleanup;
         }
     } else if (g_exec.cfg != NULL && g_exec.cfg->root_dir_real[0] != '\0') {
-        snprintf(resolved_cwd, sizeof(resolved_cwd), "%s", g_exec.cfg->root_dir_real);
+        opslet_snprintf(resolved_cwd, sizeof(resolved_cwd), "%s", g_exec.cfg->root_dir_real);
         has_cwd = true;
     }
 
@@ -753,7 +754,7 @@ void exec_mgr_handle_run(uint64_t ch_id, const opslet_envelope_t *env) {
         }
 #ifdef _WIN32
         if (win_shell_is_cmd(sopts.shell)) {
-            snprintf(script_cmd_buf, sizeof(script_cmd_buf), "\"%s\"", tmp_script);
+            opslet_snprintf(script_cmd_buf, sizeof(script_cmd_buf), "\"%s\"", tmp_script);
         } else if (win_shell_is_powershell(sopts.shell)) {
             if (!win_ps_format_single_quoted_call(tmp_script, script_cmd_buf,
                                                   sizeof(script_cmd_buf))) {
@@ -764,10 +765,10 @@ void exec_mgr_handle_run(uint64_t ch_id, const opslet_envelope_t *env) {
                 goto cleanup;
             }
         } else {
-            snprintf(script_cmd_buf, sizeof(script_cmd_buf), "exec \"$0\" '%s'", tmp_script);
+            opslet_snprintf(script_cmd_buf, sizeof(script_cmd_buf), "exec \"$0\" '%s'", tmp_script);
         }
 #else
-        snprintf(script_cmd_buf, sizeof(script_cmd_buf), "exec \"$0\" '%s'", tmp_script);
+        opslet_snprintf(script_cmd_buf, sizeof(script_cmd_buf), "exec \"$0\" '%s'", tmp_script);
 #endif
         sopts.cmd = script_cmd_buf;
     } else {
@@ -864,21 +865,21 @@ void exec_mgr_handle_run(uint64_t ch_id, const opslet_envelope_t *env) {
     g_exec.next_task_num++;
     slot->in_use = true;
     slot->state = EXEC_STATE_RUNNING;
-    snprintf(slot->task_id, sizeof(slot->task_id), "t-%u", (unsigned) g_exec.next_task_num);
+    opslet_snprintf(slot->task_id, sizeof(slot->task_id), "t-%u", (unsigned) g_exec.next_task_num);
     slot->stream_id = stream_id;
     slot->next_seq = 0u;
     slot->channel_id = ch_id;
     slot->stream_mode = stream_mode;
-    snprintf(slot->req_id, sizeof(slot->req_id), "%s", env->id);
+    opslet_snprintf(slot->req_id, sizeof(slot->req_id), "%s", env->id);
     slot->proc = proc;
     slot->stdin_q = stdin_q;
     slot->worker = worker;
     if (tmp_script[0] != '\0') {
-        snprintf(slot->tmp_script_path, sizeof(slot->tmp_script_path), "%s", tmp_script);
+        opslet_snprintf(slot->tmp_script_path, sizeof(slot->tmp_script_path), "%s", tmp_script);
     }
     slot->start_ms = pal_time_ms();
     slot->deadline_ms = slot->start_ms + (uint64_t) timeout_ms;
-    snprintf(slot->reason, sizeof(slot->reason), "%s", "ok");
+    opslet_snprintf(slot->reason, sizeof(slot->reason), "%s", "ok");
 
     OPSLET_LOGI("exec", "task started task_id=%s channel=%llu stream=%d timeout_ms=%u",
                 slot->task_id, (unsigned long long) ch_id,
@@ -886,7 +887,7 @@ void exec_mgr_handle_run(uint64_t ch_id, const opslet_envelope_t *env) {
 
     if (stream_mode) {
         char data_buf[160];
-        snprintf(data_buf, sizeof(data_buf),
+        opslet_snprintf(data_buf, sizeof(data_buf),
                  "{\"task_id\":\"%s\",\"stream_id\":%u,\"status\":\"running\"}",
                  slot->task_id, (unsigned) slot->stream_id);
         (void) dispatcher_send_resp_ok(ch_id, env->id, env->op, data_buf);
@@ -1382,13 +1383,13 @@ void exec_mgr_on_wakeup(const wakeup_event_t *ev) {
         t->exited_ms = now_ms;
         t->exit_code = ev->exit_code;
         if (t->timed_out) {
-            snprintf(t->reason, sizeof(t->reason), "%s", "timeout");
+            opslet_snprintf(t->reason, sizeof(t->reason), "%s", "timeout");
         } else if (t->killed) {
-            snprintf(t->reason, sizeof(t->reason), "%s", "killed");
+            opslet_snprintf(t->reason, sizeof(t->reason), "%s", "killed");
         } else if (ev->err != 0) {
-            snprintf(t->reason, sizeof(t->reason), "%s", "error");
+            opslet_snprintf(t->reason, sizeof(t->reason), "%s", "error");
         } else {
-            snprintf(t->reason, sizeof(t->reason), "%s", "ok");
+            opslet_snprintf(t->reason, sizeof(t->reason), "%s", "ok");
         }
 
         OPSLET_LOGI("exec", "task exited task_id=%s exit_code=%d reason=%s duration_ms=%llu",
@@ -1409,7 +1410,7 @@ void exec_mgr_on_wakeup(const wakeup_event_t *ev) {
                 eof_hdr.len = 0u;
                 (void) transport_mgr_send_frame(t->channel_id, &eof_hdr, NULL);
 
-                snprintf(exit_data, sizeof(exit_data),
+                opslet_snprintf(exit_data, sizeof(exit_data),
                          "{\"task_id\":\"%s\",\"stream_id\":%u,\"exit_code\":%d,"
                          "\"reason\":\"%s\",\"duration_ms\":%llu}",
                          t->task_id, (unsigned) t->stream_id, t->exit_code,

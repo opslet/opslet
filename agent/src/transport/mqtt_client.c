@@ -2,6 +2,7 @@
 /* Copyright (C) 2026 ZhangTianJie <ztj1993@gmail.com> */
 
 #include "dispatcher.h"
+#include "opslet/fmt.h"
 #include "opslet/config_defs.h"
 #include "opslet/log.h"
 #include "opslet/dns.h"
@@ -18,7 +19,6 @@
 #include "file/file_xfer.h"
 #endif
 
-#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -185,7 +185,7 @@ static bool mqtt_format_topic(char *buf, size_t cap, const char *ctrl_id,
     }
     suffix = is_stream ? (is_up ? "stream/up" : "stream/down")
                        : (is_up ? "ctrl/up" : "ctrl/down");
-    n = snprintf(buf, cap, "%s%s/%s", g_mq.topic_prefix_c, ctrl_id, suffix);
+    n = opslet_snprintf(buf, cap, "%s%s/%s", g_mq.topic_prefix_c, ctrl_id, suffix);
     return n > 0 && (size_t) n < cap;
 }
 
@@ -194,7 +194,7 @@ static bool mqtt_format_aad(char *buf, size_t cap, bool is_a2c, const char *topi
     if (buf == NULL || cap == 0u || topic == NULL) {
         return false;
     }
-    n = snprintf(buf, cap, "mqtt:%s:%s", is_a2c ? "a2c" : "c2a", topic);
+    n = opslet_snprintf(buf, cap, "mqtt:%s:%s", is_a2c ? "a2c" : "c2a", topic);
     return n > 0 && (size_t) n < cap;
 }
 
@@ -203,7 +203,7 @@ static bool mqtt_format_channel_id(char *buf, size_t cap, const char *ctrl_id) {
     if (buf == NULL || cap == 0u || ctrl_id == NULL || ctrl_id[0] == '\0') {
         return false;
     }
-    n = snprintf(buf, cap, "mqtt:%s%s", g_mq.topic_prefix_c, ctrl_id);
+    n = opslet_snprintf(buf, cap, "mqtt:%s%s", g_mq.topic_prefix_c, ctrl_id);
     return n > 0 && (size_t) n < cap;
 }
 
@@ -265,7 +265,7 @@ static void mqtt_slot_setup_channel(mqtt_session_slot_t *slot, const char *ctrl_
     slot->ch.send_ctrl = mqtt_send_ctrl;
     slot->ch.send_frame = mqtt_send_frame;
     slot->ch.can_write = mqtt_can_write;
-    snprintf(slot->ctrl_id, sizeof(slot->ctrl_id), "%s", ctrl_id);
+    opslet_snprintf(slot->ctrl_id, sizeof(slot->ctrl_id), "%s", ctrl_id);
 }
 
 static void mqtt_slot_release(mqtt_session_slot_t *slot, bool notify_close) {
@@ -416,7 +416,7 @@ static void mqtt_publish_status_online(void) {
         g_mq.conn->is_closing) {
         return;
     }
-    n = snprintf(online_msg, sizeof(online_msg),
+    n = opslet_snprintf(online_msg, sizeof(online_msg),
                  "{\"node_id\":\"%s\",\"online\":true,\"ts\":%llu}",
                  g_mq.cfg->node_id, (unsigned long long) pal_wall_time_ms());
     if (n <= 0 || (size_t) n >= sizeof(online_msg) ||
@@ -501,7 +501,7 @@ static void mqtt_maybe_send_auth_reset(mqtt_session_slot_t *slot, const char *ct
         }
         i = g_mq.reset_recent_next % MQTT_RESET_RECENT_CAP;
         g_mq.reset_recent_next = (uint8_t) ((i + 1u) % MQTT_RESET_RECENT_CAP);
-        snprintf(g_mq.reset_recent[i].ctrl_id,
+        opslet_snprintf(g_mq.reset_recent[i].ctrl_id,
                  sizeof(g_mq.reset_recent[i].ctrl_id), "%s", ctrl_id);
         g_mq.reset_recent[i].ts_ms = now_ms;
     }
@@ -952,7 +952,7 @@ static bool mqtt_build_connect_opts(struct mg_mqtt_opts *opts,
     char lwt_msg[256];
     int n;
 
-    n = snprintf(lwt_msg, sizeof(lwt_msg), "{\"node_id\":\"%s\",\"online\":false}",
+    n = opslet_snprintf(lwt_msg, sizeof(lwt_msg), "{\"node_id\":\"%s\",\"online\":false}",
                  g_mq.cfg->node_id);
     if (n <= 0 || (size_t) n >= sizeof(lwt_msg) ||
         !mqtt_build_status_payload(lwt_msg, (size_t) n, lwt_pkt, lwt_cap, lwt_pkt_len)) {
@@ -1183,23 +1183,23 @@ static int mqtt_client_init(struct mg_mgr *mgr, const opslet_config_t *cfg) {
                                          g_mq.client_id, sizeof(g_mq.client_id)) < 0) {
         return -1;
     }
-    n = snprintf(g_mq.topic_prefix_c, sizeof(g_mq.topic_prefix_c),
+    n = opslet_snprintf(g_mq.topic_prefix_c, sizeof(g_mq.topic_prefix_c),
                  "%s/%s/c/", pfx, cfg->node_id);
     if (n <= 0 || (size_t) n >= sizeof(g_mq.topic_prefix_c)) {
         return -1;
     }
     g_mq.topic_prefix_c_len = (size_t) n;
-    n = snprintf(g_mq.topic_status, sizeof(g_mq.topic_status), "%s/%s/status",
+    n = opslet_snprintf(g_mq.topic_status, sizeof(g_mq.topic_status), "%s/%s/status",
                  pfx, cfg->node_id);
     if (n <= 0 || (size_t) n >= sizeof(g_mq.topic_status)) {
         return -1;
     }
-    n = snprintf(g_mq.topic_sub_ctrl, sizeof(g_mq.topic_sub_ctrl),
+    n = opslet_snprintf(g_mq.topic_sub_ctrl, sizeof(g_mq.topic_sub_ctrl),
                  "%s+/ctrl/down", g_mq.topic_prefix_c);
     if (n <= 0 || (size_t) n >= sizeof(g_mq.topic_sub_ctrl)) {
         return -1;
     }
-    n = snprintf(g_mq.topic_sub_stream, sizeof(g_mq.topic_sub_stream),
+    n = opslet_snprintf(g_mq.topic_sub_stream, sizeof(g_mq.topic_sub_stream),
                  "%s+/stream/down", g_mq.topic_prefix_c);
     if (n <= 0 || (size_t) n >= sizeof(g_mq.topic_sub_stream)) {
         return -1;
@@ -1327,7 +1327,7 @@ static void mqtt_client_shutdown(void) {
 
             bool offline_pub_ok = false;
 
-            n = snprintf(offline_msg, sizeof(offline_msg),
+            n = opslet_snprintf(offline_msg, sizeof(offline_msg),
                          "{\"node_id\":\"%s\",\"online\":false}", g_mq.cfg->node_id);
             if (n > 0 && (size_t) n < sizeof(offline_msg) &&
                 mqtt_build_status_payload(offline_msg, (size_t) n,

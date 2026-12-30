@@ -4,6 +4,7 @@
 #ifdef _WIN32
 
 #include "win_service.h"
+#include "opslet/fmt.h"
 
 #include <windows.h>
 #include <winsvc.h>
@@ -247,11 +248,11 @@ int win_service_run(int argc, char **argv,
 
     if (!ok) {
         if (err == ERROR_FAILED_SERVICE_CONTROLLER_CONNECT) {
-            fprintf(stderr,
+            opslet_fprintf(stderr,
                     "error: --win-service must be started by the Windows Service Control Manager "
                     "(omit --win-service to run in the foreground)\n");
         } else {
-            fprintf(stderr, "error: StartServiceCtrlDispatcherW failed (error %lu)\n",
+            opslet_fprintf(stderr, "error: StartServiceCtrlDispatcherW failed (error %lu)\n",
                     (unsigned long) err);
         }
         return 1;
@@ -278,7 +279,7 @@ int win_service_check_restart_ready(char *err_buf, size_t err_cap) {
     if (scm == NULL) {
         DWORD err = GetLastError();
         if (err_buf != NULL && err_cap > 0u) {
-            snprintf(err_buf, err_cap,
+            opslet_snprintf(err_buf, err_cap,
                      "cannot open SCM to verify restart policy (error %lu)",
                      (unsigned long) err);
         }
@@ -290,10 +291,10 @@ int win_service_check_restart_ready(char *err_buf, size_t err_cap) {
         DWORD err = GetLastError();
         if (err_buf != NULL && err_cap > 0u) {
             if (err == ERROR_ACCESS_DENIED) {
-                snprintf(err_buf, err_cap,
+                opslet_snprintf(err_buf, err_cap,
                          "cannot verify Windows Service restart policy: SERVICE_QUERY_CONFIG access denied");
             } else {
-                snprintf(err_buf, err_cap,
+                opslet_snprintf(err_buf, err_cap,
                          "cannot open Windows Service for config query (error %lu)",
                          (unsigned long) err);
             }
@@ -306,35 +307,35 @@ int win_service_check_restart_ready(char *err_buf, size_t err_cap) {
         GetLastError() != ERROR_INSUFFICIENT_BUFFER) {
         DWORD err = GetLastError();
         if (err_buf != NULL && err_cap > 0u) {
-            snprintf(err_buf, err_cap,
+            opslet_snprintf(err_buf, err_cap,
                      "QueryServiceConfigW failed (error %lu)", (unsigned long) err);
         }
         goto cleanup;
     }
     if (needed == 0u || needed > 65536u) {
         if (err_buf != NULL && err_cap > 0u) {
-            snprintf(err_buf, err_cap, "unexpected Windows Service config size");
+            opslet_snprintf(err_buf, err_cap, "unexpected Windows Service config size");
         }
         goto cleanup;
     }
     cfg = (LPQUERY_SERVICE_CONFIGW) calloc(1u, needed);
     if (cfg == NULL) {
         if (err_buf != NULL && err_cap > 0u) {
-            snprintf(err_buf, err_cap, "out of memory querying service config");
+            opslet_snprintf(err_buf, err_cap, "out of memory querying service config");
         }
         goto cleanup;
     }
     if (!QueryServiceConfigW(svc, cfg, needed, &needed)) {
         DWORD err = GetLastError();
         if (err_buf != NULL && err_cap > 0u) {
-            snprintf(err_buf, err_cap,
+            opslet_snprintf(err_buf, err_cap,
                      "QueryServiceConfigW failed (error %lu)", (unsigned long) err);
         }
         goto cleanup;
     }
     if (cfg->dwStartType == SERVICE_DISABLED) {
         if (err_buf != NULL && err_cap > 0u) {
-            snprintf(err_buf, err_cap,
+            opslet_snprintf(err_buf, err_cap,
                      "Windows Service is disabled; enable start type before remote restart");
         }
         goto cleanup;
@@ -347,7 +348,7 @@ int win_service_check_restart_ready(char *err_buf, size_t err_cap) {
                               (LPBYTE) &flag, (DWORD) sizeof(flag), &needed)) {
         DWORD err = GetLastError();
         if (err_buf != NULL && err_cap > 0u) {
-            snprintf(err_buf, err_cap,
+            opslet_snprintf(err_buf, err_cap,
                      "QueryServiceConfig2W(failureflag) failed (error %lu)",
                      (unsigned long) err);
         }
@@ -355,7 +356,7 @@ int win_service_check_restart_ready(char *err_buf, size_t err_cap) {
     }
     if (!flag.fFailureActionsOnNonCrashFailures) {
         if (err_buf != NULL && err_cap > 0u) {
-            snprintf(err_buf, err_cap,
+            opslet_snprintf(err_buf, err_cap,
                      "Windows Service failureflag is disabled; run 'sc.exe failureflag <name> 1'");
         }
         goto cleanup;
@@ -367,7 +368,7 @@ int win_service_check_restart_ready(char *err_buf, size_t err_cap) {
         GetLastError() != ERROR_INSUFFICIENT_BUFFER) {
         DWORD err = GetLastError();
         if (err_buf != NULL && err_cap > 0u) {
-            snprintf(err_buf, err_cap,
+            opslet_snprintf(err_buf, err_cap,
                      "QueryServiceConfig2W(failure actions) failed (error %lu)",
                      (unsigned long) err);
         }
@@ -375,7 +376,7 @@ int win_service_check_restart_ready(char *err_buf, size_t err_cap) {
     }
     if (needed < (DWORD) sizeof(SERVICE_FAILURE_ACTIONSW) || needed > 65536u) {
         if (err_buf != NULL && err_cap > 0u) {
-            snprintf(err_buf, err_cap,
+            opslet_snprintf(err_buf, err_cap,
                      "Windows Service has no valid failure recovery actions configured");
         }
         goto cleanup;
@@ -383,7 +384,7 @@ int win_service_check_restart_ready(char *err_buf, size_t err_cap) {
     fa = (LPSERVICE_FAILURE_ACTIONSW) calloc(1u, needed);
     if (fa == NULL) {
         if (err_buf != NULL && err_cap > 0u) {
-            snprintf(err_buf, err_cap, "out of memory querying failure actions");
+            opslet_snprintf(err_buf, err_cap, "out of memory querying failure actions");
         }
         goto cleanup;
     }
@@ -391,7 +392,7 @@ int win_service_check_restart_ready(char *err_buf, size_t err_cap) {
                               (LPBYTE) fa, needed, &needed)) {
         DWORD err = GetLastError();
         if (err_buf != NULL && err_cap > 0u) {
-            snprintf(err_buf, err_cap,
+            opslet_snprintf(err_buf, err_cap,
                      "QueryServiceConfig2W(failure actions) failed (error %lu)",
                      (unsigned long) err);
         }
@@ -399,7 +400,7 @@ int win_service_check_restart_ready(char *err_buf, size_t err_cap) {
     }
     if (fa->cActions == 0u || fa->lpsaActions == NULL) {
         if (err_buf != NULL && err_cap > 0u) {
-            snprintf(err_buf, err_cap,
+            opslet_snprintf(err_buf, err_cap,
                      "Windows Service has no failure restart actions; configure 'sc.exe failure'");
         }
         goto cleanup;
@@ -407,7 +408,7 @@ int win_service_check_restart_ready(char *err_buf, size_t err_cap) {
     for (i = 0u; i < fa->cActions; i++) {
         if (fa->lpsaActions[i].Type != SC_ACTION_RESTART) {
             if (err_buf != NULL && err_cap > 0u) {
-                snprintf(err_buf, err_cap,
+                opslet_snprintf(err_buf, err_cap,
                          "all Windows Service failure actions must be restart (action[%lu] is not restart)",
                          (unsigned long) i);
             }

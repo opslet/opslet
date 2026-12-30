@@ -12,8 +12,10 @@
 extern "C" {
 #endif
 
-#if defined(__MINGW32__) && !defined(__clang__) && \
-    defined(__USE_MINGW_ANSI_STDIO) && (__USE_MINGW_ANSI_STDIO + 0)
+/* opslet_snprintf/opslet_fprintf/opslet_log_write all route through Mongoose's
+ * mg_vxprintf which speaks POSIX/GNU %llu/%.*s format specifiers on every
+ * platform (never MSVCRT %I64u), so use gnu_printf on MinGW GCC. */
+#if defined(__MINGW32__) && !defined(__clang__)
 #define OPSLET_PRINTF_ATTR(fmt_idx, arg_idx) \
     __attribute__((format(gnu_printf, fmt_idx, arg_idx)))
 #elif defined(__GNUC__) || defined(__clang__)

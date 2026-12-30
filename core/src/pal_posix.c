@@ -15,6 +15,7 @@
 #endif
 #endif
 
+#include "opslet/fmt.h"
 #include "opslet/pal.h"
 
 #include <errno.h>
@@ -2190,14 +2191,14 @@ int pal_run_probe(const char *exe_path,
     if (exe_path == NULL || exe_path[0] == '\0' || argv == NULL || argv[0] == NULL) {
         errno = EINVAL;
         if (err_buf != NULL && err_cap > 0u) {
-            snprintf(err_buf, err_cap, "invalid probe arguments");
+            opslet_snprintf(err_buf, err_cap, "invalid probe arguments");
         }
         return PAL_PROBE_ERR;
     }
 
     if (pal_flag_get(cancel_flag)) {
         if (err_buf != NULL && err_cap > 0u) {
-            snprintf(err_buf, err_cap, "probe canceled");
+            opslet_snprintf(err_buf, err_cap, "probe canceled");
         }
         return PAL_PROBE_CANCELED;
     }
@@ -2215,7 +2216,7 @@ int pal_run_probe(const char *exe_path,
         pal_close_fd(&sync_pipe[1]);
         errno = saved;
         if (err_buf != NULL && err_cap > 0u) {
-            snprintf(err_buf, err_cap, "pipe creation failed: %s", strerror(saved));
+            opslet_snprintf(err_buf, err_cap, "pipe creation failed: %s", strerror(saved));
         }
         return PAL_PROBE_ERR;
     }
@@ -2232,7 +2233,7 @@ int pal_run_probe(const char *exe_path,
         pal_close_fd(&sync_pipe[1]);
         errno = saved;
         if (err_buf != NULL && err_cap > 0u) {
-            snprintf(err_buf, err_cap, "fork failed: %s", strerror(saved));
+            opslet_snprintf(err_buf, err_cap, "fork failed: %s", strerror(saved));
         }
         return PAL_PROBE_ERR;
     }
@@ -2319,7 +2320,7 @@ int pal_run_probe(const char *exe_path,
             if (sync_read_err != 0) {
                 errno = sync_read_err;
                 if (err_buf != NULL && err_cap > 0u) {
-                    snprintf(err_buf, err_cap, "probe sync pipe read failed: %s",
+                    opslet_snprintf(err_buf, err_cap, "probe sync pipe read failed: %s",
                              strerror(sync_read_err));
                 }
             } else {
@@ -2328,7 +2329,7 @@ int pal_run_probe(const char *exe_path,
                 }
                 errno = child_errno;
                 if (err_buf != NULL && err_cap > 0u) {
-                    snprintf(err_buf, err_cap, "failed to execute target binary: %s",
+                    opslet_snprintf(err_buf, err_cap, "failed to execute target binary: %s",
                              strerror(child_errno));
                 }
             }
@@ -2363,7 +2364,7 @@ int pal_run_probe(const char *exe_path,
             pal_close_fd(&err_pipe[0]);
             pal_reap_probe_child(pid, true, NULL);
             if (err_buf != NULL && err_cap > 0u) {
-                snprintf(err_buf, err_cap, "probe canceled");
+                opslet_snprintf(err_buf, err_cap, "probe canceled");
             }
             return PAL_PROBE_CANCELED;
         }
@@ -2398,7 +2399,7 @@ int pal_run_probe(const char *exe_path,
                  * kill -pid once the child is no longer in our wait table. */
                 errno = ECHILD;
                 if (err_buf != NULL && err_cap > 0u) {
-                    snprintf(err_buf, err_cap, "probe child status lost (ECHILD)");
+                    opslet_snprintf(err_buf, err_cap, "probe child status lost (ECHILD)");
                 }
                 return PAL_PROBE_ERR;
             }
@@ -2411,7 +2412,7 @@ int pal_run_probe(const char *exe_path,
             pal_reap_probe_child(pid, true, NULL);
             errno = ETIMEDOUT;
             if (err_buf != NULL && err_cap > 0u) {
-                snprintf(err_buf, err_cap, "probe timed out after %u ms",
+                opslet_snprintf(err_buf, err_cap, "probe timed out after %u ms",
                          (unsigned) eff_timeout_ms);
             }
             return PAL_PROBE_TIMEOUT;

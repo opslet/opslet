@@ -13,6 +13,7 @@
 
 #include "dispatcher.h"
 
+#include "opslet/fmt.h"
 #include "opslet/config_defs.h"
 #include "opslet/log.h"
 #include "opslet/pal.h"
@@ -59,21 +60,21 @@ int dispatcher_init_ex(const opslet_config_t *cfg,
         g_disp.start_time_ms = pal_time_ms();
         g_disp.next_stream_id = 1000u;
         g_disp.next_event_id = 0u;
-        snprintf(g_disp.last_reload_status, sizeof(g_disp.last_reload_status), "%s", "none");
+        opslet_snprintf(g_disp.last_reload_status, sizeof(g_disp.last_reload_status), "%s", "none");
         opslet_sec_nonce_cache_init(&g_disp.http_nonce_cache);
         if (pal_get_sysinfo(&g_disp.sysinfo) != 0) {
             memset(&g_disp.sysinfo, 0, sizeof(g_disp.sysinfo));
-            snprintf(g_disp.sysinfo.hostname, sizeof(g_disp.sysinfo.hostname), "%s", "unknown");
+            opslet_snprintf(g_disp.sysinfo.hostname, sizeof(g_disp.sysinfo.hostname), "%s", "unknown");
 #if defined(_WIN32)
-            snprintf(g_disp.sysinfo.os, sizeof(g_disp.sysinfo.os), "%s", "windows");
+            opslet_snprintf(g_disp.sysinfo.os, sizeof(g_disp.sysinfo.os), "%s", "windows");
 #elif defined(__linux__)
-            snprintf(g_disp.sysinfo.os, sizeof(g_disp.sysinfo.os), "%s", "linux");
+            opslet_snprintf(g_disp.sysinfo.os, sizeof(g_disp.sysinfo.os), "%s", "linux");
 #elif defined(__APPLE__)
-            snprintf(g_disp.sysinfo.os, sizeof(g_disp.sysinfo.os), "%s", "darwin");
+            opslet_snprintf(g_disp.sysinfo.os, sizeof(g_disp.sysinfo.os), "%s", "darwin");
 #else
-            snprintf(g_disp.sysinfo.os, sizeof(g_disp.sysinfo.os), "%s", "posix");
+            opslet_snprintf(g_disp.sysinfo.os, sizeof(g_disp.sysinfo.os), "%s", "posix");
 #endif
-            snprintf(g_disp.sysinfo.arch, sizeof(g_disp.sysinfo.arch), "%s", "unknown");
+            opslet_snprintf(g_disp.sysinfo.arch, sizeof(g_disp.sysinfo.arch), "%s", "unknown");
         }
     } else if (!preserve_nonce_cache) {
         opslet_sec_nonce_cache_init(&g_disp.http_nonce_cache);
@@ -107,7 +108,7 @@ void dispatcher_set_reload_status(uint64_t reload_count,
                                   bool pending_confirm,
                                   uint64_t confirm_deadline_ms) {
     g_disp.reload_count = reload_count;
-    snprintf(g_disp.last_reload_status, sizeof(g_disp.last_reload_status), "%s",
+    opslet_snprintf(g_disp.last_reload_status, sizeof(g_disp.last_reload_status), "%s",
              (last_status != NULL && last_status[0] != '\0') ? last_status : "none");
     g_disp.pending_confirm = pending_confirm;
     g_disp.confirm_deadline_ms = confirm_deadline_ms;
@@ -116,7 +117,7 @@ void dispatcher_set_reload_status(uint64_t reload_count,
 void dispatcher_set_draining_reason(bool draining, const char *reason) {
     g_disp.draining = draining;
     if (draining) {
-        snprintf(g_disp.draining_reason, sizeof(g_disp.draining_reason), "%s",
+        opslet_snprintf(g_disp.draining_reason, sizeof(g_disp.draining_reason), "%s",
                  (reason != NULL && reason[0] != '\0') ? reason : "reload in progress");
     } else {
         g_disp.draining_reason[0] = '\0';
@@ -145,7 +146,7 @@ uint32_t dispatcher_next_stream_id(void) {
 
 void dispatcher_next_event_id(char *out_buf, size_t cap) {
     g_disp.next_event_id++;
-    snprintf(out_buf, cap, "ev-%llu", (unsigned long long) g_disp.next_event_id);
+    opslet_snprintf(out_buf, cap, "ev-%llu", (unsigned long long) g_disp.next_event_id);
 }
 
 uint32_t dispatcher_active_tasks(void) {
@@ -530,7 +531,7 @@ char *dispatcher_build_hello_data(bool include_info_fields, size_t *out_len) {
     if (include_info_fields) {
         char cwd_buf[1024];
         if (g_disp.cfg != NULL && g_disp.cfg->root_dir_real[0] != '\0') {
-            snprintf(cwd_buf, sizeof(cwd_buf), "%s", g_disp.cfg->root_dir_real);
+            opslet_snprintf(cwd_buf, sizeof(cwd_buf), "%s", g_disp.cfg->root_dir_real);
         } else if (pal_getcwd(cwd_buf, sizeof(cwd_buf)) != 0) {
             cwd_buf[0] = '\0';
         }

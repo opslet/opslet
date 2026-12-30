@@ -3,13 +3,12 @@
 
 #include "opslet/sec.h"
 
+#include "opslet/fmt.h"
 #include "opslet/pal.h"
 #include "opslet/protocol.h"
 
 #include <ctype.h>
-#include <inttypes.h>
 #include <limits.h>
-#include <stdio.h>
 #include <string.h>
 
 /* =========================================================================
@@ -929,7 +928,7 @@ int opslet_sec_http_sign_req_ex(const char *sk, size_t sk_len,
         return -1;
     }
 
-    ts_len = snprintf(ts_buf, sizeof(ts_buf), "%" PRIu64, req_ts);
+    ts_len = opslet_snprintf(ts_buf, sizeof(ts_buf), "%llu", (unsigned long long) req_ts);
     if (ts_len <= 0 || (size_t) ts_len >= sizeof(ts_buf)) {
         return -1;
     }
@@ -1006,8 +1005,8 @@ int opslet_sec_http_sign_resp_ex(const char *sk, size_t sk_len,
         return -1;
     }
 
-    status_len = snprintf(status_buf, sizeof(status_buf), "%d", http_status);
-    ts_len = snprintf(ts_buf, sizeof(ts_buf), "%" PRIu64, resp_ts);
+    status_len = opslet_snprintf(status_buf, sizeof(status_buf), "%d", http_status);
+    ts_len = opslet_snprintf(ts_buf, sizeof(ts_buf), "%llu", (unsigned long long) resp_ts);
     if (status_len <= 0 || (size_t) status_len >= sizeof(status_buf) ||
         ts_len <= 0 || (size_t) ts_len >= sizeof(ts_buf)) {
         return -1;
@@ -1255,23 +1254,23 @@ int opslet_sec_http_format_resp_headers_ex(
 
     scheme = req_ctx->encrypted ? OPSLET_SEC_HTTP_SCHEME_ENC : OPSLET_SEC_HTTP_SCHEME;
     if (include_server_ts) {
-        n = snprintf(out_buf, out_cap,
-                     "X-Opslet-Ts: %" PRIu64 "\r\n"
-                     "X-Opslet-Nonce: %s\r\n"
-                     "X-Opslet-Content-Sha256: %s\r\n"
-                     "X-Opslet-Sig: %s %s\r\n"
-                     "X-Opslet-Server-Ts: %" PRIu64 "\r\n",
-                     resp_wall_ms, resp_nonce, sha,
-                     scheme, sig_hex,
-                     resp_wall_ms);
+        n = opslet_snprintf(out_buf, out_cap,
+                            "X-Opslet-Ts: %llu\r\n"
+                            "X-Opslet-Nonce: %s\r\n"
+                            "X-Opslet-Content-Sha256: %s\r\n"
+                            "X-Opslet-Sig: %s %s\r\n"
+                            "X-Opslet-Server-Ts: %llu\r\n",
+                            (unsigned long long) resp_wall_ms, resp_nonce, sha,
+                            scheme, sig_hex,
+                            (unsigned long long) resp_wall_ms);
     } else {
-        n = snprintf(out_buf, out_cap,
-                     "X-Opslet-Ts: %" PRIu64 "\r\n"
-                     "X-Opslet-Nonce: %s\r\n"
-                     "X-Opslet-Content-Sha256: %s\r\n"
-                     "X-Opslet-Sig: %s %s\r\n",
-                     resp_wall_ms, resp_nonce, sha,
-                     scheme, sig_hex);
+        n = opslet_snprintf(out_buf, out_cap,
+                            "X-Opslet-Ts: %llu\r\n"
+                            "X-Opslet-Nonce: %s\r\n"
+                            "X-Opslet-Content-Sha256: %s\r\n"
+                            "X-Opslet-Sig: %s %s\r\n",
+                            (unsigned long long) resp_wall_ms, resp_nonce, sha,
+                            scheme, sig_hex);
     }
     opslet_sec_wipe(sig_hex, sizeof(sig_hex));
     if (n < 0 || (size_t) n >= out_cap) {
@@ -1341,23 +1340,23 @@ int opslet_sec_http_format_req_headers_ex(
         return -1;
     }
     if (node_id != NULL && node_id_len > 0) {
-        n = snprintf(out_buf, out_cap,
-                     "Authorization: %s %s\r\n"
-                     "X-Opslet-Ts: %" PRIu64 "\r\n"
-                     "X-Opslet-Nonce: %s\r\n"
-                     "X-Opslet-Content-Sha256: %s\r\n"
-                     "X-Node-Id: %.*s\r\n",
-                     scheme, sig_hex,
-                     req_ts, out_nonce_hex, sha,
-                     (int) node_id_len, node_id);
+        n = opslet_snprintf(out_buf, out_cap,
+                            "Authorization: %s %s\r\n"
+                            "X-Opslet-Ts: %llu\r\n"
+                            "X-Opslet-Nonce: %s\r\n"
+                            "X-Opslet-Content-Sha256: %s\r\n"
+                            "X-Node-Id: %.*s\r\n",
+                            scheme, sig_hex,
+                            (unsigned long long) req_ts, out_nonce_hex, sha,
+                            (int) node_id_len, node_id);
     } else {
-        n = snprintf(out_buf, out_cap,
-                     "Authorization: %s %s\r\n"
-                     "X-Opslet-Ts: %" PRIu64 "\r\n"
-                     "X-Opslet-Nonce: %s\r\n"
-                     "X-Opslet-Content-Sha256: %s\r\n",
-                     scheme, sig_hex,
-                     req_ts, out_nonce_hex, sha);
+        n = opslet_snprintf(out_buf, out_cap,
+                            "Authorization: %s %s\r\n"
+                            "X-Opslet-Ts: %llu\r\n"
+                            "X-Opslet-Nonce: %s\r\n"
+                            "X-Opslet-Content-Sha256: %s\r\n",
+                            scheme, sig_hex,
+                            (unsigned long long) req_ts, out_nonce_hex, sha);
     }
     opslet_sec_wipe(sig_hex, sizeof(sig_hex));
     if (n < 0 || (size_t) n >= out_cap) {

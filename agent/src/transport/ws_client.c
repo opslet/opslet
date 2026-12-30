@@ -2,6 +2,7 @@
 /* Copyright (C) 2026 ZhangTianJie <ztj1993@gmail.com> */
 
 #include "dispatcher.h"
+#include "opslet/fmt.h"
 #include "opslet/config_defs.h"
 #include "opslet/log.h"
 #include "opslet/dns.h"
@@ -11,7 +12,6 @@
 #include "transport/transport_mgr.h"
 #include "transport/ws_common.h"
 
-#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -352,9 +352,9 @@ static int ws_client_init(struct mg_mgr *mgr, const opslet_config_t *cfg) {
     g_wsc.cfg = cfg;
     g_wsc.backoff_ms = WS_CLI_BACKOFF_MIN_MS;
     g_wsc.rng_state = (uint32_t) (pal_wall_time_ms() ^ 0x9E3779B9u);
-    snprintf(g_wsc.channel_id, sizeof(g_wsc.channel_id), "ws-rev:%s", cfg->node_id);
-    snprintf(g_wsc.aad_tx, sizeof(g_wsc.aad_tx), "ws-rev:a2c:%s", cfg->node_id);
-    snprintf(g_wsc.aad_rx, sizeof(g_wsc.aad_rx), "ws-rev:c2a:%s", cfg->node_id);
+    opslet_snprintf(g_wsc.channel_id, sizeof(g_wsc.channel_id), "ws-rev:%s", cfg->node_id);
+    opslet_snprintf(g_wsc.aad_tx, sizeof(g_wsc.aad_tx), "ws-rev:a2c:%s", cfg->node_id);
+    opslet_snprintf(g_wsc.aad_rx, sizeof(g_wsc.aad_rx), "ws-rev:c2a:%s", cfg->node_id);
     opslet_sec_session_init_ex(&g_wsc.sec, true, cfg->encrypt);
     ws_cli_connect_now();
     return 0;

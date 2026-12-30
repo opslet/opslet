@@ -22,7 +22,10 @@ if(WIN32)
         add_compile_definitions(_WIN32_WINNT=0x0600)
     endif()
     if(MINGW)
-        add_compile_definitions(__USE_MINGW_ANSI_STDIO=1)
+        # Disable MinGW's bundled ANSI stdio shims (which -std=c11 enables by default)
+        # so unused sscanf/printf references in third-party headers/sources do not pull
+        # ~36-53 KiB of libmingwex formatting/scanning code into static binaries.
+        add_compile_definitions(__USE_MINGW_ANSI_STDIO=0)
     endif()
 endif()
 

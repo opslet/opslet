@@ -13,6 +13,7 @@
 
 #include "session.h"
 
+#include "opslet/fmt.h"
 #include "opslet/log.h"
 #include "opslet/pal.h"
 #include "opslet/sec.h"
@@ -52,7 +53,7 @@ typedef struct {
 static void pwd_filter_init(pwd_filter_t *pf, const char *nonce_hex) {
     int n;
     memset(pf, 0, sizeof(*pf));
-    n = snprintf(pf->marker, sizeof(pf->marker), "\n__OPSLET_PWD_%s__:", nonce_hex);
+    n = opslet_snprintf(pf->marker, sizeof(pf->marker), "\n__OPSLET_PWD_%s__:", nonce_hex);
     if (n > 0 && (size_t) n < sizeof(pf->marker)) {
         pf->marker_len = (size_t) n;
     } else {
@@ -75,7 +76,7 @@ static void pwd_filter_feed_byte(pwd_filter_t *pf, uint8_t ch) {
                 }
                 pf->path_buf[pf->path_len] = '\0';
                 if (pf->path_len > 0u) {
-                    snprintf(pf->new_cwd, sizeof(pf->new_cwd), "%s", pf->path_buf);
+                    opslet_snprintf(pf->new_cwd, sizeof(pf->new_cwd), "%s", pf->path_buf);
                     pf->has_cwd = true;
                 }
             }
@@ -167,7 +168,7 @@ static void pwd_filter_flush(pwd_filter_t *pf) {
             }
             pf->path_buf[pf->path_len] = '\0';
             if (pf->path_len > 0u && pf->path_buf[0] == '/') {
-                snprintf(pf->new_cwd, sizeof(pf->new_cwd), "%s", pf->path_buf);
+                opslet_snprintf(pf->new_cwd, sizeof(pf->new_cwd), "%s", pf->path_buf);
                 pf->has_cwd = true;
             }
         }
@@ -1360,8 +1361,8 @@ int cli_session_run(cli_client_t *cli, const cli_args_t *args,
         return rc;
     }
 
-    snprintf(sess.node_id, sizeof(sess.node_id), "%s", "opslet");
-    snprintf(sess.cwd, sizeof(sess.cwd), "%s", "/");
+    opslet_snprintf(sess.node_id, sizeof(sess.node_id), "%s", "opslet");
+    opslet_snprintf(sess.cwd, sizeof(sess.cwd), "%s", "/");
     if (info_env.raw_data_json != NULL) {
         char tmp_os[64];
         char tmp_id[128];
@@ -1372,7 +1373,7 @@ int cli_session_run(cli_client_t *cli, const cli_args_t *args,
             opslet_envelope_free(&info_env);
             if (err != NULL) {
                 err->code = OPSLET_ERR_NOT_SUPPORTED;
-                snprintf(err->msg, sizeof(err->msg), "%s",
+                opslet_snprintf(err->msg, sizeof(err->msg), "%s",
                          "shell mode is not supported on Windows agents; use 'opsctl exec' instead");
             }
             return CLI_E_PROTO;
@@ -1380,18 +1381,18 @@ int cli_session_run(cli_client_t *cli, const cli_args_t *args,
         if (opslet_json_get_str(info_env.raw_data_json, info_env.raw_data_len, "node_id",
                                 tmp_id, sizeof(tmp_id)) == OPSLET_OK &&
             tmp_id[0] != '\0') {
-            snprintf(sess.node_id, sizeof(sess.node_id), "%s", tmp_id);
+            opslet_snprintf(sess.node_id, sizeof(sess.node_id), "%s", tmp_id);
         }
         if (opslet_json_get_str(info_env.raw_data_json, info_env.raw_data_len, "cwd",
                                 tmp_cwd, sizeof(tmp_cwd)) == OPSLET_OK &&
             tmp_cwd[0] != '\0') {
-            snprintf(sess.cwd, sizeof(sess.cwd), "%s", tmp_cwd);
+            opslet_snprintf(sess.cwd, sizeof(sess.cwd), "%s", tmp_cwd);
         }
     }
     opslet_envelope_free(&info_env);
 
     if (args->cwd[0] != '\0') {
-        snprintf(sess.cwd, sizeof(sess.cwd), "%s", args->cwd);
+        opslet_snprintf(sess.cwd, sizeof(sess.cwd), "%s", args->cwd);
     }
 
     OPSLET_LOGI("cli/shell", "session started node_id=%s cwd=%s",
@@ -1459,7 +1460,7 @@ int cli_session_run(cli_client_t *cli, const cli_args_t *args,
                 memcpy(rnd, &fb, sizeof(rnd));
             }
             opslet_sec_hex_encode(rnd, sizeof(rnd), nonce_hex);
-            hn = snprintf(trap_head, sizeof(trap_head),
+            hn = opslet_snprintf(trap_head, sizeof(trap_head),
                           "trap '__opslet_ec=$?; set +e; trap - EXIT; "
                           "printf \"\\n__OPSLET_PWD_%s__:%%s\\n\" \"$(pwd)\"; "
                           "exit $__opslet_ec' EXIT\n",
@@ -1474,7 +1475,7 @@ int cli_session_run(cli_client_t *cli, const cli_args_t *args,
 
             prev_ec_buf[0] = '\0';
             if (last_exit_code != 0) {
-                int pn = snprintf(prev_ec_buf, sizeof(prev_ec_buf), "(exit %d)\n",
+                int pn = opslet_snprintf(prev_ec_buf, sizeof(prev_ec_buf), "(exit %d)\n",
                                   last_exit_code & 0xFF);
                 if (pn > 0 && (size_t) pn < sizeof(prev_ec_buf)) {
                     prev_len = (size_t) pn;
@@ -1534,7 +1535,7 @@ int cli_session_run(cli_client_t *cli, const cli_args_t *args,
                 } else {
                     last_exit_code = cli_normalize_remote_exit_code(eres.exit_code);
                     if (!eres.killed_by_sigint && pf.has_cwd && pf.new_cwd[0] == '/') {
-                        snprintf(sess.cwd, sizeof(sess.cwd), "%s", pf.new_cwd);
+                        opslet_snprintf(sess.cwd, sizeof(sess.cwd), "%s", pf.new_cwd);
                     }
                     if (eres.killed_by_sigint && interactive) {
                         cli_fputs_stderr("\n");

@@ -13,6 +13,7 @@
 
 #include "config.h"
 
+#include "opslet/fmt.h"
 #include "opslet/conf.h"
 #include "opslet/config_defs.h"
 #include "opslet/dns.h"
@@ -53,7 +54,7 @@ const char *opslet_transports_format(uint32_t mask, char *buf, size_t cap) {
     buf[0] = '\0';
     for (i = 0u; i < sizeof(table) / sizeof(table[0]); i++) {
         if ((mask & table[i].bit) != 0u) {
-            int n = snprintf(buf + pos, cap - pos, "%s%s",
+            int n = opslet_snprintf(buf + pos, cap - pos, "%s%s",
                              pos > 0u ? "," : "", table[i].name);
             if (n < 0 || (size_t) n >= cap - pos) {
                 break;
@@ -106,10 +107,10 @@ static void cfg_errf(char *err_buf, size_t err_cap, const char *fmt, ...) {
     va_list ap;
     va_start(ap, fmt);
     if (err_buf != NULL && err_cap > 0u) {
-        (void) vsnprintf(err_buf, err_cap, fmt, ap);
+        (void) opslet_vsnprintf(err_buf, err_cap, fmt, ap);
     } else {
-        fprintf(stderr, "error: ");
-        vfprintf(stderr, fmt, ap);
+        opslet_fprintf(stderr, "error: ");
+        opslet_vfprintf(stderr, fmt, ap);
         fputc('\n', stderr);
     }
     va_end(ap);
@@ -364,7 +365,7 @@ static int apply_env_vars(opslet_config_t *cfg, uint32_t *deferred_mask,
         }
         if (env_rc == -2) {
             *deferred_mask |= (1u << i);
-            (void) snprintf(deferred_msgs[i], msg_cap,
+            (void) opslet_snprintf(deferred_msgs[i], msg_cap,
                             "%s value is too long", g_agent_env_table[i].env_name);
         } else if (env_rc == 1) {
             opslet_config_t tmp_cfg = *cfg;
@@ -375,7 +376,7 @@ static int apply_env_vars(opslet_config_t *cfg, uint32_t *deferred_mask,
                                 tmp_err, sizeof(tmp_err)) != 0) {
                 /* Defer until after CLI parsing so an explicit CLI flag can override. */
                 *deferred_mask |= (1u << i);
-                (void) snprintf(deferred_msgs[i], msg_cap, "%s",
+                (void) opslet_snprintf(deferred_msgs[i], msg_cap, "%s",
                                 tmp_err[0] != '\0' ? tmp_err : "invalid environment variable");
             } else {
                 *cfg = tmp_cfg;
@@ -425,7 +426,7 @@ static int apply_env_vars(opslet_config_t *cfg, uint32_t *deferred_mask,
         } else {
             /* Deferred: a CLI --log-level value may still override it. */
             cfg->log_level_env_invalid = true;
-            (void) snprintf(cfg->log_level_env_raw, sizeof(cfg->log_level_env_raw),
+            (void) opslet_snprintf(cfg->log_level_env_raw, sizeof(cfg->log_level_env_raw),
                             "%s", env_log);
         }
     }
@@ -439,7 +440,7 @@ static int json_reject_removed(const char *buf, size_t len, const char *key,
     int rc = opslet_json_get_str(buf, len, key, tmp, sizeof(tmp));
     opslet_sec_wipe(tmp, sizeof(tmp));
     if (rc != OPSLET_E_NOT_FOUND) {
-        snprintf(err_buf, err_cap, "config field '%s' is removed and no longer supported", key);
+        opslet_snprintf(err_buf, err_cap, "config field '%s' is removed and no longer supported", key);
         return -1;
     }
     return 0;
@@ -481,7 +482,7 @@ static int load_json_config_cb(const char *buf, size_t len, void *user_data,
     if (opslet_conf_json_u32(buf, len, "poll_sec", &u, &found, err_buf, err_cap) != 0) goto out;
     if (found) {
         if (u == 0u || u > 86400u) {
-            snprintf(err_buf, err_cap, "invalid poll_sec '%u'", u);
+            opslet_snprintf(err_buf, err_cap, "invalid poll_sec '%u'", u);
             goto out;
         }
         cfg->poll_interval_ms = u * 1000u;
@@ -492,7 +493,7 @@ static int load_json_config_cb(const char *buf, size_t len, void *user_data,
     if (opslet_conf_json_u32(buf, len, "max_tasks", &u, &found, err_buf, err_cap) != 0) goto out;
     if (found) {
         if (u < 1u || u > 16u) {
-            snprintf(err_buf, err_cap, "max_tasks must be in 1..16");
+            opslet_snprintf(err_buf, err_cap, "max_tasks must be in 1..16");
             goto out;
         }
         cfg->max_tasks = u;
@@ -501,7 +502,7 @@ static int load_json_config_cb(const char *buf, size_t len, void *user_data,
     if (opslet_conf_json_u32(buf, len, "max_xfers", &u, &found, err_buf, err_cap) != 0) goto out;
     if (found) {
         if (u < 1u || u > 8u) {
-            snprintf(err_buf, err_cap, "max_xfers must be in 1..8");
+            opslet_snprintf(err_buf, err_cap, "max_xfers must be in 1..8");
             goto out;
         }
         cfg->max_xfers = u;
@@ -515,7 +516,7 @@ static int load_json_config_cb(const char *buf, size_t len, void *user_data,
     if (opslet_conf_json_u32(buf, len, "xfer_resume_ttl_sec", &u, &found, err_buf, err_cap) != 0) goto out;
     if (found) {
         if (u < 60u || u > 86400u) {
-            snprintf(err_buf, err_cap, "xfer_resume_ttl_sec must be in 60..86400");
+            opslet_snprintf(err_buf, err_cap, "xfer_resume_ttl_sec must be in 60..86400");
             goto out;
         }
         cfg->xfer_resume_ttl_sec = u;
@@ -524,7 +525,7 @@ static int load_json_config_cb(const char *buf, size_t len, void *user_data,
     if (opslet_conf_json_u32(buf, len, "xfer_resume_cap", &u, &found, err_buf, err_cap) != 0) goto out;
     if (found) {
         if (u < 1u || u > 32u) {
-            snprintf(err_buf, err_cap, "xfer_resume_cap must be in 1..32");
+            opslet_snprintf(err_buf, err_cap, "xfer_resume_cap must be in 1..32");
             goto out;
         }
         cfg->xfer_resume_cap = u;
@@ -533,7 +534,7 @@ static int load_json_config_cb(const char *buf, size_t len, void *user_data,
     if (opslet_conf_json_u32(buf, len, "xfer_max_window", &u, &found, err_buf, err_cap) != 0) goto out;
     if (found) {
         if (u < 1u || u > 32u) {
-            snprintf(err_buf, err_cap, "xfer_max_window must be in 1..32");
+            opslet_snprintf(err_buf, err_cap, "xfer_max_window must be in 1..32");
             goto out;
         }
         cfg->xfer_max_window = u;
@@ -542,7 +543,7 @@ static int load_json_config_cb(const char *buf, size_t len, void *user_data,
     if (opslet_conf_json_u32(buf, len, "http_pull_chunk_size", &u, &found, err_buf, err_cap) != 0) goto out;
     if (found) {
         if (u < 65536u || u > 1048576u) {
-            snprintf(err_buf, err_cap, "http_pull_chunk_size must be in 65536..1048576");
+            opslet_snprintf(err_buf, err_cap, "http_pull_chunk_size must be in 65536..1048576");
             goto out;
         }
         cfg->http_pull_chunk_size = u;
@@ -572,7 +573,7 @@ static int load_json_config_cb(const char *buf, size_t len, void *user_data,
     if (found) {
         opslet_log_level_t lv = OPSLET_LOG_INFO;
         if (!opslet_log_parse_level(tmp, &lv)) {
-            snprintf(err_buf, err_cap, "invalid log_level '%s'", tmp);
+            opslet_snprintf(err_buf, err_cap, "invalid log_level '%s'", tmp);
             goto out;
         }
         cfg->log_level = lv;
@@ -834,12 +835,12 @@ int opslet_config_validate_ex(opslet_config_t *cfg, char *err_buf, size_t err_ca
                                 opslet_log_level_name((opslet_log_level_t) OPSLET_LOG_MAX_LEVEL));
                 }
             } else if (OPSLET_LOG_MAX_LEVEL == 0) {
-                fprintf(stderr,
+                opslet_fprintf(stderr,
                         "warning: logging disabled at compile time (OPSLET_LOG_MAX_LEVEL=OFF); "
                         "requested log level '%s' ignored\n",
                         opslet_log_level_name(cfg->log_level));
             } else {
-                fprintf(stderr,
+                opslet_fprintf(stderr,
                         "warning: requested log level '%s' exceeds compiled max level '%s'; "
                         "clamping to '%s'\n",
                         opslet_log_level_name(cfg->log_level),
@@ -1526,7 +1527,7 @@ int opslet_path_check_root(const opslet_config_t *cfg,
     } else if (is_path_sep(path[0])) {
         /* Single leading slash: anchor to root_dir_real's drive so containment check applies */
         if (isalpha((unsigned char) cfg->root_dir_real[0]) && cfg->root_dir_real[1] == ':') {
-            int n = snprintf(abs_buf, sizeof(abs_buf), "%c:%s", cfg->root_dir_real[0], path);
+            int n = opslet_snprintf(abs_buf, sizeof(abs_buf), "%c:%s", cfg->root_dir_real[0], path);
             if (n < 0 || (size_t) n >= sizeof(abs_buf)) {
                 return OPSLET_ERR_BAD_REQUEST;
             }
@@ -1536,7 +1537,7 @@ int opslet_path_check_root(const opslet_config_t *cfg,
     } else {
         size_t rlen = strlen(cfg->root_dir_real);
         const char *join_sep = (rlen > 0u && is_path_sep(cfg->root_dir_real[rlen - 1u])) ? "" : "\\";
-        int n = snprintf(abs_buf, sizeof(abs_buf), "%s%s%s", cfg->root_dir_real, join_sep, path);
+        int n = opslet_snprintf(abs_buf, sizeof(abs_buf), "%s%s%s", cfg->root_dir_real, join_sep, path);
         if (n < 0 || (size_t) n >= sizeof(abs_buf)) {
             return OPSLET_ERR_BAD_REQUEST;
         }
@@ -1573,9 +1574,9 @@ int opslet_path_check_root(const opslet_config_t *cfg,
     } else {
         int n;
         if (cfg->root_dir_real[0] == '/' && cfg->root_dir_real[1] == '\0') {
-            n = snprintf(abs_buf, sizeof(abs_buf), "/%s", path);
+            n = opslet_snprintf(abs_buf, sizeof(abs_buf), "/%s", path);
         } else {
-            n = snprintf(abs_buf, sizeof(abs_buf), "%s/%s", cfg->root_dir_real, path);
+            n = opslet_snprintf(abs_buf, sizeof(abs_buf), "%s/%s", cfg->root_dir_real, path);
         }
         if (n < 0 || (size_t) n >= sizeof(abs_buf)) {
             return OPSLET_ERR_BAD_REQUEST;
@@ -1758,26 +1759,26 @@ void opslet_config_print_version(void) {
     if (pal_get_sysinfo(&info) != 0) {
         memset(&info, 0, sizeof(info));
     }
-    printf("opslet %s (%s/%s, host=%s)\n",
+    opslet_printf("opslet %s (%s/%s, host=%s)\n",
            OPSLET_VERSION, info.os, info.arch, info.hostname);
-    printf("tls=%s mtls=%d\n",
+    opslet_printf("tls=%s mtls=%d\n",
            OPSLET_TLS_BACKEND_NAME,
            OPSLET_ENABLE_MTLS);
-    printf("transports: http_srv=%d ws_srv=%d http_cli=%d ws_cli=%d mqtt=%d cors=%d\n",
+    opslet_printf("transports: http_srv=%d ws_srv=%d http_cli=%d ws_cli=%d mqtt=%d cors=%d\n",
            OPSLET_ENABLE_HTTP_SERVER,
            OPSLET_ENABLE_WS_SERVER,
            OPSLET_ENABLE_HTTP_CLIENT,
            OPSLET_ENABLE_WS_CLIENT,
            OPSLET_ENABLE_MQTT,
            OPSLET_ENABLE_CORS);
-    printf("capabilities: exec=%d file_xfer=%d\n",
+    opslet_printf("capabilities: exec=%d file_xfer=%d\n",
            OPSLET_ENABLE_EXEC,
            OPSLET_ENABLE_FILE_XFER);
-    printf("log: max_level=%s\n", OPSLET_LOG_MAX_LEVEL_NAME);
+    opslet_printf("log: max_level=%s\n", OPSLET_LOG_MAX_LEVEL_NAME);
 }
 
 void opslet_config_print_help(const char *prog) {
-    printf("Usage: %s [OPTIONS]\n\n"
+    opslet_printf("Usage: %s [OPTIONS]\n\n"
            "Options:\n"
            "  -c, --config <path>           Load key=value or JSON config file\n"
            "  --id, --node-id <str>         Node ID (env: OPSLET_NODE_ID; default: hostname)\n"

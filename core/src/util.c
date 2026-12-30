@@ -3,8 +3,9 @@
 
 #include "opslet/util.h"
 
+#include "opslet/fmt.h"
+
 #include <ctype.h>
-#include <stdio.h>
 #include <string.h>
 
 int opslet_str_copy(char *dst, size_t cap, const char *src) {
@@ -137,18 +138,18 @@ int opslet_path_make_sibling_tmp(const char *final_path, const char *ns, const c
     if (slash == NULL) {
 #ifdef _WIN32
         if (win_drive_rel) {
-            n = snprintf(out_tmp, out_cap, "%c:.%s.%s.%s.tmp",
+            n = opslet_snprintf(out_tmp, out_cap, "%c:.%s.%s.%s.tmp",
                          final_path[0], leaf, ns, tag);
         } else
 #endif
         {
-            n = snprintf(out_tmp, out_cap, ".%s.%s.%s.tmp", leaf, ns, tag);
+            n = opslet_snprintf(out_tmp, out_cap, ".%s.%s.%s.tmp", leaf, ns, tag);
         }
     } else if (slash == final_path) {
-        n = snprintf(out_tmp, out_cap, "%c.%s.%s.%s.tmp", *slash, leaf, ns, tag);
+        n = opslet_snprintf(out_tmp, out_cap, "%c.%s.%s.%s.tmp", *slash, leaf, ns, tag);
     } else {
         int dir_len = (int) (slash - final_path);
-        n = snprintf(out_tmp, out_cap, "%.*s%c.%s.%s.%s.tmp",
+        n = opslet_snprintf(out_tmp, out_cap, "%.*s%c.%s.%s.%s.tmp",
                      dir_len, final_path, *slash, leaf, ns, tag);
     }
 

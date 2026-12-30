@@ -3,6 +3,7 @@
 
 #include "opslet/conf.h"
 
+#include "opslet/fmt.h"
 #include "opslet/pal.h"
 #include "opslet/protocol.h"
 #include "opslet/sec.h"
@@ -24,7 +25,7 @@ static void conf_set_errf(char *err_buf, size_t err_cap, const char *fmt, ...) {
         return;
     }
     va_start(ap, fmt);
-    vsnprintf(err_buf, err_cap, fmt, ap);
+    opslet_vsnprintf(err_buf, err_cap, fmt, ap);
     va_end(ap);
 }
 

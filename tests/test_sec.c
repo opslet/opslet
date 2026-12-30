@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: GPL-2.0-only */
 /* Copyright (C) 2026 ZhangTianJie <ztj1993@gmail.com> */
 
+#include "opslet/fmt.h"
 #include "opslet/sec.h"
 #include "test_util.h"
 
@@ -975,7 +976,7 @@ static void test_aead_session_and_status_and_http_enc(void) {
 }
 
 static void fmt_test_nonce32(uint64_t id, char out[33]) {
-    snprintf(out, 33u, "%016llx%016llx", 0ULL, (unsigned long long) id);
+    opslet_snprintf(out, 33u, "%016llx%016llx", 0ULL, (unsigned long long) id);
 }
 
 static void test_nonce_cache(void) {

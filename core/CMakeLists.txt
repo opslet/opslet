@@ -297,6 +297,7 @@ set(_OPSLET_CORE_SOURCES
     src/chacha20_poly1305.c
     src/conf.c
     src/dns.c
+    src/fmt.c
     src/hash.c
     src/http_chunk.c
     src/log.c

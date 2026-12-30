@@ -13,6 +13,7 @@
 
 #include "client_internal.h"
 
+#include "opslet/fmt.h"
 #include "opslet/dns.h"
 #include "opslet/log.h"
 #include "opslet/pal.h"
@@ -20,7 +21,6 @@
 #include "opslet/ws_io.h"
 
 #include <ctype.h>
-#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -105,7 +105,7 @@ static void ws_ev_handler(struct mg_connection *c, int ev, void *ev_data) {
                 if (!cli->ws_sec_ready) {
                     cli->ws_handshake_status = 401;
                 }
-                snprintf(cli->ws_last_err, sizeof(cli->ws_last_err),
+                opslet_snprintf(cli->ws_last_err, sizeof(cli->ws_last_err),
                          "protocol mode mismatch (encrypt=%s)", cli->encrypt ? "true" : "false");
                 c->is_closing = 1;
                 return;
@@ -138,7 +138,7 @@ static void ws_ev_handler(struct mg_connection *c, int ev, void *ev_data) {
                     char ping_id[32];
                     size_t plen = 0u;
                     char *ping_json;
-                    snprintf(ping_id, sizeof(ping_id), "rk-%llu",
+                    opslet_snprintf(ping_id, sizeof(ping_id), "rk-%llu",
                              (unsigned long long) (++cli->next_req_id));
                     ping_json = opslet_envelope_build_req(ping_id, "sys.ping",
                                                           (int64_t) pal_wall_time_ms(),
@@ -223,7 +223,7 @@ static void ws_ev_handler(struct mg_connection *c, int ev, void *ev_data) {
             }
         }
         if (ev_data != NULL) {
-            snprintf(cli->ws_last_err, sizeof(cli->ws_last_err), "%s", (const char *) ev_data);
+            opslet_snprintf(cli->ws_last_err, sizeof(cli->ws_last_err), "%s", (const char *) ev_data);
         }
     } else if (ev == MG_EV_CLOSE) {
         if (c == cli->ws_conn) {
@@ -336,14 +336,14 @@ int ws_ensure_connected_ex(cli_client_t *cli, uint32_t timeout_ms,
     if (cli->ws_handshake_status == 404 || cli->ws_handshake_status == 400 ||
         cli->ws_handshake_status == 405 || cli->ws_handshake_status == 501) {
         char msg[128];
-        snprintf(msg, sizeof(msg), "WebSocket endpoint unavailable (HTTP %d)",
+        opslet_snprintf(msg, sizeof(msg), "WebSocket endpoint unavailable (HTTP %d)",
                  cli->ws_handshake_status);
         set_cli_err(err, OPSLET_ERR_NOT_SUPPORTED, msg);
         return CLI_INTERNAL_FALLBACK_HTTP;
     }
     if (cli->ws_handshake_status > 0) {
         char msg[128];
-        snprintf(msg, sizeof(msg), "WebSocket upgrade rejected (HTTP %d)",
+        opslet_snprintf(msg, sizeof(msg), "WebSocket upgrade rejected (HTTP %d)",
                  cli->ws_handshake_status);
         set_cli_err(err, OPSLET_ERR_INTERNAL_ERROR, msg);
         return CLI_E_NET;

@@ -4,6 +4,8 @@
 #ifndef OPSLET_TEST_UTIL_H
 #define OPSLET_TEST_UTIL_H
 
+#include "opslet/fmt.h"
+
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
@@ -32,8 +34,8 @@ static int g_checks = 0;
     long long _opslet_b = (long long) (b); \
     g_checks++; \
     if (_opslet_a != _opslet_b) { \
-        fprintf(stderr, "FAIL %s:%d: %s (%lld) != %s (%lld)\n", \
-                __FILE__, __LINE__, #a, _opslet_a, #b, _opslet_b); \
+        opslet_fprintf(stderr, "FAIL %s:%d: %s (%lld) != %s (%lld)\n", \
+                       __FILE__, __LINE__, #a, _opslet_a, #b, _opslet_b); \
         g_failures++; \
     } \
 } while (0)
@@ -43,9 +45,9 @@ static int g_checks = 0;
     uint64_t _opslet_b = (uint64_t) (b); \
     g_checks++; \
     if (_opslet_a != _opslet_b) { \
-        fprintf(stderr, "FAIL %s:%d: %s (%llu) != %s (%llu)\n", \
-                __FILE__, __LINE__, #a, (unsigned long long) _opslet_a, \
-                #b, (unsigned long long) _opslet_b); \
+        opslet_fprintf(stderr, "FAIL %s:%d: %s (%llu) != %s (%llu)\n", \
+                       __FILE__, __LINE__, #a, (unsigned long long) _opslet_a, \
+                       #b, (unsigned long long) _opslet_b); \
         g_failures++; \
     } \
 } while (0)

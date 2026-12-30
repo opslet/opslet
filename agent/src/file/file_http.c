@@ -15,6 +15,7 @@
 
 #include "dispatcher.h"
 #include "file/file_xfer.h"
+#include "opslet/fmt.h"
 #include "opslet/config_defs.h"
 #include "opslet/hash.h"
 #include "opslet/http_chunk.h"
@@ -103,7 +104,7 @@ static void send_err_reply(struct mg_connection *c, int http_status,
                            bool include_server_ts,
                            int err_code, const char *msg, bool close_conn) {
     char body[320];
-    snprintf(body, sizeof(body),
+    opslet_snprintf(body, sizeof(body),
              "{\"v\":1,\"err\":{\"code\":%d,\"msg\":\"%s\"}}",
              err_code, msg != NULL ? msg : opslet_err_name(err_code));
     http_server_reply_json_signed(c, http_status, req_ctx, include_server_ts,
@@ -264,7 +265,7 @@ void file_http_handle_upload_init(struct mg_connection *c, const char *req_body,
         return;
     }
 
-    snprintf(body, sizeof(body),
+    opslet_snprintf(body, sizeof(body),
              "{\"v\":1,\"upload_id\":\"%s\",\"resume_id\":\"%s\",\"offset\":%llu,\"segment_size\":%u}",
              upload_id, upload_id, (unsigned long long) out_offset, (unsigned) out_seg_size);
     http_server_reply_json_signed(c, 200, req_ctx, false, body, strlen(body), false);
@@ -298,7 +299,7 @@ void file_http_handle_upload_commit(struct mg_connection *c, const char *req_bod
         return;
     }
 
-    snprintf(body, sizeof(body), "{\"v\":1,\"size\":%llu}", (unsigned long long) out_size);
+    opslet_snprintf(body, sizeof(body), "{\"v\":1,\"size\":%llu}", (unsigned long long) out_size);
     http_server_reply_json_signed(c, 200, req_ctx, false, body, strlen(body), false);
 }
 
@@ -353,7 +354,7 @@ static void finish_put_seg(struct mg_connection *c, file_http_conn_t **slot) {
     st->put_seg_active = false;
     st->fp = NULL;
 
-    snprintf(body, sizeof(body), "{\"v\":1,\"offset\":%llu}", (unsigned long long) new_offset);
+    opslet_snprintf(body, sizeof(body), "{\"v\":1,\"offset\":%llu}", (unsigned long long) new_offset);
     OPSLET_LOGD("file", "upload seg ok proto=http conn=%llu id=%s offset=%llu",
                 (unsigned long long) c->id, st->upload_id, (unsigned long long) new_offset);
     send_json_reply_close(c, 200, rctx, false, body);
@@ -612,7 +613,7 @@ bool file_http_try_start_put(struct mg_connection *c, struct mg_http_message *hm
     if (begin_rc != OPSLET_ERR_OK) {
         if (begin_rc == OPSLET_ERR_CONFLICT) {
             char cbody[256];
-            snprintf(cbody, sizeof(cbody),
+            opslet_snprintf(cbody, sizeof(cbody),
                      "{\"v\":1,\"err\":{\"code\":%d,\"msg\":\"%s\"},\"offset\":%llu}",
                      OPSLET_ERR_CONFLICT,
                      err_msg[0] != '\0' ? err_msg : "offset mismatch",
@@ -638,7 +639,7 @@ bool file_http_try_start_put(struct mg_connection *c, struct mg_http_message *hm
 
     st->kind = FILE_HTTP_PUT;
     st->put_seg_active = true;
-    snprintf(st->upload_id, sizeof(st->upload_id), "%s", upload_id);
+    opslet_snprintf(st->upload_id, sizeof(st->upload_id), "%s", upload_id);
     st->put_h = put_h;
     st->fp = st->put_h.fp;
     st->last_active_ms = pal_time_ms();
@@ -1001,7 +1002,7 @@ void file_http_start_get(struct mg_connection *c, struct mg_http_message *hm,
                     return;
                 }
             }
-            snprintf(hdrs, sizeof(hdrs),
+            opslet_snprintf(hdrs, sizeof(hdrs),
                      "%s%sX-File-Mtime: %llu\r\nContent-Range: bytes */%llu\r\nConnection: close\r\n",
                      cors, sig_hdrs,
                      (unsigned long long) fmtime_ms,

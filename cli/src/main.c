@@ -13,6 +13,7 @@
 
 #include "args.h"
 #include "client.h"
+#include "opslet/fmt.h"
 #include "opslet/log.h"
 #include "opslet/pal.h"
 #include "opslet/protocol.h"
@@ -119,7 +120,7 @@ static char *load_script_source(const char *path, size_t *out_len, cli_err_t *er
             if (cli_sigint_pending()) {
                 dyn_buf_free(&b);
                 err->code = OPSLET_ERR_TIMEOUT;
-                snprintf(err->msg, sizeof(err->msg), "interrupted");
+                opslet_snprintf(err->msg, sizeof(err->msg), "interrupted");
                 return NULL;
             }
             n = cli_read_stdin(chunk, sizeof(chunk));
@@ -128,14 +129,14 @@ static char *load_script_source(const char *path, size_t *out_len, cli_err_t *er
                     if (cli_sigint_pending()) {
                         dyn_buf_free(&b);
                         err->code = OPSLET_ERR_TIMEOUT;
-                        snprintf(err->msg, sizeof(err->msg), "interrupted");
+                        opslet_snprintf(err->msg, sizeof(err->msg), "interrupted");
                         return NULL;
                     }
                     continue;
                 }
                 dyn_buf_free(&b);
                 err->code = OPSLET_ERR_INTERNAL_ERROR;
-                snprintf(err->msg, sizeof(err->msg), "failed to read script from stdin: %s",
+                opslet_snprintf(err->msg, sizeof(err->msg), "failed to read script from stdin: %s",
                          strerror(errno));
                 return NULL;
             }
@@ -145,14 +146,14 @@ static char *load_script_source(const char *path, size_t *out_len, cli_err_t *er
             if (b.len + (size_t) n > CLI_MAX_SCRIPT_SIZE) {
                 dyn_buf_free(&b);
                 err->code = OPSLET_ERR_BAD_REQUEST;
-                snprintf(err->msg, sizeof(err->msg), "script exceeds maximum size (4 MiB)");
+                opslet_snprintf(err->msg, sizeof(err->msg), "script exceeds maximum size (4 MiB)");
                 return NULL;
             }
             dyn_buf_append(&b, chunk, (size_t) n);
             if (b.oom) {
                 dyn_buf_free(&b);
                 err->code = OPSLET_ERR_INTERNAL_ERROR;
-                snprintf(err->msg, sizeof(err->msg), "out of memory");
+                opslet_snprintf(err->msg, sizeof(err->msg), "out of memory");
                 return NULL;
             }
         }
@@ -161,14 +162,14 @@ static char *load_script_source(const char *path, size_t *out_len, cli_err_t *er
         if (fp == NULL) {
             if (errno == EISDIR || errno == EINVAL) {
                 err->code = OPSLET_ERR_BAD_REQUEST;
-                snprintf(err->msg, sizeof(err->msg), "script path '%s' is not a regular file", path);
+                opslet_snprintf(err->msg, sizeof(err->msg), "script path '%s' is not a regular file", path);
             } else if (errno == ENOENT || errno == ENOTDIR) {
                 err->code = OPSLET_ERR_NOT_FOUND;
-                snprintf(err->msg, sizeof(err->msg), "cannot open script file '%s': %s",
+                opslet_snprintf(err->msg, sizeof(err->msg), "cannot open script file '%s': %s",
                          path, strerror(errno));
             } else {
                 err->code = OPSLET_ERR_INTERNAL_ERROR;
-                snprintf(err->msg, sizeof(err->msg), "cannot open script file '%s': %s",
+                opslet_snprintf(err->msg, sizeof(err->msg), "cannot open script file '%s': %s",
                          path, strerror(errno));
             }
             return NULL;
@@ -180,7 +181,7 @@ static char *load_script_source(const char *path, size_t *out_len, cli_err_t *er
                     fclose(fp);
                     dyn_buf_free(&b);
                     err->code = OPSLET_ERR_BAD_REQUEST;
-                    snprintf(err->msg, sizeof(err->msg), "script exceeds maximum size (4 MiB)");
+                    opslet_snprintf(err->msg, sizeof(err->msg), "script exceeds maximum size (4 MiB)");
                     return NULL;
                 }
                 dyn_buf_append(&b, chunk, n);
@@ -188,7 +189,7 @@ static char *load_script_source(const char *path, size_t *out_len, cli_err_t *er
                     fclose(fp);
                     dyn_buf_free(&b);
                     err->code = OPSLET_ERR_INTERNAL_ERROR;
-                    snprintf(err->msg, sizeof(err->msg), "out of memory");
+                    opslet_snprintf(err->msg, sizeof(err->msg), "out of memory");
                     return NULL;
                 }
             }
@@ -197,7 +198,7 @@ static char *load_script_source(const char *path, size_t *out_len, cli_err_t *er
                     fclose(fp);
                     dyn_buf_free(&b);
                     err->code = OPSLET_ERR_INTERNAL_ERROR;
-                    snprintf(err->msg, sizeof(err->msg), "failed to read script file '%s'", path);
+                    opslet_snprintf(err->msg, sizeof(err->msg), "failed to read script file '%s'", path);
                     return NULL;
                 }
                 break;
@@ -209,7 +210,7 @@ static char *load_script_source(const char *path, size_t *out_len, cli_err_t *er
     if (b.len == 0u || b.data == NULL) {
         dyn_buf_free(&b);
         err->code = OPSLET_ERR_BAD_REQUEST;
-        snprintf(err->msg, sizeof(err->msg), "script file is empty");
+        opslet_snprintf(err->msg, sizeof(err->msg), "script file is empty");
         return NULL;
     }
 
@@ -847,7 +848,7 @@ static int cmd_reload(cli_client_t *cli, const cli_args_t *args) {
 
     {
         char req_data[128];
-        snprintf(req_data, sizeof(req_data),
+        opslet_snprintf(req_data, sizeof(req_data),
                  "{\"force\":%s,\"confirm_timeout_sec\":%u}",
                  args->reload_force ? "true" : "false",
                  (unsigned) args->reload_confirm_timeout_sec);
@@ -887,7 +888,7 @@ static int cmd_restart(cli_client_t *cli, const cli_args_t *args) {
     int rc;
 
     memset(&err, 0, sizeof(err));
-    snprintf(req_data, sizeof(req_data), "{\"force\":%s}",
+    opslet_snprintf(req_data, sizeof(req_data), "{\"force\":%s}",
              args->restart_force ? "true" : "false");
 
     rc = cli_rpc_call(cli, "sys.restart", req_data, cli->timeout_ms, &env, &err);
@@ -956,7 +957,7 @@ int main(int argc, char **argv) {
         return 255;
     }
 
-    snprintf(prog_name, sizeof(prog_name), "%s",
+    opslet_snprintf(prog_name, sizeof(prog_name), "%s",
              (u8_argc > 0 && u8_argv[0] != NULL && u8_argv[0][0] != '\0')
                  ? u8_argv[0]
                  : "opsctl");
@@ -1024,9 +1025,16 @@ int main(int argc, char **argv) {
 
 #ifndef _WIN32
     if (args.has_config_mode && (args.config_mode & 0077u) != 0u) {
+        unsigned m = (unsigned) (args.config_mode & 07777u);
+        char mode_s[5];
+        mode_s[0] = (char) ('0' + ((m >> 9) & 7u));
+        mode_s[1] = (char) ('0' + ((m >> 6) & 7u));
+        mode_s[2] = (char) ('0' + ((m >> 3) & 7u));
+        mode_s[3] = (char) ('0' + (m & 7u));
+        mode_s[4] = '\0';
         OPSLET_LOGW("cli",
-                    "config file '%s' has permissive permissions (%04o); recommend chmod 0600",
-                    args.config_path, (unsigned) (args.config_mode & 07777u));
+                    "config file '%s' has permissive permissions (%s); recommend chmod 0600",
+                    args.config_path, mode_s);
     }
 #endif
 

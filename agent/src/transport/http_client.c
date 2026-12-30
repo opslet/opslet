@@ -12,6 +12,7 @@
 #endif
 
 #include "dispatcher.h"
+#include "opslet/fmt.h"
 #include "opslet/config_defs.h"
 #include "opslet/log.h"
 #include "opslet/dns.h"
@@ -174,11 +175,11 @@ static uint8_t s_pull_dec_buf[16384];
 #endif
 
 static void build_endpoint_url(const char *suffix, char *out, size_t cap) {
-    snprintf(out, cap, "%s%s", g_hc.base_url, suffix);
+    opslet_snprintf(out, cap, "%s%s", g_hc.base_url, suffix);
 }
 
 static void build_connect_url(const char *suffix, char *out, size_t cap) {
-    snprintf(out, cap, "%s%s",
+    opslet_snprintf(out, cap, "%s%s",
              g_hc.connect_base_url[0] != '\0' ? g_hc.connect_base_url : g_hc.base_url,
              suffix);
 }
@@ -891,7 +892,7 @@ static void start_frames_post(uint8_t *buf, size_t len, bool is_file,
     g_hc.frames_inflight_is_file = is_file;
     if (is_file && xfer_id != NULL) {
         if (xfer_id != g_hc.frames_inflight_xfer_id) {
-            snprintf(g_hc.frames_inflight_xfer_id, sizeof(g_hc.frames_inflight_xfer_id),
+            opslet_snprintf(g_hc.frames_inflight_xfer_id, sizeof(g_hc.frames_inflight_xfer_id),
                      "%s", xfer_id);
         }
     } else {
@@ -1245,7 +1246,7 @@ static bool pull_send_range_req(struct mg_connection *c, file_pull_job_t *job) {
     char url[640];
     char range_hdr[96];
 
-    snprintf(suffix, sizeof(suffix), "/v1/agent/file/%s", job->xfer_id);
+    opslet_snprintf(suffix, sizeof(suffix), "/v1/agent/file/%s", job->xfer_id);
     build_endpoint_url(suffix, url, sizeof(url));
 
     job->slice_start_offset = job->offset;
@@ -1259,7 +1260,7 @@ static bool pull_send_range_req(struct mg_connection *c, file_pull_job_t *job) {
         if (job->expected_size > 0u && end >= job->expected_size) {
             end = job->expected_size - 1ULL;
         }
-        snprintf(range_hdr, sizeof(range_hdr), "Range: bytes=%llu-%llu\r\n",
+        opslet_snprintf(range_hdr, sizeof(range_hdr), "Range: bytes=%llu-%llu\r\n",
                  (unsigned long long) job->offset, (unsigned long long) end);
     }
     return write_http_request(c, "GET", url, NULL, NULL, 0u, range_hdr, true,
@@ -1288,7 +1289,7 @@ static void pull_ev_handler(struct mg_connection *c, int ev, void *ev_data) {
             return;
         }
         job = &g_hc.pull_q[0];
-        snprintf(suffix, sizeof(suffix), "/v1/agent/file/%s", job->xfer_id);
+        opslet_snprintf(suffix, sizeof(suffix), "/v1/agent/file/%s", job->xfer_id);
         build_endpoint_url(suffix, url, sizeof(url));
         if (mg_url_is_ssl(url)) {
             if (transport_tls_init_conn(c, url, false) != 0 || c->is_closing) {
@@ -1629,7 +1630,7 @@ static void start_next_pull_req(void) {
     }
 
     job->headers_done = false;
-    snprintf(g_hc.pull_conn_xfer_id, sizeof(g_hc.pull_conn_xfer_id), "%s", job->xfer_id);
+    opslet_snprintf(g_hc.pull_conn_xfer_id, sizeof(g_hc.pull_conn_xfer_id), "%s", job->xfer_id);
     g_hc.pull_last_ms = pal_time_ms();
 
     if (g_hc.pull_conn != NULL && g_hc.pull_idle && g_hc.pull_http_pfn != NULL &&
@@ -1649,7 +1650,7 @@ static void start_next_pull_req(void) {
         g_hc.pull_idle = false;
     }
 
-    snprintf(suffix, sizeof(suffix), "/v1/agent/file/%s", job->xfer_id);
+    opslet_snprintf(suffix, sizeof(suffix), "/v1/agent/file/%s", job->xfer_id);
     build_connect_url(suffix, url, sizeof(url));
     g_hc.pull_idle = false;
     g_hc.pull_reused = false;
@@ -1672,7 +1673,7 @@ static int http_cli_start_file_pull(transport_channel_t *ch, const char *xfer_id
     job = &g_hc.pull_q[g_hc.pull_count++];
     memset(job, 0, sizeof(*job));
     job->active = true;
-    snprintf(job->xfer_id, sizeof(job->xfer_id), "%s", xfer_id);
+    opslet_snprintf(job->xfer_id, sizeof(job->xfer_id), "%s", xfer_id);
     job->stream_id = stream_id;
     job->expected_size = expected_size;
     job->offset = start_offset;
@@ -1809,12 +1810,12 @@ static int http_client_init(struct mg_mgr *mgr, const opslet_config_t *cfg) {
     g_hc.poll_backoff_ms = HTTP_CLI_RETRY_MIN_MS;
     g_hc.reply_backoff_ms = HTTP_CLI_RETRY_MIN_MS;
 
-    snprintf(g_hc.base_url, sizeof(g_hc.base_url), "%s", cfg->console_url);
+    opslet_snprintf(g_hc.base_url, sizeof(g_hc.base_url), "%s", cfg->console_url);
     blen = strlen(g_hc.base_url);
     while (blen > 0u && g_hc.base_url[blen - 1u] == '/') {
         g_hc.base_url[--blen] = '\0';
     }
-    snprintf(g_hc.connect_base_url, sizeof(g_hc.connect_base_url), "%s", g_hc.base_url);
+    opslet_snprintf(g_hc.connect_base_url, sizeof(g_hc.connect_base_url), "%s", g_hc.base_url);
     {
         struct mg_str host = mg_url_host(g_hc.base_url);
         g_hc.use_host_dns = (cfg->dns_server[0] == '\0') &&

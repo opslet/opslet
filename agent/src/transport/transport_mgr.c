@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: GPL-2.0-only */
 /* Copyright (C) 2026 ZhangTianJie <ztj1993@gmail.com> */
 
+#include "opslet/fmt.h"
 #include "opslet/sec.h"
 #include "transport/transport_mgr.h"
 
@@ -14,7 +15,6 @@
 #include "file/file_xfer.h"
 #endif
 
-#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -70,7 +70,7 @@ int transport_tls_bundle_load(const opslet_config_t *cfg, transport_tls_bundle_t
             opslet_tls_load_pem_file(cfg->tls_client_key, &out->cli_key_buf, &out->cli_key_len,
                                      pem_err, sizeof(pem_err)) != 0) {
             if (err_buf != NULL && err_cap > 0u) {
-                snprintf(err_buf, err_cap, "%s",
+                opslet_snprintf(err_buf, err_cap, "%s",
                          pem_err[0] != '\0' ? pem_err : "failed to load TLS PEM file");
             }
             transport_tls_bundle_free(out);
@@ -85,7 +85,7 @@ int transport_tls_bundle_load(const opslet_config_t *cfg, transport_tls_bundle_t
                                            out->cli_key_buf, out->cli_key_len,
                                            false, pem_err, sizeof(pem_err)) != 0) {
             if (err_buf != NULL && err_cap > 0u) {
-                snprintf(err_buf, err_cap, "%s",
+                opslet_snprintf(err_buf, err_cap, "%s",
                          pem_err[0] != '\0' ? pem_err : "invalid TLS PEM configuration");
             }
             transport_tls_bundle_free(out);

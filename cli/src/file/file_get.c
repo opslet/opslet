@@ -13,6 +13,7 @@
 
 #include "client_internal.h"
 
+#include "opslet/fmt.h"
 #include "opslet/dns.h"
 #include "opslet/hash.h"
 #include "opslet/http_chunk.h"
@@ -139,9 +140,9 @@ static bool make_get_sidecar_path(const char *local_path, char *out, size_t cap)
         return false;
     }
     if (dir_len > 0u) {
-        n = snprintf(out, cap, "%.*s.%s.opslet.resume.json", (int) dir_len, local_path, base);
+        n = opslet_snprintf(out, cap, "%.*s.%s.opslet.resume.json", (int) dir_len, local_path, base);
     } else {
-        n = snprintf(out, cap, ".%s.opslet.resume.json", base);
+        n = opslet_snprintf(out, cap, ".%s.opslet.resume.json", base);
     }
     return n > 0 && (size_t) n < cap;
 }
@@ -225,10 +226,10 @@ static bool load_get_sidecar(const char *sidecar_path, const char *local_path,
         return false;
     }
     if (dir_len > 0u) {
-        plen = snprintf(out->tmp_path, sizeof(out->tmp_path), "%.*s%s",
+        plen = opslet_snprintf(out->tmp_path, sizeof(out->tmp_path), "%.*s%s",
                         (int) dir_len, local_path, tmp_name);
     } else {
-        plen = snprintf(out->tmp_path, sizeof(out->tmp_path), "%s", tmp_name);
+        plen = opslet_snprintf(out->tmp_path, sizeof(out->tmp_path), "%s", tmp_name);
     }
     if (plen <= 0 || (size_t) plen >= sizeof(out->tmp_path)) {
         out->tmp_path[0] = '\0';
@@ -277,7 +278,7 @@ static void save_get_sidecar(const char *sidecar_path, const char *remote_path,
         memcpy(rnd, &fb, sizeof(rnd));
     }
     opslet_sec_hex_encode(rnd, sizeof(rnd), rhex);
-    snprintf(tag, sizeof(tag), "%lu.%s", pal_getpid(), rhex);
+    opslet_snprintf(tag, sizeof(tag), "%lu.%s", pal_getpid(), rhex);
     if (opslet_path_make_sibling_tmp(sidecar_path, "sc", tag, tmp_sc, sizeof(tmp_sc)) == 0) {
         fp = pal_file_open_excl(tmp_sc);
         if (fp != NULL) {
@@ -318,7 +319,7 @@ static FILE *open_local_tmp_file(const char *final_path, char *tmp_out, size_t t
             memcpy(rnd, &fb, sizeof(rnd));
         }
         opslet_sec_hex_encode(rnd, sizeof(rnd), rhex);
-        snprintf(tag, sizeof(tag), "%lu.%s", pid, rhex);
+        opslet_snprintf(tag, sizeof(tag), "%lu.%s", pid, rhex);
 
         prc = opslet_path_make_sibling_tmp(final_path, "opsctl", tag, tmp_out, tmp_cap);
         if (prc == -1) {
@@ -336,7 +337,7 @@ static FILE *open_local_tmp_file(const char *final_path, char *tmp_out, size_t t
         }
         if (errno != EEXIST) {
             char msg[256];
-            snprintf(msg, sizeof(msg), "cannot create temp file '%s': %s", tmp_out, strerror(errno));
+            opslet_snprintf(msg, sizeof(msg), "cannot create temp file '%s': %s", tmp_out, strerror(errno));
             tmp_out[0] = '\0';
             set_cli_err(err, OPSLET_ERR_INTERNAL_ERROR, msg);
             return NULL;
@@ -460,7 +461,7 @@ static void http_get_write_bytes(http_get_ctx_t *ctx, const uint8_t *data, size_
     if (!ctx->crypto_active) {
         if (fwrite(data, 1, len, ctx->fp) != len) {
             ctx->write_err = true;
-            snprintf(ctx->net_err, sizeof(ctx->net_err), "%s", "disk write error");
+            opslet_snprintf(ctx->net_err, sizeof(ctx->net_err), "%s", "disk write error");
             return;
         }
     } else {
@@ -477,13 +478,13 @@ static void http_get_write_bytes(http_get_ctx_t *ctx, const uint8_t *data, size_
             if (opslet_chacha20_update(&ctx->chacha, data + off, s_get_dec_buf, chunk) != 0) {
                 opslet_sec_wipe(s_get_dec_buf, max_used);
                 ctx->write_err = true;
-                snprintf(ctx->net_err, sizeof(ctx->net_err), "%s", "download decryption error");
+                opslet_snprintf(ctx->net_err, sizeof(ctx->net_err), "%s", "download decryption error");
                 return;
             }
             if (fwrite(s_get_dec_buf, 1, chunk, ctx->fp) != chunk) {
                 opslet_sec_wipe(s_get_dec_buf, max_used);
                 ctx->write_err = true;
-                snprintf(ctx->net_err, sizeof(ctx->net_err), "%s", "disk write error");
+                opslet_snprintf(ctx->net_err, sizeof(ctx->net_err), "%s", "disk write error");
                 return;
             }
             off += chunk;
@@ -527,7 +528,7 @@ static void http_get_consume_chunked(struct mg_connection *c, http_get_ctx_t *ct
     }
     if (rc == OPSLET_CHUNK_ERR_PROTO) {
         ctx->write_err = true;
-        snprintf(ctx->net_err, sizeof(ctx->net_err), "%s",
+        opslet_snprintf(ctx->net_err, sizeof(ctx->net_err), "%s",
                  err_msg != NULL ? err_msg : "malformed chunk");
         c->recv.len = 0u;
         ctx->done = true;
@@ -605,7 +606,7 @@ static void http_get_ev_handler(struct mg_connection *c, int ev, void *ev_data) 
         if (!cli_http_build_auth_headers(ctx->cli, "GET", ctx->url,
                                          OPSLET_SEC_EMPTY_SHA256_HEX, NULL, ctx->req_nonce,
                                          auth_hdrs, sizeof(auth_hdrs))) {
-            snprintf(ctx->net_err, sizeof(ctx->net_err), "%s", "failed to sign HTTP GET request");
+            opslet_snprintf(ctx->net_err, sizeof(ctx->net_err), "%s", "failed to sign HTTP GET request");
             ctx->done = true;
             c->is_closing = 1;
             return;
@@ -613,7 +614,7 @@ static void http_get_ev_handler(struct mg_connection *c, int ev, void *ev_data) 
         {
             char range_hdr[96];
             if (ctx->is_range_req) {
-                snprintf(range_hdr, sizeof(range_hdr), "Range: bytes=%llu-%llu\r\n",
+                opslet_snprintf(range_hdr, sizeof(range_hdr), "Range: bytes=%llu-%llu\r\n",
                          (unsigned long long) ctx->req_range_start,
                          (unsigned long long) ctx->req_range_end);
             } else {
@@ -651,7 +652,7 @@ static void http_get_ev_handler(struct mg_connection *c, int ev, void *ev_data) 
         if (!cli_http_verify_resp(ctx->cli, hm, "GET", ctx->url,
                                   ctx->req_nonce, false, signed_sha, resp_nonce, NULL)) {
             ctx->resp_sig_ok = false;
-            snprintf(ctx->net_err, sizeof(ctx->net_err), "%s",
+            opslet_snprintf(ctx->net_err, sizeof(ctx->net_err), "%s",
                      "invalid HTTP GET response signature");
             mg_iobuf_del(&c->recv, 0, head_len);
             c->is_closing = 1;
@@ -667,7 +668,7 @@ static void http_get_ev_handler(struct mg_connection *c, int ev, void *ev_data) 
                     ctx->cli->token, strlen(ctx->cli->token), "", 0u,
                     ctx->req_nonce, resp_nonce, key, nonce) != 0) {
                 ctx->write_err = true;
-                snprintf(ctx->net_err, sizeof(ctx->net_err), "%s",
+                opslet_snprintf(ctx->net_err, sizeof(ctx->net_err), "%s",
                          "failed to derive download decryption key");
                 mg_iobuf_del(&c->recv, 0, head_len);
                 c->is_closing = 1;
@@ -704,7 +705,7 @@ static void http_get_ev_handler(struct mg_connection *c, int ev, void *ev_data) 
         if (hi == MG_MAX_HTTP_HEADERS || cl_count > 1u || te_count > 1u ||
             (cl_count > 0u && te_count > 0u)) {
             ctx->write_err = true;
-            snprintf(ctx->net_err, sizeof(ctx->net_err), "%s",
+            opslet_snprintf(ctx->net_err, sizeof(ctx->net_err), "%s",
                      "invalid HTTP GET response framing headers");
             mg_iobuf_del(&c->recv, 0, head_len);
             c->is_closing = 1;
@@ -714,7 +715,7 @@ static void http_get_ev_handler(struct mg_connection *c, int ev, void *ev_data) 
         if (te_count == 1u) {
             if (mg_strcasecmp(te_val, mg_str("chunked")) != 0) {
                 ctx->write_err = true;
-                snprintf(ctx->net_err, sizeof(ctx->net_err), "%s",
+                opslet_snprintf(ctx->net_err, sizeof(ctx->net_err), "%s",
                          "unsupported Transfer-Encoding in HTTP GET response");
                 mg_iobuf_del(&c->recv, 0, head_len);
                 c->is_closing = 1;
@@ -726,7 +727,7 @@ static void http_get_ev_handler(struct mg_connection *c, int ev, void *ev_data) 
         } else if (cl_count == 1u) {
             if (!opslet_parse_u64_slice(cl_val.buf, cl_val.len, &ctx->content_length)) {
                 ctx->write_err = true;
-                snprintf(ctx->net_err, sizeof(ctx->net_err), "%s",
+                opslet_snprintf(ctx->net_err, sizeof(ctx->net_err), "%s",
                          "invalid Content-Length in HTTP GET response");
                 mg_iobuf_del(&c->recv, 0, head_len);
                 c->is_closing = 1;
@@ -742,7 +743,7 @@ static void http_get_ev_handler(struct mg_connection *c, int ev, void *ev_data) 
             if (!parse_content_range_hdr(cr_h, &rs, &re, &rt) ||
                 rs != ctx->req_range_start || re > ctx->req_range_end) {
                 ctx->write_err = true;
-                snprintf(ctx->net_err, sizeof(ctx->net_err), "%s",
+                opslet_snprintf(ctx->net_err, sizeof(ctx->net_err), "%s",
                          "invalid Content-Range in HTTP 206 response");
                 mg_iobuf_del(&c->recv, 0, head_len);
                 c->is_closing = 1;
@@ -752,7 +753,7 @@ static void http_get_ev_handler(struct mg_connection *c, int ev, void *ev_data) 
             expected_chunk_len = (re - rs) + 1ULL;
             if (!ctx->use_length || ctx->content_length != expected_chunk_len) {
                 ctx->write_err = true;
-                snprintf(ctx->net_err, sizeof(ctx->net_err), "%s",
+                opslet_snprintf(ctx->net_err, sizeof(ctx->net_err), "%s",
                          "Content-Length mismatch with Content-Range in HTTP 206 response");
                 mg_iobuf_del(&c->recv, 0, head_len);
                 c->is_closing = 1;
@@ -771,7 +772,7 @@ static void http_get_ev_handler(struct mg_connection *c, int ev, void *ev_data) 
             ctx->fp = open_local_tmp_file(ctx->local_path, ctx->tmp_path, sizeof(ctx->tmp_path),
                                           &open_err);
             if (ctx->fp == NULL) {
-                snprintf(ctx->net_err, sizeof(ctx->net_err), "%s", open_err.msg);
+                opslet_snprintf(ctx->net_err, sizeof(ctx->net_err), "%s", open_err.msg);
                 ctx->write_err = true;
                 mg_iobuf_del(&c->recv, 0, head_len);
                 c->is_closing = 1;
@@ -779,7 +780,7 @@ static void http_get_ev_handler(struct mg_connection *c, int ev, void *ev_data) 
                 return;
             }
         } else if (ctx->fp == NULL) {
-            snprintf(ctx->net_err, sizeof(ctx->net_err), "%s", "local output file not open");
+            opslet_snprintf(ctx->net_err, sizeof(ctx->net_err), "%s", "local output file not open");
             ctx->write_err = true;
             mg_iobuf_del(&c->recv, 0, head_len);
             c->is_closing = 1;
@@ -829,7 +830,7 @@ static void http_get_ev_handler(struct mg_connection *c, int ev, void *ev_data) 
     } else if (ev == MG_EV_ERROR) {
         ctx->has_net_err = true;
         if (ev_data != NULL) {
-            snprintf(ctx->net_err, sizeof(ctx->net_err), "%s", (const char *) ev_data);
+            opslet_snprintf(ctx->net_err, sizeof(ctx->net_err), "%s", (const char *) ev_data);
         }
     } else if (ev == MG_EV_CLOSE) {
         if (ctx->streaming && !ctx->use_length && !ctx->is_chunked &&
@@ -881,7 +882,7 @@ static int file_get_http_ranged(cli_client_t *cli, const char *url, const char *
                     pal_file_truncate(rfp, sc.offset) == 0 &&
                     pal_file_seek(rfp, sc.offset) == 0) {
                     fp = rfp;
-                    snprintf(tmp_path, sizeof(tmp_path), "%s", sc.tmp_path);
+                    opslet_snprintf(tmp_path, sizeof(tmp_path), "%s", sc.tmp_path);
                     offset = sc.offset;
                     total_size = sc.size;
                     have_total = true;
@@ -948,7 +949,7 @@ static int file_get_http_ranged(cli_client_t *cli, const char *url, const char *
                 goto fail;
             }
             if (cli_build_connect_http_url(cli, url, req_connect_url, sizeof(req_connect_url)) != 0) {
-                snprintf(req_connect_url, sizeof(req_connect_url), "%s", connect_url);
+                opslet_snprintf(req_connect_url, sizeof(req_connect_url), "%s", connect_url);
             }
 
             if (pal_file_truncate(fp, offset) != 0 || pal_file_seek(fp, offset) != 0) {
@@ -1002,7 +1003,7 @@ static int file_get_http_ranged(cli_client_t *cli, const char *url, const char *
                     free(ctx.err_body);
                     ctx.err_body = NULL;
                     ctx.http_status = 0;
-                    snprintf(ctx.net_err, sizeof(ctx.net_err), "%s", "HTTP download timed out");
+                    opslet_snprintf(ctx.net_err, sizeof(ctx.net_err), "%s", "HTTP download timed out");
                     break;
                 }
                 mg_mgr_poll(&cli->mgr, 10);
@@ -1051,12 +1052,12 @@ static int file_get_http_ranged(cli_client_t *cli, const char *url, const char *
                     int code = OPSLET_ERR_INTERNAL_ERROR;
                     char msg[256];
                     if (ctx.net_err[0] != '\0') {
-                        snprintf(msg, sizeof(msg), "%s", ctx.net_err);
+                        opslet_snprintf(msg, sizeof(msg), "%s", ctx.net_err);
                     } else if (ctx.http_status == 206 && !ctx.body_complete) {
-                        snprintf(msg, sizeof(msg), "%s",
+                        opslet_snprintf(msg, sizeof(msg), "%s",
                                  "HTTP ranged GET truncated: connection closed before full chunk received");
                     } else {
-                        snprintf(msg, sizeof(msg), "HTTP ranged GET failed (status %d)", ctx.http_status);
+                        opslet_snprintf(msg, sizeof(msg), "HTTP ranged GET failed (status %d)", ctx.http_status);
                     }
                     if (ctx.err_body != NULL && ctx.err_len > 0u) {
                         parse_http_file_err(ctx.err_body, ctx.err_len, &code, msg, sizeof(msg));
@@ -1168,7 +1169,7 @@ static int file_get_http_ranged(cli_client_t *cli, const char *url, const char *
     }
 
     out_res->size = offset;
-    snprintf(out_res->proto_used, sizeof(out_res->proto_used), "%s", "http");
+    opslet_snprintf(out_res->proto_used, sizeof(out_res->proto_used), "%s", "http");
     return CLI_OK;
 
 fail:
@@ -1221,7 +1222,7 @@ static int file_get_http(cli_client_t *cli, const char *remote_path, const char 
         set_cli_err(err, OPSLET_ERR_BAD_REQUEST, "remote path too long");
         return CLI_E_PROTO;
     }
-    snprintf(url, sizeof(url), "%s/v1/file?path=%s", cli->http_base, enc_path);
+    opslet_snprintf(url, sizeof(url), "%s/v1/file?path=%s", cli->http_base, enc_path);
     if (cli_build_connect_http_url(cli, url, connect_url, sizeof(connect_url)) != 0) {
         set_cli_err(err, OPSLET_ERR_BAD_REQUEST, "request URL too long");
         return CLI_E_PROTO;
@@ -1335,12 +1336,12 @@ static int file_get_http(cli_client_t *cli, const char *remote_path, const char 
             (void) pal_file_remove(ctx.tmp_path);
         }
         if (ctx.net_err[0] != '\0') {
-            snprintf(msg, sizeof(msg), "%s", ctx.net_err);
+            opslet_snprintf(msg, sizeof(msg), "%s", ctx.net_err);
         } else if (ctx.http_status == 200 && !ctx.body_complete) {
-            snprintf(msg, sizeof(msg), "%s",
+            opslet_snprintf(msg, sizeof(msg), "%s",
                      "HTTP GET truncated: connection closed before full body received");
         } else {
-            snprintf(msg, sizeof(msg), "HTTP GET failed (status %d)", ctx.http_status);
+            opslet_snprintf(msg, sizeof(msg), "HTTP GET failed (status %d)", ctx.http_status);
         }
         if (ctx.err_body != NULL && ctx.err_len > 0u) {
             parse_http_file_err(ctx.err_body, ctx.err_len, &code, msg, sizeof(msg));
@@ -1384,7 +1385,7 @@ static int file_get_http(cli_client_t *cli, const char *remote_path, const char 
     }
 
     out_res->size = ctx.bytes_received;
-    snprintf(out_res->proto_used, sizeof(out_res->proto_used), "%s", "http");
+    opslet_snprintf(out_res->proto_used, sizeof(out_res->proto_used), "%s", "http");
     return CLI_OK;
 }
 
@@ -1540,14 +1541,14 @@ static void ws_get_try_verify_seg(cli_client_t *cli, ws_get_ctx_t *gc) {
             gc->failed = true;
             gc->recoverable_err = true;
             gc->err_code = OPSLET_ERR_CHECKSUM_MISMATCH;
-            snprintf(gc->err_msg, sizeof(gc->err_msg), "segment %u SHA256 mismatch",
+            opslet_snprintf(gc->err_msg, sizeof(gc->err_msg), "segment %u SHA256 mismatch",
                      (unsigned) gc->seg_idx);
             return;
         }
         if (fflush(gc->fp) != 0) {
             gc->failed = true;
             gc->err_code = OPSLET_ERR_INTERNAL_ERROR;
-            snprintf(gc->err_msg, sizeof(gc->err_msg), "%s", "disk flush error");
+            opslet_snprintf(gc->err_msg, sizeof(gc->err_msg), "%s", "disk flush error");
             return;
         }
 
@@ -1560,7 +1561,7 @@ static void ws_get_try_verify_seg(cli_client_t *cli, ws_get_ctx_t *gc) {
             gc->failed = true;
             gc->recoverable_err = true;
             gc->err_code = OPSLET_ERR_CHECKSUM_MISMATCH;
-            snprintf(gc->err_msg, sizeof(gc->err_msg), "%s", "downloaded file size mismatch");
+            opslet_snprintf(gc->err_msg, sizeof(gc->err_msg), "%s", "downloaded file size mismatch");
             return;
         }
 
@@ -1618,21 +1619,21 @@ static void ws_get_msg_cb(cli_client_t *cli, const struct mg_ws_message *wm, voi
             gc->failed = true;
             gc->recoverable_err = true;
             gc->err_code = OPSLET_ERR_INTERNAL_ERROR;
-            snprintf(gc->err_msg, sizeof(gc->err_msg), "%s", "remote stream error during download");
+            opslet_snprintf(gc->err_msg, sizeof(gc->err_msg), "%s", "remote stream error during download");
             return;
         }
         if (gc->eof_received) {
             gc->failed = true;
             gc->invalidate_checkpoint = true;
             gc->err_code = OPSLET_ERR_BAD_REQUEST;
-            snprintf(gc->err_msg, sizeof(gc->err_msg), "%s", "chunk received after eof");
+            opslet_snprintf(gc->err_msg, sizeof(gc->err_msg), "%s", "chunk received after eof");
             return;
         }
         if (frame.hdr.seq != gc->expected_seq) {
             gc->failed = true;
             gc->recoverable_err = true;
             gc->err_code = OPSLET_ERR_BAD_REQUEST;
-            snprintf(gc->err_msg, sizeof(gc->err_msg), "%s", "out-of-order file chunk sequence");
+            opslet_snprintf(gc->err_msg, sizeof(gc->err_msg), "%s", "out-of-order file chunk sequence");
             return;
         }
         if (frame.hdr.len > 0u && frame.payload != NULL) {
@@ -1642,7 +1643,7 @@ static void ws_get_msg_cb(cli_client_t *cli, const struct mg_ws_message *wm, voi
                 gc->failed = true;
                 gc->invalidate_checkpoint = true;
                 gc->err_code = OPSLET_ERR_CHECKSUM_MISMATCH;
-                snprintf(gc->err_msg, sizeof(gc->err_msg), "%s",
+                opslet_snprintf(gc->err_msg, sizeof(gc->err_msg), "%s",
                          "downloaded file exceeds expected size");
                 return;
             }
@@ -1650,13 +1651,13 @@ static void ws_get_msg_cb(cli_client_t *cli, const struct mg_ws_message *wm, voi
                 gc->failed = true;
                 gc->recoverable_err = true;
                 gc->err_code = OPSLET_ERR_BAD_REQUEST;
-                snprintf(gc->err_msg, sizeof(gc->err_msg), "%s", "chunk crosses segment boundary");
+                opslet_snprintf(gc->err_msg, sizeof(gc->err_msg), "%s", "chunk crosses segment boundary");
                 return;
             }
             if (fwrite(frame.payload, 1, (size_t) frame.hdr.len, gc->fp) != (size_t) frame.hdr.len) {
                 gc->failed = true;
                 gc->err_code = OPSLET_ERR_INTERNAL_ERROR;
-                snprintf(gc->err_msg, sizeof(gc->err_msg), "%s", "disk write error");
+                opslet_snprintf(gc->err_msg, sizeof(gc->err_msg), "%s", "disk write error");
                 return;
             }
             opslet_sha256_update(&gc->seg_sha_ctx, frame.payload, (size_t) frame.hdr.len);
@@ -1690,7 +1691,7 @@ static void ws_get_msg_cb(cli_client_t *cli, const struct mg_ws_message *wm, voi
                 gc->failed = true;
                 gc->recoverable_err = true;
                 gc->err_code = OPSLET_ERR_BAD_REQUEST;
-                snprintf(gc->err_msg, sizeof(gc->err_msg), "%s", "too many unverified segments");
+                opslet_snprintf(gc->err_msg, sizeof(gc->err_msg), "%s", "too many unverified segments");
                 return;
             }
             gc->rx_seg_idx++;
@@ -1713,7 +1714,7 @@ static void ws_get_msg_cb(cli_client_t *cli, const struct mg_ws_message *wm, voi
                 gc->failed = true;
                 gc->recoverable_err = true;
                 gc->err_code = OPSLET_ERR_INTERNAL_ERROR;
-                snprintf(gc->err_msg, sizeof(gc->err_msg), "%s", "failed to send file ACK");
+                opslet_snprintf(gc->err_msg, sizeof(gc->err_msg), "%s", "failed to send file ACK");
                 return;
             }
         }
@@ -1776,7 +1777,7 @@ static void ws_get_msg_cb(cli_client_t *cli, const struct mg_ws_message *wm, voi
                                     gc->pend_hashes[i].seg_idx = sidx;
                                     gc->pend_hashes[i].offset = soff;
                                     gc->pend_hashes[i].len = slen;
-                                    snprintf(gc->pend_hashes[i].sha256, sizeof(gc->pend_hashes[i].sha256), "%s", ssha);
+                                    opslet_snprintf(gc->pend_hashes[i].sha256, sizeof(gc->pend_hashes[i].sha256), "%s", ssha);
                                     gc->pend_hashes[i].eof = seof;
                                     stored = true;
                                     break;
@@ -1786,7 +1787,7 @@ static void ws_get_msg_cb(cli_client_t *cli, const struct mg_ws_message *wm, voi
                                 gc->failed = true;
                                 gc->recoverable_err = true;
                                 gc->err_code = OPSLET_ERR_BAD_REQUEST;
-                                snprintf(gc->err_msg, sizeof(gc->err_msg), "%s",
+                                opslet_snprintf(gc->err_msg, sizeof(gc->err_msg), "%s",
                                          "too many pending segment hashes");
                                 opslet_envelope_free(&env);
                                 return;
@@ -1801,7 +1802,7 @@ static void ws_get_msg_cb(cli_client_t *cli, const struct mg_ws_message *wm, voi
                     (void) opslet_json_get_int(env.raw_data_json, env.raw_data_len, "code", &ec);
                     if (opslet_json_get_str(env.raw_data_json, env.raw_data_len, "reason",
                                             gc->err_msg, sizeof(gc->err_msg)) != OPSLET_OK) {
-                        snprintf(gc->err_msg, sizeof(gc->err_msg), "%s", "remote aborted transfer");
+                        opslet_snprintf(gc->err_msg, sizeof(gc->err_msg), "%s", "remote aborted transfer");
                     }
                     gc->err_code = ec;
                     if (ws_get_err_invalidates_checkpoint(ec)) {
@@ -1963,7 +1964,7 @@ static void ws_get_combined_cb(cli_client_t *cli, const struct mg_ws_message *wm
                             w->gc->failed = true;
                             w->gc->invalidate_checkpoint = true;
                             w->gc->err_code = OPSLET_ERR_BAD_REQUEST;
-                            snprintf(w->gc->err_msg, sizeof(w->gc->err_msg), "%s",
+                            opslet_snprintf(w->gc->err_msg, sizeof(w->gc->err_msg), "%s",
                                      "resume offset mismatch in file.get.init response");
                             ws_get_early_free(w);
                             return;
@@ -1974,7 +1975,7 @@ static void ws_get_combined_cb(cli_client_t *cli, const struct mg_ws_message *wm
                             w->gc->failed = true;
                             w->gc->invalidate_checkpoint = true;
                             w->gc->err_code = OPSLET_ERR_CONFLICT;
-                            snprintf(w->gc->err_msg, sizeof(w->gc->err_msg), "%s",
+                            opslet_snprintf(w->gc->err_msg, sizeof(w->gc->err_msg), "%s",
                                      "remote source file modified before resume");
                             ws_get_early_free(w);
                             return;
@@ -2011,7 +2012,7 @@ static void ws_get_combined_cb(cli_client_t *cli, const struct mg_ws_message *wm
                             if (w->gc->fp == NULL) {
                                 w->gc->failed = true;
                                 w->gc->err_code = OPSLET_ERR_INTERNAL_ERROR;
-                                snprintf(w->gc->err_msg, sizeof(w->gc->err_msg), "%s",
+                                opslet_snprintf(w->gc->err_msg, sizeof(w->gc->err_msg), "%s",
                                          w->err != NULL ? w->err->msg : "failed to create temp file");
                             }
                         } else {
@@ -2020,7 +2021,7 @@ static void ws_get_combined_cb(cli_client_t *cli, const struct mg_ws_message *wm
                                 w->gc->failed = true;
                                 w->gc->invalidate_checkpoint = true;
                                 w->gc->err_code = OPSLET_ERR_INTERNAL_ERROR;
-                                snprintf(w->gc->err_msg, sizeof(w->gc->err_msg), "%s",
+                                opslet_snprintf(w->gc->err_msg, sizeof(w->gc->err_msg), "%s",
                                          "failed to rollback temp file for resume");
                             }
                         }
@@ -2073,7 +2074,7 @@ static int file_get_ws(cli_client_t *cli, const char *remote_path, const char *l
                     pal_file_truncate(rfp, sc.offset) == 0 &&
                     pal_file_seek(rfp, sc.offset) == 0) {
                     fp = rfp;
-                    snprintf(tmp_path, sizeof(tmp_path), "%s", sc.tmp_path);
+                    opslet_snprintf(tmp_path, sizeof(tmp_path), "%s", sc.tmp_path);
                     confirmed_offset = sc.offset;
                     expected_size = sc.size;
                     have_expected_size = true;
@@ -2352,7 +2353,7 @@ attempt_done:
                 print_progress("Downloading:", expected_size, expected_size, start_ms, true);
             }
             out_res->size = expected_size;
-            snprintf(out_res->proto_used, sizeof(out_res->proto_used), "%s",
+            opslet_snprintf(out_res->proto_used, sizeof(out_res->proto_used), "%s",
                      cli_stream_proto_name(cli));
             return CLI_OK;
         }

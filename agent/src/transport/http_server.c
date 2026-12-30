@@ -2,6 +2,7 @@
 /* Copyright (C) 2026 ZhangTianJie <ztj1993@gmail.com> */
 
 #include "dispatcher.h"
+#include "opslet/fmt.h"
 #include "opslet/config_defs.h"
 #include "opslet/log.h"
 #include "opslet/pal.h"
@@ -18,7 +19,6 @@
 #endif
 
 #include <ctype.h>
-#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -79,14 +79,14 @@ void http_server_build_cors_hdrs(char *buf, size_t cap, bool is_preflight) {
         return;
     }
     if (is_preflight) {
-        snprintf(buf, cap,
+        opslet_snprintf(buf, cap,
                  "Access-Control-Allow-Origin: %s\r\n"
                  "Access-Control-Allow-Methods: GET, POST, PUT, DELETE, OPTIONS\r\n"
                  "Access-Control-Allow-Headers: Authorization, Content-Type, Range, X-Opslet-Ts, X-Opslet-Nonce, X-Opslet-Content-Sha256\r\n"
                  "Access-Control-Expose-Headers: Content-Range, X-File-Mtime, X-Opslet-Ts, X-Opslet-Nonce, X-Opslet-Content-Sha256, X-Opslet-Sig, X-Opslet-Server-Ts\r\n",
                  cfg->cors_origin);
     } else {
-        snprintf(buf, cap,
+        opslet_snprintf(buf, cap,
                  "Access-Control-Allow-Origin: %s\r\n"
                  "Access-Control-Expose-Headers: Content-Range, X-File-Mtime, X-Opslet-Ts, X-Opslet-Nonce, X-Opslet-Content-Sha256, X-Opslet-Sig, X-Opslet-Server-Ts\r\n",
                  cfg->cors_origin);
@@ -223,7 +223,7 @@ void http_server_reply_json_signed(struct mg_connection *c, int http_status,
             return;
         }
     }
-    snprintf(hdrs, sizeof(hdrs),
+    opslet_snprintf(hdrs, sizeof(hdrs),
              "%s%sContent-Type: application/json\r\n%s",
              cors, sig_hdrs, close_conn ? "Connection: close\r\n" : "");
     mg_http_reply(c, http_status, hdrs, "%.*s", (int) len, json);

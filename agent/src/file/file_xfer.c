@@ -14,6 +14,7 @@
 #include "file/file_xfer.h"
 
 #include "dispatcher.h"
+#include "opslet/fmt.h"
 #include "opslet/hash.h"
 #include "opslet/pal.h"
 #include "opslet/protocol.h"
@@ -345,10 +346,10 @@ static int file_xfer_open_parent_dir(const opslet_config_t *cfg, const char *fin
     int open_flags = O_RDONLY | O_DIRECTORY | O_NOFOLLOW;
 
     if (slash == NULL) {
-        snprintf(parent_dir, sizeof(parent_dir), "%s", ".");
+        opslet_snprintf(parent_dir, sizeof(parent_dir), "%s", ".");
         leaf = final_path;
     } else if (slash == final_path) {
-        snprintf(parent_dir, sizeof(parent_dir), "%s", "/");
+        opslet_snprintf(parent_dir, sizeof(parent_dir), "%s", "/");
         leaf = slash + 1;
     } else {
         size_t dlen = (size_t) (slash - final_path);
@@ -560,7 +561,7 @@ int file_xfer_put_open(const opslet_config_t *cfg, const char *final_path,
             return -1;
         }
 
-        n = snprintf(out->tmp_base, sizeof(out->tmp_base), ".%s.opslet.%s.tmp", out->final_base, tag);
+        n = opslet_snprintf(out->tmp_base, sizeof(out->tmp_base), ".%s.opslet.%s.tmp", out->final_base, tag);
         if (n <= 0 || (size_t) n >= sizeof(out->tmp_base)) {
             close(dirfd);
             if (out_err_code != NULL) *out_err_code = OPSLET_ERR_BAD_REQUEST;
@@ -1063,9 +1064,9 @@ static void slot_suspend_put(file_xfer_slot_t *s) {
     r->in_use = true;
     r->http_upload = false;
     r->http_seg_busy = false;
-    snprintf(r->resume_id, sizeof(r->resume_id), "%s", s->resume_id);
-    snprintf(r->final_path, sizeof(r->final_path), "%s", s->final_path);
-    snprintf(r->tmp_name, sizeof(r->tmp_name), "%s", tmp_str);
+    opslet_snprintf(r->resume_id, sizeof(r->resume_id), "%s", s->resume_id);
+    opslet_snprintf(r->final_path, sizeof(r->final_path), "%s", s->final_path);
+    opslet_snprintf(r->tmp_name, sizeof(r->tmp_name), "%s", tmp_str);
     r->expected_size = s->expected_size;
     r->has_expected_size = s->has_expected_size;
     r->src_mtime_ms = s->src_mtime_ms;
@@ -1304,12 +1305,12 @@ static void send_done_event(uint64_t ch_id, const char *xfer_id, uint32_t stream
                             uint64_t size, uint64_t mtime_ms) {
     char data[256];
     if (mtime_ms > 0u) {
-        snprintf(data, sizeof(data),
+        opslet_snprintf(data, sizeof(data),
                  "{\"xfer_id\":\"%s\",\"stream_id\":%u,\"size\":%llu,\"mtime_ms\":%llu}",
                  xfer_id, (unsigned) stream_id,
                  (unsigned long long) size, (unsigned long long) mtime_ms);
     } else {
-        snprintf(data, sizeof(data),
+        opslet_snprintf(data, sizeof(data),
                  "{\"xfer_id\":\"%s\",\"stream_id\":%u,\"size\":%llu}",
                  xfer_id, (unsigned) stream_id, (unsigned long long) size);
     }
@@ -1323,7 +1324,7 @@ static void send_seg_hash_event(uint64_t ch_id, const char *xfer_id, uint32_t st
                                 uint32_t seg_idx, uint64_t offset, uint32_t len,
                                 const char sha256_hex[65], bool eof) {
     char data[320];
-    snprintf(data, sizeof(data),
+    opslet_snprintf(data, sizeof(data),
              "{\"xfer_id\":\"%s\",\"stream_id\":%u,\"seg_idx\":%u,"
              "\"offset\":%llu,\"len\":%u,\"sha256\":\"%s\",\"eof\":%s}",
              xfer_id, (unsigned) stream_id, (unsigned) seg_idx,
@@ -1335,7 +1336,7 @@ static void send_seg_hash_event(uint64_t ch_id, const char *xfer_id, uint32_t st
 static void send_seg_ack_event(uint64_t ch_id, const char *xfer_id, uint32_t stream_id,
                                uint32_t seg_idx, uint64_t confirmed_offset) {
     char data[224];
-    snprintf(data, sizeof(data),
+    opslet_snprintf(data, sizeof(data),
              "{\"xfer_id\":\"%s\",\"stream_id\":%u,\"seg_idx\":%u,\"confirmed_offset\":%llu}",
              xfer_id, (unsigned) stream_id, (unsigned) seg_idx,
              (unsigned long long) confirmed_offset);
@@ -1373,7 +1374,7 @@ int file_xfer_http_upload_init(const char *req_path, bool has_size, uint64_t siz
     }
     if (req_path == NULL || req_path[0] == '\0' || out_upload_id == NULL ||
         out_offset == NULL || out_seg_size == NULL) {
-        if (out_err_msg != NULL) snprintf(out_err_msg, err_cap, "%s", "invalid upload init params");
+        if (out_err_msg != NULL) opslet_snprintf(out_err_msg, err_cap, "%s", "invalid upload init params");
         return OPSLET_ERR_BAD_REQUEST;
     }
 
@@ -1382,7 +1383,7 @@ int file_xfer_http_upload_init(const char *req_path, bool has_size, uint64_t siz
     prc = opslet_path_check_root(g_fx.cfg, req_path, true, final_path, sizeof(final_path));
     if (prc != OPSLET_ERR_OK) {
         if (out_err_msg != NULL) {
-            snprintf(out_err_msg, err_cap, "%s",
+            opslet_snprintf(out_err_msg, err_cap, "%s",
                      prc == OPSLET_ERR_FORBIDDEN ? "path escapes root_dir" : "invalid path");
         }
         return prc;
@@ -1397,24 +1398,24 @@ int file_xfer_http_upload_init(const char *req_path, bool has_size, uint64_t siz
         if (mode == 0u) {
             has_mode = false;
         } else if (mode > max_mode) {
-            if (out_err_msg != NULL) snprintf(out_err_msg, err_cap, "%s", "invalid file mode");
+            if (out_err_msg != NULL) opslet_snprintf(out_err_msg, err_cap, "%s", "invalid file mode");
             return OPSLET_ERR_BAD_REQUEST;
         }
     }
 
     if (has_size && g_fx.cfg != NULL && g_fx.cfg->max_file_size > 0u && size > g_fx.cfg->max_file_size) {
-        if (out_err_msg != NULL) snprintf(out_err_msg, err_cap, "%s", "file exceeds max_file_size");
+        if (out_err_msg != NULL) opslet_snprintf(out_err_msg, err_cap, "%s", "file exceeds max_file_size");
         return OPSLET_ERR_BAD_REQUEST;
     }
 
     if (resume_id_in != NULL && resume_id_in[0] != '\0') {
         file_xfer_resume_t *r = resume_find_by_id(resume_id_in);
         if (r == NULL || !r->http_upload) {
-            if (out_err_msg != NULL) snprintf(out_err_msg, err_cap, "%s", "resume session not found");
+            if (out_err_msg != NULL) opslet_snprintf(out_err_msg, err_cap, "%s", "resume session not found");
             return OPSLET_ERR_CONFLICT;
         }
         if (r->http_seg_busy) {
-            if (out_err_msg != NULL) snprintf(out_err_msg, err_cap, "%s", "upload segment in progress");
+            if (out_err_msg != NULL) opslet_snprintf(out_err_msg, err_cap, "%s", "upload segment in progress");
             return OPSLET_ERR_CONFLICT;
         }
         if (!xfer_paths_equal(r->final_path, final_path) ||
@@ -1422,7 +1423,7 @@ int file_xfer_http_upload_init(const char *req_path, bool has_size, uint64_t siz
             (has_size && r->expected_size != size) ||
             (r->src_mtime_ms > 0u && r->src_mtime_ms != mtime_ms)) {
             if (out_err_msg != NULL) {
-                snprintf(out_err_msg, err_cap, "%s", "resume metadata mismatch");
+                opslet_snprintf(out_err_msg, err_cap, "%s", "resume metadata mismatch");
             }
             return OPSLET_ERR_CONFLICT;
         }
@@ -1434,14 +1435,14 @@ int file_xfer_http_upload_init(const char *req_path, bool has_size, uint64_t siz
                                      r->confirmed_offset, &check_h, &oerr) != 0) {
                 resume_delete_entry(r, true);
                 if (out_err_msg != NULL) {
-                    snprintf(out_err_msg, err_cap, "%s", "resume temp file unavailable");
+                    opslet_snprintf(out_err_msg, err_cap, "%s", "resume temp file unavailable");
                 }
                 return OPSLET_ERR_CONFLICT;
             }
             file_xfer_put_cleanup(&check_h, false);
         }
         r->expires_at_ms = now_ms + get_resume_ttl_ms();
-        snprintf(out_upload_id, 33u, "%s", r->resume_id);
+        opslet_snprintf(out_upload_id, 33u, "%s", r->resume_id);
         *out_offset = r->confirmed_offset;
         *out_seg_size = r->segment_size;
         return OPSLET_ERR_OK;
@@ -1451,11 +1452,11 @@ int file_xfer_http_upload_init(const char *req_path, bool has_size, uint64_t siz
         pal_stat_t lst;
         if (pal_path_stat(final_path, false, &lst) == 0) {
             if (lst.is_dir) {
-                if (out_err_msg != NULL) snprintf(out_err_msg, err_cap, "%s", "target path is a directory");
+                if (out_err_msg != NULL) opslet_snprintf(out_err_msg, err_cap, "%s", "target path is a directory");
                 return OPSLET_ERR_BAD_REQUEST;
             }
             if (!overwrite) {
-                if (out_err_msg != NULL) snprintf(out_err_msg, err_cap, "%s", "file already exists");
+                if (out_err_msg != NULL) opslet_snprintf(out_err_msg, err_cap, "%s", "file already exists");
                 return OPSLET_ERR_CONFLICT;
             }
         }
@@ -1463,7 +1464,7 @@ int file_xfer_http_upload_init(const char *req_path, bool has_size, uint64_t siz
 
     if (file_xfer_put_path_in_use(final_path)) {
         if (out_err_msg != NULL) {
-            snprintf(out_err_msg, err_cap, "%s", "concurrent upload to same path in progress");
+            opslet_snprintf(out_err_msg, err_cap, "%s", "concurrent upload to same path in progress");
         }
         return OPSLET_ERR_CONFLICT;
     }
@@ -1478,19 +1479,19 @@ int file_xfer_http_upload_init(const char *req_path, bool has_size, uint64_t siz
         uint32_t seg_sz = clamp_http_segment_size(seg_size_req);
 
         if (old_r != NULL && !overwrite) {
-            if (out_err_msg != NULL) snprintf(out_err_msg, err_cap, "%s", "upload already pending for path");
+            if (out_err_msg != NULL) opslet_snprintf(out_err_msg, err_cap, "%s", "upload already pending for path");
             return OPSLET_ERR_CONFLICT;
         }
         if (old_r == NULL && resume_peek_slot() == NULL) {
-            if (out_err_msg != NULL) snprintf(out_err_msg, err_cap, "%s", "max upload sessions reached");
+            if (out_err_msg != NULL) opslet_snprintf(out_err_msg, err_cap, "%s", "max upload sessions reached");
             return OPSLET_ERR_BUSY;
         }
         generate_resume_id(rid);
         g_fx.next_xfer_num++;
-        snprintf(tag, sizeof(tag), "hu-%u-%.8s", (unsigned) g_fx.next_xfer_num, rid);
+        opslet_snprintf(tag, sizeof(tag), "hu-%u-%.8s", (unsigned) g_fx.next_xfer_num, rid);
         if (file_xfer_put_open(g_fx.cfg, final_path, tag, overwrite, &put_h, &open_err) != 0) {
             if (out_err_msg != NULL) {
-                snprintf(out_err_msg, err_cap, "%s",
+                opslet_snprintf(out_err_msg, err_cap, "%s",
                          open_err == OPSLET_ERR_CONFLICT ? "file already exists" :
                          open_err == OPSLET_ERR_FORBIDDEN ? "permission denied" :
                          open_err == OPSLET_ERR_BAD_REQUEST ? "invalid path" :
@@ -1505,7 +1506,7 @@ int file_xfer_http_upload_init(const char *req_path, bool has_size, uint64_t siz
         r = resume_alloc_slot(now_ms);
         if (r == NULL) {
             file_xfer_put_cleanup(&put_h, true);
-            if (out_err_msg != NULL) snprintf(out_err_msg, err_cap, "%s", "max upload sessions reached");
+            if (out_err_msg != NULL) opslet_snprintf(out_err_msg, err_cap, "%s", "max upload sessions reached");
             return OPSLET_ERR_BUSY;
         }
 
@@ -1513,12 +1514,12 @@ int file_xfer_http_upload_init(const char *req_path, bool has_size, uint64_t siz
         r->in_use = true;
         r->http_upload = true;
         r->http_seg_busy = false;
-        snprintf(r->resume_id, sizeof(r->resume_id), "%s", rid);
-        snprintf(r->final_path, sizeof(r->final_path), "%s", final_path);
+        opslet_snprintf(r->resume_id, sizeof(r->resume_id), "%s", rid);
+        opslet_snprintf(r->final_path, sizeof(r->final_path), "%s", final_path);
 #ifndef _WIN32
-        snprintf(r->tmp_name, sizeof(r->tmp_name), "%s", put_h.tmp_base);
+        opslet_snprintf(r->tmp_name, sizeof(r->tmp_name), "%s", put_h.tmp_base);
 #else
-        snprintf(r->tmp_name, sizeof(r->tmp_name), "%s", put_h.tmp_path);
+        opslet_snprintf(r->tmp_name, sizeof(r->tmp_name), "%s", put_h.tmp_path);
 #endif
         r->expected_size = has_size ? size : 0u;
         r->has_expected_size = has_size;
@@ -1533,7 +1534,7 @@ int file_xfer_http_upload_init(const char *req_path, bool has_size, uint64_t siz
         /* Close handle between HTTP segment PUTs while keeping .tmp on disk */
         file_xfer_put_cleanup(&put_h, false);
 
-        snprintf(out_upload_id, 33u, "%s", r->resume_id);
+        opslet_snprintf(out_upload_id, 33u, "%s", r->resume_id);
         *out_offset = 0u;
         *out_seg_size = seg_sz;
         OPSLET_LOGI("file", "http upload init upload_id=%s size=%llu seg_size=%u",
@@ -1565,7 +1566,7 @@ int file_xfer_http_upload_begin_seg(const char *upload_id, uint64_t offset,
 
     r = resume_find_by_id(upload_id);
     if (r == NULL || !r->http_upload) {
-        if (out_err_msg != NULL) snprintf(out_err_msg, err_cap, "%s", "upload session not found");
+        if (out_err_msg != NULL) opslet_snprintf(out_err_msg, err_cap, "%s", "upload session not found");
         return OPSLET_ERR_NOT_FOUND;
     }
     if (out_confirmed_offset != NULL) *out_confirmed_offset = r->confirmed_offset;
@@ -1574,35 +1575,35 @@ int file_xfer_http_upload_begin_seg(const char *upload_id, uint64_t offset,
     if (out_expected_size != NULL) *out_expected_size = r->has_expected_size ? r->expected_size : 0u;
 
     if (r->http_seg_busy) {
-        if (out_err_msg != NULL) snprintf(out_err_msg, err_cap, "%s", "upload segment already in flight");
+        if (out_err_msg != NULL) opslet_snprintf(out_err_msg, err_cap, "%s", "upload segment already in flight");
         return OPSLET_ERR_CONFLICT;
     }
     if (offset != r->confirmed_offset) {
-        if (out_err_msg != NULL) snprintf(out_err_msg, err_cap, "%s", "offset mismatch");
+        if (out_err_msg != NULL) opslet_snprintf(out_err_msg, err_cap, "%s", "offset mismatch");
         return OPSLET_ERR_CONFLICT;
     }
     if (has_seg_len) {
         if (seg_len == 0u || seg_len > (uint64_t) r->segment_size ||
             (r->has_expected_size &&
              (seg_len > r->expected_size || r->confirmed_offset > r->expected_size - seg_len))) {
-            if (out_err_msg != NULL) snprintf(out_err_msg, err_cap, "%s", "invalid segment length");
+            if (out_err_msg != NULL) opslet_snprintf(out_err_msg, err_cap, "%s", "invalid segment length");
             return OPSLET_ERR_BAD_REQUEST;
         }
         if (g_fx.cfg != NULL && g_fx.cfg->max_file_size > 0u &&
             (seg_len > g_fx.cfg->max_file_size ||
              r->confirmed_offset > g_fx.cfg->max_file_size - seg_len)) {
-            if (out_err_msg != NULL) snprintf(out_err_msg, err_cap, "%s", "file exceeds max_file_size");
+            if (out_err_msg != NULL) opslet_snprintf(out_err_msg, err_cap, "%s", "file exceeds max_file_size");
             return OPSLET_ERR_BAD_REQUEST;
         }
     }
     if (!file_xfer_http_slot_acquire()) {
-        if (out_err_msg != NULL) snprintf(out_err_msg, err_cap, "%s", "max concurrent file transfers reached");
+        if (out_err_msg != NULL) opslet_snprintf(out_err_msg, err_cap, "%s", "max concurrent file transfers reached");
         return OPSLET_ERR_BUSY;
     }
     if (file_xfer_put_reopen(g_fx.cfg, r->final_path, r->tmp_name,
                              r->confirmed_offset, out_h, &open_err) != 0) {
         file_xfer_http_slot_release();
-        if (out_err_msg != NULL) snprintf(out_err_msg, err_cap, "%s", "failed to reopen temp file");
+        if (out_err_msg != NULL) opslet_snprintf(out_err_msg, err_cap, "%s", "failed to reopen temp file");
         return open_err;
     }
     r->http_seg_busy = true;
@@ -1656,29 +1657,29 @@ int file_xfer_http_upload_commit(const char *upload_id, uint64_t final_size,
 
     r = resume_find_by_id(upload_id);
     if (r == NULL || !r->http_upload) {
-        if (out_err_msg != NULL) snprintf(out_err_msg, err_cap, "%s", "upload session not found");
+        if (out_err_msg != NULL) opslet_snprintf(out_err_msg, err_cap, "%s", "upload session not found");
         return OPSLET_ERR_NOT_FOUND;
     }
     if (r->http_seg_busy) {
-        if (out_err_msg != NULL) snprintf(out_err_msg, err_cap, "%s", "upload segment still in flight");
+        if (out_err_msg != NULL) opslet_snprintf(out_err_msg, err_cap, "%s", "upload segment still in flight");
         return OPSLET_ERR_CONFLICT;
     }
     if (r->confirmed_offset != final_size ||
         (r->has_expected_size && final_size != r->expected_size)) {
-        if (out_err_msg != NULL) snprintf(out_err_msg, err_cap, "%s", "upload size mismatch");
+        if (out_err_msg != NULL) opslet_snprintf(out_err_msg, err_cap, "%s", "upload size mismatch");
         return OPSLET_ERR_CHECKSUM_MISMATCH;
     }
     if (has_mtime && r->src_mtime_ms > 0u && final_mtime_ms != r->src_mtime_ms) {
         resume_delete_entry(r, true);
         if (out_err_msg != NULL) {
-            snprintf(out_err_msg, err_cap, "%s", "source file modified during transfer");
+            opslet_snprintf(out_err_msg, err_cap, "%s", "source file modified during transfer");
         }
         return OPSLET_ERR_CONFLICT;
     }
     if (file_xfer_put_reopen(g_fx.cfg, r->final_path, r->tmp_name,
                              r->confirmed_offset, &h, &open_err) != 0) {
         resume_delete_entry(r, true);
-        if (out_err_msg != NULL) snprintf(out_err_msg, err_cap, "%s", "temp file missing on commit");
+        if (out_err_msg != NULL) opslet_snprintf(out_err_msg, err_cap, "%s", "temp file missing on commit");
         return OPSLET_ERR_INTERNAL_ERROR;
     }
     pub_rc = file_xfer_put_publish(g_fx.cfg, &h, r->has_mode, r->file_mode, r->overwrite);
@@ -1686,7 +1687,7 @@ int file_xfer_http_upload_commit(const char *upload_id, uint64_t final_size,
     if (pub_rc != OPSLET_ERR_OK) {
         resume_delete_entry(r, true);
         if (out_err_msg != NULL) {
-            snprintf(out_err_msg, err_cap, "%s",
+            opslet_snprintf(out_err_msg, err_cap, "%s",
                      pub_rc == OPSLET_ERR_CONFLICT ? "file already exists" :
                      pub_rc == OPSLET_ERR_FORBIDDEN ? "permission denied" :
                                                       "atomic rename failed");
@@ -2143,7 +2144,7 @@ void file_xfer_handle_put_init(uint64_t ch_id, const opslet_envelope_t *env) {
             size_val = r->expected_size;
         }
         mtime_val = r->src_mtime_ms;
-        snprintf(resume_id, sizeof(resume_id), "%s", r->resume_id);
+        opslet_snprintf(resume_id, sizeof(resume_id), "%s", r->resume_id);
         resume_delete_entry(r, false);
     } else {
         {
@@ -2173,7 +2174,7 @@ void file_xfer_handle_put_init(uint64_t ch_id, const opslet_envelope_t *env) {
             }
             generate_resume_id(resume_id);
             g_fx.next_xfer_num++;
-            snprintf(tmp_tag, sizeof(tmp_tag), "x-%u-%.8s", (unsigned) g_fx.next_xfer_num, resume_id);
+            opslet_snprintf(tmp_tag, sizeof(tmp_tag), "x-%u-%.8s", (unsigned) g_fx.next_xfer_num, resume_id);
             if (file_xfer_put_open(g_fx.cfg, final_path, tmp_tag, overwrite,
                                    &put_h, &open_err) != 0) {
                 const char *emsg = (open_err == OPSLET_ERR_CONFLICT) ? "file already exists" :
@@ -2192,18 +2193,18 @@ void file_xfer_handle_put_init(uint64_t ch_id, const opslet_envelope_t *env) {
     if (resume_id_in[0] != '\0') {
         g_fx.next_xfer_num++;
     }
-    snprintf(xfer_id, sizeof(xfer_id), "x-%u", (unsigned) g_fx.next_xfer_num);
+    opslet_snprintf(xfer_id, sizeof(xfer_id), "x-%u", (unsigned) g_fx.next_xfer_num);
     stream_id = dispatcher_next_stream_id();
 
     memset(s, 0, sizeof(*s));
     s->in_use = true;
     s->dir = FILE_DIR_PUT;
     s->http_bridge = ch->use_http_xfer;
-    snprintf(s->xfer_id, sizeof(s->xfer_id), "%s", xfer_id);
-    snprintf(s->resume_id, sizeof(s->resume_id), "%s", resume_id);
+    opslet_snprintf(s->xfer_id, sizeof(s->xfer_id), "%s", xfer_id);
+    opslet_snprintf(s->resume_id, sizeof(s->resume_id), "%s", resume_id);
     s->stream_id = stream_id;
     s->channel_id = ch_id;
-    snprintf(s->final_path, sizeof(s->final_path), "%s", final_path);
+    opslet_snprintf(s->final_path, sizeof(s->final_path), "%s", final_path);
     s->put_h = put_h;
     s->fp = s->put_h.fp;
     s->expected_size = size_val;
@@ -2238,7 +2239,7 @@ void file_xfer_handle_put_init(uint64_t ch_id, const opslet_envelope_t *env) {
     s->last_acked_seg_idx = -1;
     s->last_active_ms = pal_time_ms();
 
-    snprintf(resp_data, sizeof(resp_data),
+    opslet_snprintf(resp_data, sizeof(resp_data),
              "{\"xfer_id\":\"%s\",\"resume_id\":\"%s\",\"stream_id\":%u,"
              "\"offset\":%llu,\"chunk_size\":%u,\"segment_size\":%u,"
              "\"window\":%u,\"ack_interval\":%u}",
@@ -2384,10 +2385,10 @@ void file_xfer_handle_get_init(uint64_t ch_id, const opslet_envelope_t *env) {
     s->in_use = true;
     s->dir = FILE_DIR_GET;
     s->http_bridge = ch->use_http_xfer;
-    snprintf(s->xfer_id, sizeof(s->xfer_id), "x-%u", (unsigned) g_fx.next_xfer_num);
+    opslet_snprintf(s->xfer_id, sizeof(s->xfer_id), "x-%u", (unsigned) g_fx.next_xfer_num);
     s->stream_id = stream_id;
     s->channel_id = ch_id;
-    snprintf(s->final_path, sizeof(s->final_path), "%s", final_path);
+    opslet_snprintf(s->final_path, sizeof(s->final_path), "%s", final_path);
     s->fp = fp;
     s->file_size = fsize;
     s->src_mtime_ms = fmtime;
@@ -2413,7 +2414,7 @@ void file_xfer_handle_get_init(uint64_t ch_id, const opslet_envelope_t *env) {
     s->last_active_ms = pal_time_ms();
     s->io_buf = io_buf;
 
-    snprintf(resp_data, sizeof(resp_data),
+    opslet_snprintf(resp_data, sizeof(resp_data),
              "{\"xfer_id\":\"%s\",\"stream_id\":%u,\"size\":%llu,\"mtime_ms\":%llu,"
              "\"mode\":%u,\"offset\":%llu,\"chunk_size\":%u,\"segment_size\":%u,"
              "\"window\":%u,\"ack_interval\":%u}",
@@ -2992,7 +2993,7 @@ int file_xfer_http_get_next_batch(uint8_t **out_buf, size_t *out_len,
     *out_buf = batch;
     *out_len = batch_len;
     if (out_xfer_id != NULL && xfer_id_cap > 0u) {
-        snprintf(out_xfer_id, xfer_id_cap, "%s", s->xfer_id);
+        opslet_snprintf(out_xfer_id, xfer_id_cap, "%s", s->xfer_id);
     }
     *out_stream_id = s->stream_id;
     *out_last_seq = last_seq;

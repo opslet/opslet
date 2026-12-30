@@ -13,12 +13,12 @@
 
 #include "client_internal.h"
 
+#include "opslet/fmt.h"
 #include "opslet/dns.h"
 #include "opslet/log.h"
 #include "opslet/pal.h"
 #include "opslet/sec.h"
 
-#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -171,7 +171,7 @@ static void http_simple_ev_handler(struct mg_connection *c, int ev, void *ev_dat
                                          ctx->req_sha256, ctx->preset_req_nonce,
                                          ctx->req_nonce,
                                          auth_hdrs, sizeof(auth_hdrs))) {
-            snprintf(ctx->net_err, sizeof(ctx->net_err), "%s", "failed to sign HTTP request");
+            opslet_snprintf(ctx->net_err, sizeof(ctx->net_err), "%s", "failed to sign HTTP request");
             ctx->done = true;
             c->is_closing = 1;
             return;
@@ -225,7 +225,7 @@ static void http_simple_ev_handler(struct mg_connection *c, int ev, void *ev_dat
         c->is_closing = 1;
     } else if (ev == MG_EV_ERROR) {
         if (ev_data != NULL) {
-            snprintf(ctx->net_err, sizeof(ctx->net_err), "%s", (const char *) ev_data);
+            opslet_snprintf(ctx->net_err, sizeof(ctx->net_err), "%s", (const char *) ev_data);
         }
     } else if (ev == MG_EV_CLOSE) {
         ctx->conn_closed = true;
@@ -418,7 +418,7 @@ int parse_rpc_envelope_result(const char *body, size_t body_len, int http_status
 
     if (body == NULL || body_len == 0u) {
         char msg[128];
-        snprintf(msg, sizeof(msg), "empty HTTP response (status %d)", http_status);
+        opslet_snprintf(msg, sizeof(msg), "empty HTTP response (status %d)", http_status);
         set_cli_err(err, OPSLET_ERR_INTERNAL_ERROR, msg);
         return CLI_E_PROTO;
     }
@@ -426,7 +426,7 @@ int parse_rpc_envelope_result(const char *body, size_t body_len, int http_status
     prc = opslet_envelope_parse(body, body_len, &env);
     if (prc != OPSLET_OK) {
         char msg[128];
-        snprintf(msg, sizeof(msg), "invalid JSON envelope in response (HTTP %d)", http_status);
+        opslet_snprintf(msg, sizeof(msg), "invalid JSON envelope in response (HTTP %d)", http_status);
         set_cli_err(err, OPSLET_ERR_INTERNAL_ERROR, msg);
         return CLI_E_PROTO;
     }
@@ -440,7 +440,7 @@ int parse_rpc_envelope_result(const char *body, size_t body_len, int http_status
 
     if (http_status != 0 && (http_status < 200 || http_status >= 300)) {
         char msg[128];
-        snprintf(msg, sizeof(msg), "unexpected HTTP status %d", http_status);
+        opslet_snprintf(msg, sizeof(msg), "unexpected HTTP status %d", http_status);
         opslet_envelope_free(&env);
         set_cli_err(err, OPSLET_ERR_INTERNAL_ERROR, msg);
         return CLI_E_RPC;
@@ -462,7 +462,7 @@ int http_rpc_call(cli_client_t *cli, const char *op, const char *data_json,
     size_t body_len = 0u;
     int rc;
 
-    snprintf(url, sizeof(url), "%s/v1/rpc", cli->http_base);
+    opslet_snprintf(url, sizeof(url), "%s/v1/rpc", cli->http_base);
     next_req_id(cli, req_id, sizeof(req_id));
     req_str = opslet_envelope_build_req(req_id, op, (int64_t) pal_wall_time_ms(), data_json, &rlen);
     if (req_str == NULL) {
@@ -503,7 +503,7 @@ void parse_http_file_err(const char *body, size_t body_len,
         emsg[0] = '\0';
         if (opslet_json_get_str(err_obj, err_len, "msg", emsg, sizeof(emsg)) == OPSLET_OK &&
             emsg[0] != '\0') {
-            snprintf(io_msg, msg_cap, "%s", emsg);
+            opslet_snprintf(io_msg, msg_cap, "%s", emsg);
         }
         return;
     }
@@ -511,7 +511,7 @@ void parse_http_file_err(const char *body, size_t body_len,
     emsg[0] = '\0';
     if (opslet_json_get_str(body, body_len, "msg", emsg, sizeof(emsg)) == OPSLET_OK &&
         emsg[0] != '\0') {
-        snprintf(io_msg, msg_cap, "%s", emsg);
+        opslet_snprintf(io_msg, msg_cap, "%s", emsg);
     }
 }
 

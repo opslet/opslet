@@ -32,12 +32,12 @@
 #endif
 
 #include "opslet/dns.h"
+#include "opslet/fmt.h"
 #include "opslet/pal.h"
 
 #include <ctype.h>
 #include <errno.h>
 #include <stdarg.h>
-#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -272,9 +272,9 @@ int opslet_dns_normalize_server(const char *raw, char *out, size_t out_cap) {
 
     if (out != NULL) {
         if (is_ip6) {
-            n = snprintf(out, out_cap, "udp://[%s]:%u", host_buf, (unsigned) port);
+            n = opslet_snprintf(out, out_cap, "udp://[%s]:%u", host_buf, (unsigned) port);
         } else {
-            n = snprintf(out, out_cap, "udp://%s:%u", host_buf, (unsigned) port);
+            n = opslet_snprintf(out, out_cap, "udp://%s:%u", host_buf, (unsigned) port);
         }
         out[out_cap - 1u] = '\0';
         if (n < 0 || (size_t) n >= out_cap) {
@@ -470,9 +470,9 @@ int opslet_url_host_header(const char *url, char *out, size_t out_cap) {
     port = mg_url_port(url);
     def_port = mg_url_is_ssl(url) ? 443u : 80u;
     if (port != 0u && port != def_port) {
-        n = snprintf(out, out_cap, "%.*s:%u", (int) host.len, host.buf, (unsigned) port);
+        n = opslet_snprintf(out, out_cap, "%.*s:%u", (int) host.len, host.buf, (unsigned) port);
     } else {
-        n = snprintf(out, out_cap, "%.*s", (int) host.len, host.buf);
+        n = opslet_snprintf(out, out_cap, "%.*s", (int) host.len, host.buf);
     }
     if (n < 0 || (size_t) n >= out_cap) {
         out[0] = '\0';
@@ -543,23 +543,23 @@ static void dns_run_resolve(opslet_dns_req_t *req) {
             ) {
                 final_status = OPSLET_DNS_OK;
             } else {
-                snprintf(err_msg, sizeof(err_msg), "failed to format resolved IP for '%.80s'",
+                opslet_snprintf(err_msg, sizeof(err_msg), "failed to format resolved IP for '%.80s'",
                          req->host);
                 err_msg[sizeof(err_msg) - 1u] = '\0';
             }
         } else {
-            snprintf(err_msg, sizeof(err_msg), "no usable IP address for '%.80s'", req->host);
+            opslet_snprintf(err_msg, sizeof(err_msg), "no usable IP address for '%.80s'", req->host);
             err_msg[sizeof(err_msg) - 1u] = '\0';
         }
         freeaddrinfo(res);
     } else {
 #ifdef _WIN32
-        snprintf(err_msg, sizeof(err_msg), "DNS lookup failed for '%.80s' (err %d)",
+        opslet_snprintf(err_msg, sizeof(err_msg), "DNS lookup failed for '%.80s' (err %d)",
                  req->host, rc);
         err_msg[sizeof(err_msg) - 1u] = '\0';
 #else
         const char *gerr = gai_strerror(rc);
-        snprintf(err_msg, sizeof(err_msg), "DNS lookup failed for '%.80s': %s",
+        opslet_snprintf(err_msg, sizeof(err_msg), "DNS lookup failed for '%.80s': %s",
                  req->host, gerr != NULL ? gerr : "unknown error");
         err_msg[sizeof(err_msg) - 1u] = '\0';
 #endif
@@ -809,7 +809,7 @@ struct mg_connection *opslet_ws_connect(struct mg_mgr *mgr,
 
         va_start(ap, fmt);
         va_copy(ap2, ap);
-        need = vsnprintf(stack_hdrs, sizeof(stack_hdrs), fmt, ap);
+        need = opslet_vsnprintf(stack_hdrs, sizeof(stack_hdrs), fmt, ap);
         va_end(ap);
 
         if (need < 0) {
@@ -825,7 +825,7 @@ struct mg_connection *opslet_ws_connect(struct mg_mgr *mgr,
                 va_end(ap2);
                 return NULL;
             }
-            written = vsnprintf(heap_hdrs, (size_t) need + 1u, fmt, ap2);
+            written = opslet_vsnprintf(heap_hdrs, (size_t) need + 1u, fmt, ap2);
             if (written < 0) {
                 free(heap_hdrs);
                 va_end(ap2);

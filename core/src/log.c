@@ -13,6 +13,7 @@
 
 #include "opslet/log.h"
 
+#include "opslet/fmt.h"
 #include "opslet/pal.h"
 
 #include <stdarg.h>
@@ -364,7 +365,7 @@ void opslet_log_write(opslet_log_level_t level,
     }
 
     opslet_log_format_utc_ms(pal_wall_time_ms(), ts, sizeof(ts));
-    pn = snprintf(line, sizeof(line), "%s %s [%s] ", ts, lname, mod);
+    pn = opslet_snprintf(line, sizeof(line), "%s %s [%s] ", ts, lname, mod);
     /* Reserve room for the "<format error>" fallback plus trailing '\n'
      * (and the 3-byte "..." truncation suffix). */
     if (pn < 0 || (size_t) pn >= sizeof(line) - sizeof(k_fmt_err)) {
@@ -374,7 +375,7 @@ void opslet_log_write(opslet_log_level_t level,
     {
         size_t avail = sizeof(line) - body_off - 1u; /* reserve one byte for '\n' */
         va_start(ap, fmt);
-        n = vsnprintf(line + body_off, avail, fmt, ap);
+        n = opslet_vsnprintf(line + body_off, avail, fmt, ap);
         va_end(ap);
         if (n < 0) {
             size_t flen = sizeof(k_fmt_err) - 1u;

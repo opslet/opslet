@@ -13,6 +13,7 @@
 
 #include "client_internal.h"
 
+#include "opslet/fmt.h"
 #include "opslet/dns.h"
 #include "opslet/hash.h"
 #include "opslet/log.h"
@@ -71,9 +72,9 @@ static bool make_put_sidecar_path(const char *local_path, char *out, size_t cap)
         return false;
     }
     if (dir_len > 0u) {
-        n = snprintf(out, cap, "%.*s.%s.opslet.resume.json", (int) dir_len, local_path, base);
+        n = opslet_snprintf(out, cap, "%.*s.%s.opslet.resume.json", (int) dir_len, local_path, base);
     } else {
-        n = snprintf(out, cap, ".%s.opslet.resume.json", base);
+        n = opslet_snprintf(out, cap, ".%s.opslet.resume.json", base);
     }
     return n > 0 && (size_t) n < cap;
 }
@@ -145,7 +146,7 @@ static bool load_put_sidecar(const char *sidecar_path, const char *remote_path,
         sc_size != size || sc_mtime != mtime_ms) {
         return false;
     }
-    snprintf(out_resume_id, 33u, "%s", sc_rid);
+    opslet_snprintf(out_resume_id, 33u, "%s", sc_rid);
     return true;
 }
 
@@ -186,7 +187,7 @@ static void save_put_sidecar(const char *sidecar_path, const char *resume_id,
         memcpy(rnd, &fb, sizeof(rnd));
     }
     opslet_sec_hex_encode(rnd, sizeof(rnd), rhex);
-    snprintf(tag, sizeof(tag), "%lu.%s", pal_getpid(), rhex);
+    opslet_snprintf(tag, sizeof(tag), "%lu.%s", pal_getpid(), rhex);
     if (opslet_path_make_sibling_tmp(sidecar_path, "sc", tag, tmp_sc, sizeof(tmp_sc)) == 0) {
         fp = pal_file_open_excl(tmp_sc);
         if (fp != NULL) {
@@ -295,20 +296,20 @@ static void http_put_seg_pump(struct mg_connection *c, http_put_seg_ctx_t *ctx) 
         }
         nread = fread(ctx->io_buf, 1, want, ctx->fp);
         if (nread == 0u) {
-            snprintf(ctx->net_err, sizeof(ctx->net_err), "%s", "local file read error");
+            opslet_snprintf(ctx->net_err, sizeof(ctx->net_err), "%s", "local file read error");
             c->is_closing = 1;
             ctx->done = true;
             return;
         }
         if (ctx->crypto_active &&
             opslet_chacha20_update(&ctx->chacha, ctx->io_buf, ctx->io_buf, nread) != 0) {
-            snprintf(ctx->net_err, sizeof(ctx->net_err), "%s", "segment encryption error");
+            opslet_snprintf(ctx->net_err, sizeof(ctx->net_err), "%s", "segment encryption error");
             c->is_closing = 1;
             ctx->done = true;
             return;
         }
         if (!mg_send(c, ctx->io_buf, nread)) {
-            snprintf(ctx->net_err, sizeof(ctx->net_err), "%s", "network send error");
+            opslet_snprintf(ctx->net_err, sizeof(ctx->net_err), "%s", "network send error");
             c->is_closing = 1;
             ctx->done = true;
             return;
@@ -346,7 +347,7 @@ static void http_put_seg_ev_handler(struct mg_connection *c, int ev, void *ev_da
         if (!cli_http_build_auth_headers(ctx->cli, "PUT", ctx->url, ctx->seg_sha,
                                          ctx->crypto_active ? ctx->preset_req_nonce : NULL,
                                          ctx->req_nonce, auth_hdrs, sizeof(auth_hdrs))) {
-            snprintf(ctx->net_err, sizeof(ctx->net_err), "%s", "failed to sign HTTP PUT request");
+            opslet_snprintf(ctx->net_err, sizeof(ctx->net_err), "%s", "failed to sign HTTP PUT request");
             ctx->done = true;
             c->is_closing = 1;
             return;
@@ -406,7 +407,7 @@ static void http_put_seg_ev_handler(struct mg_connection *c, int ev, void *ev_da
         c->is_closing = 1;
     } else if (ev == MG_EV_ERROR) {
         if (ev_data != NULL) {
-            snprintf(ctx->net_err, sizeof(ctx->net_err), "%s", (const char *) ev_data);
+            opslet_snprintf(ctx->net_err, sizeof(ctx->net_err), "%s", (const char *) ev_data);
         }
     } else if (ev == MG_EV_CLOSE) {
         ctx->conn_closed = true;
@@ -427,7 +428,7 @@ static void http_upload_abort_best_effort(cli_client_t *cli, const char *upload_
         return;
     }
     memset(&tmp_err, 0, sizeof(tmp_err));
-    url_n = snprintf(url, sizeof(url), "%s/v1/file/upload/%s", cli->http_base, upload_id);
+    url_n = opslet_snprintf(url, sizeof(url), "%s/v1/file/upload/%s", cli->http_base, upload_id);
     if (url_n < 0 || (size_t) url_n >= sizeof(url)) {
         return;
     }
@@ -498,7 +499,7 @@ static int file_put_http(cli_client_t *cli, FILE *fp, const char *local_path,
         }
 
         {
-            int url_n = snprintf(init_url, sizeof(init_url), "%s/v1/file/upload/init",
+            int url_n = opslet_snprintf(init_url, sizeof(init_url), "%s/v1/file/upload/init",
                                  cli->http_base);
             if (url_n < 0 || (size_t) url_n >= sizeof(init_url)) {
                 free(req_body);
@@ -536,7 +537,7 @@ static int file_put_http(cli_client_t *cli, FILE *fp, const char *local_path,
         if (status != 200 || resp_body == NULL) {
             int code = OPSLET_ERR_INTERNAL_ERROR;
             char msg[256];
-            snprintf(msg, sizeof(msg), "HTTP upload init failed (status %d)", status);
+            opslet_snprintf(msg, sizeof(msg), "HTTP upload init failed (status %d)", status);
             if (resp_body != NULL && resp_len > 0u) {
                 parse_http_file_err(resp_body, resp_len, &code, msg, sizeof(msg));
             }
@@ -609,7 +610,7 @@ static int file_put_http(cli_client_t *cli, FILE *fp, const char *local_path,
         }
 
         {
-            int url_n = snprintf(seg_url, sizeof(seg_url), "%s/v1/file/upload/%s?offset=%llu",
+            int url_n = opslet_snprintf(seg_url, sizeof(seg_url), "%s/v1/file/upload/%s?offset=%llu",
                                  cli->http_base, upload_id, (unsigned long long) offset);
             if (url_n < 0 || (size_t) url_n >= sizeof(seg_url)) {
                 free(io_buf);
@@ -766,7 +767,7 @@ static int file_put_http(cli_client_t *cli, FILE *fp, const char *local_path,
                     free(ctx.resp_body);
                     ctx.resp_body = NULL;
                     ctx.http_status = 0;
-                    snprintf(ctx.net_err, sizeof(ctx.net_err), "%s", "HTTP segment upload timed out");
+                    opslet_snprintf(ctx.net_err, sizeof(ctx.net_err), "%s", "HTTP segment upload timed out");
                     break;
                 }
                 mg_mgr_poll(&cli->mgr, 10);
@@ -857,11 +858,11 @@ static int file_put_http(cli_client_t *cli, FILE *fp, const char *local_path,
                 int code = (ctx.http_status == 422) ? OPSLET_ERR_CHECKSUM_MISMATCH
                                                     : OPSLET_ERR_INTERNAL_ERROR;
                 char msg[256];
-                snprintf(msg, sizeof(msg), "HTTP segment PUT failed (status %d)", ctx.http_status);
+                opslet_snprintf(msg, sizeof(msg), "HTTP segment PUT failed (status %d)", ctx.http_status);
                 if (ctx.resp_body != NULL && ctx.resp_len > 0u) {
                     parse_http_file_err(ctx.resp_body, ctx.resp_len, &code, msg, sizeof(msg));
                 } else if (ctx.net_err[0] != '\0') {
-                    snprintf(msg, sizeof(msg), "%s", ctx.net_err);
+                    opslet_snprintf(msg, sizeof(msg), "%s", ctx.net_err);
                 }
                 free(ctx.resp_body);
                 free(io_buf);
@@ -904,7 +905,7 @@ static int file_put_http(cli_client_t *cli, FILE *fp, const char *local_path,
     {
         char commit_url[1024];
         char commit_body[160];
-        int url_n = snprintf(commit_url, sizeof(commit_url), "%s/v1/file/upload/%s/commit",
+        int url_n = opslet_snprintf(commit_url, sizeof(commit_url), "%s/v1/file/upload/%s/commit",
                              cli->http_base, upload_id);
         if (url_n < 0 || (size_t) url_n >= sizeof(commit_url)) {
             if (!resume) {
@@ -913,7 +914,7 @@ static int file_put_http(cli_client_t *cli, FILE *fp, const char *local_path,
             set_cli_err(err, OPSLET_ERR_BAD_REQUEST, "request URL too long");
             return CLI_E_PROTO;
         }
-        snprintf(commit_body, sizeof(commit_body),
+        opslet_snprintf(commit_body, sizeof(commit_body),
                  "{\"size\":%llu,\"mtime_ms\":%llu}",
                  (unsigned long long) file_size, (unsigned long long) file_mtime_ms);
         rc = http_do_simple(cli, "POST", commit_url, "application/json",
@@ -937,7 +938,7 @@ static int file_put_http(cli_client_t *cli, FILE *fp, const char *local_path,
         if (status != 200) {
             int code = OPSLET_ERR_INTERNAL_ERROR;
             char msg[256];
-            snprintf(msg, sizeof(msg), "HTTP upload commit failed (status %d)", status);
+            opslet_snprintf(msg, sizeof(msg), "HTTP upload commit failed (status %d)", status);
             if (resp_body != NULL && resp_len > 0u) {
                 parse_http_file_err(resp_body, resp_len, &code, msg, sizeof(msg));
             }
@@ -962,7 +963,7 @@ static int file_put_http(cli_client_t *cli, FILE *fp, const char *local_path,
     }
 
     out_res->size = file_size;
-    snprintf(out_res->proto_used, sizeof(out_res->proto_used), "%s", "http");
+    opslet_snprintf(out_res->proto_used, sizeof(out_res->proto_used), "%s", "http");
     return CLI_OK;
 }
 
@@ -1064,7 +1065,7 @@ static void ws_put_msg_cb(cli_client_t *cli, const struct mg_ws_message *wm, voi
                     (void) opslet_json_get_int(env.raw_data_json, env.raw_data_len, "code", &ec);
                     if (opslet_json_get_str(env.raw_data_json, env.raw_data_len, "reason",
                                             pc->err_msg, sizeof(pc->err_msg)) != OPSLET_OK) {
-                        snprintf(pc->err_msg, sizeof(pc->err_msg), "%s", "remote aborted transfer");
+                        opslet_snprintf(pc->err_msg, sizeof(pc->err_msg), "%s", "remote aborted transfer");
                     }
                     pc->err_code = ec;
                     pc->failed = true;
@@ -1297,7 +1298,7 @@ static int file_put_ws(cli_client_t *cli, FILE *fp, const char *local_path,
             return CLI_E_PROTO;
         }
         if (pc.resume_id[0] != '\0') {
-            snprintf(resume_id, sizeof(resume_id), "%s", pc.resume_id);
+            opslet_snprintf(resume_id, sizeof(resume_id), "%s", pc.resume_id);
         }
         if (chunk_size == 0u || chunk_size > OPSLET_MAX_FRAME_PAYLOAD) {
             chunk_size = CLI_FILE_IO_CHUNK;
@@ -1354,7 +1355,7 @@ static int file_put_ws(cli_client_t *cli, FILE *fp, const char *local_path,
                 (now_ms - pc.err_ack_ms) >= CLI_ERR_ACK_WAIT_MS) {
                 pc.failed = true;
                 pc.err_code = OPSLET_ERR_INTERNAL_ERROR;
-                snprintf(pc.err_msg, sizeof(pc.err_msg), "%s", "remote aborted file upload");
+                opslet_snprintf(pc.err_msg, sizeof(pc.err_msg), "%s", "remote aborted file upload");
                 break;
             }
             if (cli_sigint_pending()) {
@@ -1512,7 +1513,7 @@ static int file_put_ws(cli_client_t *cli, FILE *fp, const char *local_path,
             print_progress("Uploading:", file_size, file_size, start_ms, true);
         }
         out_res->size = file_size;
-        snprintf(out_res->proto_used, sizeof(out_res->proto_used), "%s",
+        opslet_snprintf(out_res->proto_used, sizeof(out_res->proto_used), "%s",
                  cli_stream_proto_name(cli));
         ret = CLI_OK;
 
@@ -1561,10 +1562,10 @@ int cli_file_put(cli_client_t *cli, const char *local_path, const char *remote_p
         if (errno == EISDIR || errno == EINVAL) {
             set_cli_err(err, OPSLET_ERR_BAD_REQUEST, "local path is not a regular file");
         } else if (errno == ENOENT || errno == ENOTDIR) {
-            snprintf(msg, sizeof(msg), "cannot open local file '%s': %s", local_path, strerror(errno));
+            opslet_snprintf(msg, sizeof(msg), "cannot open local file '%s': %s", local_path, strerror(errno));
             set_cli_err(err, OPSLET_ERR_NOT_FOUND, msg);
         } else {
-            snprintf(msg, sizeof(msg), "cannot open local file '%s': %s", local_path, strerror(errno));
+            opslet_snprintf(msg, sizeof(msg), "cannot open local file '%s': %s", local_path, strerror(errno));
             set_cli_err(err, OPSLET_ERR_INTERNAL_ERROR, msg);
         }
         return CLI_E_IO;

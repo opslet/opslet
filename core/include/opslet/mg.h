@@ -7,8 +7,8 @@
 #include "mongoose.h"
 
 /* Mongoose maps snprintf/vsnprintf to MSVCRT _snprintf/_vsnprintf on Win32
- * for pre-C99 MSVC compatibility. Restore standard C99/C11 snprintf/vsnprintf
- * on MinGW (__USE_MINGW_ANSI_STDIO=1) and MSVC >= 2015 (UCRT). */
+ * for pre-C99 MSVC compatibility. Restore standard C99/C11 declarations on
+ * MinGW and MSVC >= 2015 (UCRT); production code uses opslet_snprintf(). */
 #if defined(_WIN32) && (!defined(_MSC_VER) || _MSC_VER >= 1900)
 #undef snprintf
 #undef vsnprintf

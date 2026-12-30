@@ -13,6 +13,7 @@
 
 #include "client_internal.h"
 
+#include "opslet/fmt.h"
 #include "opslet/dns.h"
 #include "opslet/log.h"
 #include "opslet/mqtt_ws.h"
@@ -21,7 +22,6 @@
 #include "opslet/tls_pem.h"
 
 #include <ctype.h>
-#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -60,12 +60,12 @@ void set_cli_err(cli_err_t *err, int code, const char *msg) {
         return;
     }
     err->code = code;
-    snprintf(err->msg, sizeof(err->msg), "%s", msg != NULL ? msg : "unknown error");
+    opslet_snprintf(err->msg, sizeof(err->msg), "%s", msg != NULL ? msg : "unknown error");
 }
 
 void next_req_id(cli_client_t *cli, char *out, size_t cap) {
     cli->next_req_id++;
-    snprintf(out, cap, "c-%llu", (unsigned long long) cli->next_req_id);
+    opslet_snprintf(out, cap, "c-%llu", (unsigned long long) cli->next_req_id);
 }
 
 int url_encode(const char *src, char *dst, size_t cap) {
@@ -100,13 +100,34 @@ int url_encode(const char *src, char *dst, size_t cap) {
 
 static void format_bytes(uint64_t n, char *buf, size_t cap) {
     if (n >= 1024ULL * 1024ULL * 1024ULL) {
-        snprintf(buf, cap, "%.2f GiB", (double) n / (1024.0 * 1024.0 * 1024.0));
+        uint64_t whole = n >> 30;
+        uint64_t rem = n & ((1ULL << 30) - 1ULL);
+        uint64_t frac = (rem * 100ULL + (1ULL << 29)) >> 30;
+        if (frac >= 100ULL) {
+            whole++;
+            frac = 0ULL;
+        }
+        opslet_snprintf(buf, cap, "%llu.%02u GiB", (unsigned long long) whole, (unsigned) frac);
     } else if (n >= 1024ULL * 1024ULL) {
-        snprintf(buf, cap, "%.2f MiB", (double) n / (1024.0 * 1024.0));
+        uint64_t whole = n >> 20;
+        uint64_t rem = n & ((1ULL << 20) - 1ULL);
+        uint64_t frac = (rem * 100ULL + (1ULL << 19)) >> 20;
+        if (frac >= 100ULL) {
+            whole++;
+            frac = 0ULL;
+        }
+        opslet_snprintf(buf, cap, "%llu.%02u MiB", (unsigned long long) whole, (unsigned) frac);
     } else if (n >= 1024ULL) {
-        snprintf(buf, cap, "%.1f KiB", (double) n / 1024.0);
+        uint64_t whole = n >> 10;
+        uint64_t rem = n & 1023ULL;
+        uint64_t frac = (rem * 10ULL + 512ULL) >> 10;
+        if (frac >= 10ULL) {
+            whole++;
+            frac = 0ULL;
+        }
+        opslet_snprintf(buf, cap, "%llu.%u KiB", (unsigned long long) whole, (unsigned) frac);
     } else {
-        snprintf(buf, cap, "%llu B", (unsigned long long) n);
+        opslet_snprintf(buf, cap, "%llu B", (unsigned long long) n);
     }
 }
 
@@ -116,11 +137,11 @@ void print_progress(const char *label, uint64_t done, uint64_t total,
     char done_s[32];
     char total_s[32];
     char rate_s[32];
-    double rate = 0.0;
+    uint64_t rate = 0ULL;
     unsigned pct = 100u;
 
     if (elapsed_ms > 0u) {
-        rate = ((double) done * 1000.0) / (double) elapsed_ms;
+        rate = (done / elapsed_ms) * 1000ULL + ((done % elapsed_ms) * 1000ULL) / elapsed_ms;
     }
     if (total > 0u) {
         pct = (unsigned) ((done * 100ULL) / total);
@@ -131,7 +152,7 @@ void print_progress(const char *label, uint64_t done, uint64_t total,
 
     format_bytes(done, done_s, sizeof(done_s));
     format_bytes(total, total_s, sizeof(total_s));
-    format_bytes((uint64_t) rate, rate_s, sizeof(rate_s));
+    format_bytes(rate, rate_s, sizeof(rate_s));
 
     if (total > 0u) {
         cli_printf_stderr("\r%s %s / %s (%u%%) %s/s   ",
@@ -207,7 +228,7 @@ int cli_client_init(cli_client_t *cli, const cli_args_t *args, cli_err_t *err) {
         }
     } else {
     memset(norm_host, 0, sizeof(norm_host));
-    snprintf(norm_host, sizeof(norm_host), "%s", args->host);
+    opslet_snprintf(norm_host, sizeof(norm_host), "%s", args->host);
     hlen = strlen(norm_host);
     while (hlen > 0u && norm_host[hlen - 1u] == '/') {
         norm_host[--hlen] = '\0';
@@ -219,26 +240,26 @@ int cli_client_init(cli_client_t *cli, const cli_args_t *args, cli_err_t *err) {
         size_t ws_pfx_len = is_wss ? 6u : 5u;
 
         cli->host_is_ws = true;
-        snprintf(cli->http_base, sizeof(cli->http_base), "%s%s",
+        opslet_snprintf(cli->http_base, sizeof(cli->http_base), "%s%s",
                  http_pfx, norm_host + ws_pfx_len);
         if (hlen >= 6u && strcmp(norm_host + hlen - 6u, "/v1/ws") == 0) {
-            snprintf(cli->ws_url, sizeof(cli->ws_url), "%s", norm_host);
+            opslet_snprintf(cli->ws_url, sizeof(cli->ws_url), "%s", norm_host);
             /* Strip /v1/ws from http_base too */
             size_t blen = strlen(cli->http_base);
             if (blen >= 6u && strcmp(cli->http_base + blen - 6u, "/v1/ws") == 0) {
                 cli->http_base[blen - 6u] = '\0';
             }
         } else {
-            snprintf(cli->ws_url, sizeof(cli->ws_url), "%s/v1/ws", norm_host);
+            opslet_snprintf(cli->ws_url, sizeof(cli->ws_url), "%s/v1/ws", norm_host);
         }
     } else if (strncmp(norm_host, "https://", 8) == 0) {
         cli->host_is_ws = false;
-        snprintf(cli->http_base, sizeof(cli->http_base), "%s", norm_host);
-        snprintf(cli->ws_url, sizeof(cli->ws_url), "wss://%s/v1/ws", norm_host + 8);
+        opslet_snprintf(cli->http_base, sizeof(cli->http_base), "%s", norm_host);
+        opslet_snprintf(cli->ws_url, sizeof(cli->ws_url), "wss://%s/v1/ws", norm_host + 8);
     } else if (strncmp(norm_host, "http://", 7) == 0) {
         cli->host_is_ws = false;
-        snprintf(cli->http_base, sizeof(cli->http_base), "%s", norm_host);
-        snprintf(cli->ws_url, sizeof(cli->ws_url), "ws://%s/v1/ws", norm_host + 7);
+        opslet_snprintf(cli->http_base, sizeof(cli->http_base), "%s", norm_host);
+        opslet_snprintf(cli->ws_url, sizeof(cli->ws_url), "ws://%s/v1/ws", norm_host + 7);
     } else {
         opslet_sec_wipe(norm_host, sizeof(norm_host));
         set_cli_err(err, OPSLET_ERR_BAD_REQUEST, "unsupported host URL scheme");
@@ -253,7 +274,7 @@ int cli_client_init(cli_client_t *cli, const cli_args_t *args, cli_err_t *err) {
     }
     }
 
-    snprintf(cli->token, sizeof(cli->token), "%s", args->token);
+    opslet_snprintf(cli->token, sizeof(cli->token), "%s", args->token);
     cli->timeout_ms = (args->timeout_sec > 0u) ? (args->timeout_sec * 1000u) : 60000u;
     cli->encrypt = args->encrypt;
     opslet_sec_session_init_ex(&cli->ws_sec, false, cli->encrypt);
@@ -300,9 +321,9 @@ int cli_client_init(cli_client_t *cli, const cli_args_t *args, cli_err_t *err) {
         return CLI_E_PROTO;
     }
     cli->use_custom_dns = (cli->dns_url[0] != '\0');
-    snprintf(cli->connect_http_base, sizeof(cli->connect_http_base), "%s", cli->http_base);
-    snprintf(cli->connect_ws_url, sizeof(cli->connect_ws_url), "%s", cli->ws_url);
-    snprintf(cli->connect_mqtt_url, sizeof(cli->connect_mqtt_url), "%s", cli->mqtt_url);
+    opslet_snprintf(cli->connect_http_base, sizeof(cli->connect_http_base), "%s", cli->http_base);
+    opslet_snprintf(cli->connect_ws_url, sizeof(cli->connect_ws_url), "%s", cli->ws_url);
+    opslet_snprintf(cli->connect_mqtt_url, sizeof(cli->connect_mqtt_url), "%s", cli->mqtt_url);
     {
         struct mg_str host = mg_url_host(cli->proto == CLI_PROTO_MQTT ? cli->mqtt_url
                                                                       : cli->http_base);
@@ -417,9 +438,9 @@ int cli_build_connect_http_url(const cli_client_t *cli, const char *orig_url,
     int n;
 
     if (strncmp(orig_url, cli->http_base, base_len) == 0) {
-        n = snprintf(out, out_cap, "%s%s", cli->connect_http_base, orig_url + base_len);
+        n = opslet_snprintf(out, out_cap, "%s%s", cli->connect_http_base, orig_url + base_len);
     } else {
-        n = snprintf(out, out_cap, "%s", orig_url);
+        n = opslet_snprintf(out, out_cap, "%s", orig_url);
     }
     if (n < 0 || (size_t) n >= out_cap) {
         return -1;
@@ -634,7 +655,7 @@ int cli_task_log_fetch_timeout(cli_client_t *cli, const char *task_id,
             set_cli_err(err, OPSLET_ERR_BAD_REQUEST, "invalid task_id");
             return CLI_E_PROTO;
         }
-        n = snprintf(url, sizeof(url), "%s/v1/tasks/%s/log?offset=%llu&limit=%u",
+        n = opslet_snprintf(url, sizeof(url), "%s/v1/tasks/%s/log?offset=%llu&limit=%u",
                      cli->http_base, enc_id, (unsigned long long) offset, (unsigned) limit);
         if (n < 0 || (size_t) n >= sizeof(url)) {
             set_cli_err(err, OPSLET_ERR_BAD_REQUEST, "task log URL too long");

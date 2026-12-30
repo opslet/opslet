@@ -13,6 +13,7 @@
 
 #include "client_internal.h"
 
+#include "opslet/fmt.h"
 #include "opslet/log.h"
 #include "opslet/pal.h"
 
@@ -320,7 +321,7 @@ static void ws_exec_msg_cb(cli_client_t *cli, const struct mg_ws_message *wm, vo
             if (env.has_err) {
                 ec->run_err = true;
                 ec->run_err_code = env.err_code;
-                snprintf(ec->run_err_msg, sizeof(ec->run_err_msg), "%s",
+                opslet_snprintf(ec->run_err_msg, sizeof(ec->run_err_msg), "%s",
                          env.err_msg[0] != '\0' ? env.err_msg : opslet_err_name(env.err_code));
                 ws_exec_early_free(ec);
             } else if (env.raw_data_json != NULL) {
@@ -353,7 +354,7 @@ static void ws_exec_msg_cb(cli_client_t *cli, const struct mg_ws_message *wm, vo
                 (void) opslet_json_get_u64(env.raw_data_json, env.raw_data_len, "duration_ms", &dur);
                 if (opslet_json_get_str(env.raw_data_json, env.raw_data_len, "reason",
                                         ec->reason, sizeof(ec->reason)) != OPSLET_OK) {
-                    snprintf(ec->reason, sizeof(ec->reason), "%s", "ok");
+                    opslet_snprintf(ec->reason, sizeof(ec->reason), "%s", "ok");
                 }
                 ec->exit_code = code;
                 ec->duration_ms = dur;
@@ -468,7 +469,7 @@ static int exec_run_ws(cli_client_t *cli, const cli_exec_req_t *req,
         ec.req = req;
         ec.run_req_id = req_id;
         ec.is_mqtt = (cli->proto == CLI_PROTO_MQTT);
-        snprintf(ec.reason, sizeof(ec.reason), "%s", "ok");
+        opslet_snprintf(ec.reason, sizeof(ec.reason), "%s", "ok");
 
         cli->ws_msg_cb = ws_exec_msg_cb;
         cli->ws_cb_ctx = &ec;
@@ -619,7 +620,7 @@ static int exec_run_ws(cli_client_t *cli, const cli_exec_req_t *req,
 
             if (kill_sent && now_ms >= kill_deadline_ms) {
                 ec.exit_code = 130;
-                snprintf(ec.reason, sizeof(ec.reason), "%s", "killed");
+                opslet_snprintf(ec.reason, sizeof(ec.reason), "%s", "killed");
                 ec.duration_ms = now_ms - start_ms;
                 break;
             }
@@ -700,9 +701,9 @@ static int exec_run_ws(cli_client_t *cli, const cli_exec_req_t *req,
 
     free(data_json);
 
-    snprintf(out_res->task_id, sizeof(out_res->task_id), "%s", ec.task_id);
+    opslet_snprintf(out_res->task_id, sizeof(out_res->task_id), "%s", ec.task_id);
     out_res->exit_code = ec.exit_code;
-    snprintf(out_res->reason, sizeof(out_res->reason), "%s", ec.reason);
+    opslet_snprintf(out_res->reason, sizeof(out_res->reason), "%s", ec.reason);
     out_res->duration_ms = ec.duration_ms;
     out_res->killed_by_sigint = kill_sent;
     return CLI_OK;
@@ -839,7 +840,7 @@ static void http_fetch_exec_status(cli_client_t *cli, const char *task_id,
                 opslet_json_get_str(env.raw_data_json, env.raw_data_len, "reason",
                                     st_reason, sizeof(st_reason)) == OPSLET_OK &&
                 st_reason[0] != '\0') {
-                snprintf(reason_buf, reason_cap, "%s", st_reason);
+                opslet_snprintf(reason_buf, reason_cap, "%s", st_reason);
             }
             if (exit_code != NULL &&
                 opslet_json_get_int(env.raw_data_json, env.raw_data_len, "exit_code",
@@ -854,9 +855,9 @@ static void http_fetch_exec_status(cli_client_t *cli, const char *task_id,
 
 static void fill_sigint_killed_result(cli_exec_result_t *out_res, const char *task_id,
                                       uint64_t start_ms, uint64_t now_ms) {
-    snprintf(out_res->task_id, sizeof(out_res->task_id), "%s", task_id);
+    opslet_snprintf(out_res->task_id, sizeof(out_res->task_id), "%s", task_id);
     out_res->exit_code = 130;
-    snprintf(out_res->reason, sizeof(out_res->reason), "%s", "killed");
+    opslet_snprintf(out_res->reason, sizeof(out_res->reason), "%s", "killed");
     out_res->duration_ms = now_ms - start_ms;
     out_res->killed_by_sigint = true;
 }
@@ -1036,9 +1037,9 @@ static int exec_run_http_stream(cli_client_t *cli, const cli_exec_req_t *req,
         if (eof) {
             cli_stdin_pump_stop(&stdin_pump);
             out_res->duration_ms = pal_time_ms() - start_ms;
-            snprintf(out_res->task_id, sizeof(out_res->task_id), "%s", task_id);
+            opslet_snprintf(out_res->task_id, sizeof(out_res->task_id), "%s", task_id);
             out_res->exit_code = exit_code;
-            snprintf(out_res->reason, sizeof(out_res->reason), "%s",
+            opslet_snprintf(out_res->reason, sizeof(out_res->reason), "%s",
                      kill_sent ? "killed" : "ok");
             http_fetch_exec_status(cli, task_id, &out_res->exit_code,
                                    out_res->reason, sizeof(out_res->reason));
@@ -1133,7 +1134,7 @@ int cli_exec_run(cli_client_t *cli, const cli_exec_req_t *req,
                                        &out_res->exit_code);
             if (opslet_json_get_str(env.raw_data_json, env.raw_data_len, "reason",
                                     out_res->reason, sizeof(out_res->reason)) != OPSLET_OK) {
-                snprintf(out_res->reason, sizeof(out_res->reason), "%s", "ok");
+                opslet_snprintf(out_res->reason, sizeof(out_res->reason), "%s", "ok");
             }
             (void) opslet_json_get_bool(env.raw_data_json, env.raw_data_len, "truncated",
                                         &out_res->truncated);
