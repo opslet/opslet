@@ -1516,6 +1516,9 @@ static void ws_get_try_verify_seg(cli_client_t *cli, ws_get_ctx_t *gc) {
         int cs_idx = -1;
         int ph_idx = -1;
         bool is_eof;
+        uint64_t seg_offset;
+        uint64_t seg_len;
+        uint64_t next_confirmed;
 
         for (i = 0u; i < CLI_SEG_HASH_PEND_CAP; i++) {
             if (gc->completed_segs[i].used && gc->completed_segs[i].seg_idx == gc->seg_idx) {
@@ -1533,9 +1536,13 @@ static void ws_get_try_verify_seg(cli_client_t *cli, ws_get_ctx_t *gc) {
             return;
         }
 
-        if (gc->pend_hashes[ph_idx].offset != gc->completed_segs[cs_idx].offset ||
-            gc->pend_hashes[ph_idx].len != gc->completed_segs[cs_idx].len ||
-            gc->pend_hashes[ph_idx].eof != gc->completed_segs[cs_idx].eof ||
+        seg_offset = gc->completed_segs[cs_idx].offset;
+        seg_len = gc->completed_segs[cs_idx].len;
+        is_eof = gc->completed_segs[cs_idx].eof;
+
+        if (gc->pend_hashes[ph_idx].offset != seg_offset ||
+            gc->pend_hashes[ph_idx].len != seg_len ||
+            gc->pend_hashes[ph_idx].eof != is_eof ||
             !opslet_sha256_equal_hex(gc->completed_segs[cs_idx].sha256,
                                      gc->pend_hashes[ph_idx].sha256)) {
             gc->failed = true;
@@ -1545,19 +1552,29 @@ static void ws_get_try_verify_seg(cli_client_t *cli, ws_get_ctx_t *gc) {
                      (unsigned) gc->seg_idx);
             return;
         }
-        if (fflush(gc->fp) != 0) {
+
+        if (seg_offset != gc->confirmed_offset || seg_len > UINT64_MAX - seg_offset) {
             gc->failed = true;
-            gc->err_code = OPSLET_ERR_INTERNAL_ERROR;
-            opslet_snprintf(gc->err_msg, sizeof(gc->err_msg), "%s", "disk flush error");
+            gc->recoverable_err = true;
+            gc->err_code = OPSLET_ERR_CHECKSUM_MISMATCH;
+            opslet_snprintf(gc->err_msg, sizeof(gc->err_msg), "segment %u offset mismatch",
+                     (unsigned) gc->seg_idx);
+            return;
+        }
+        next_confirmed = seg_offset + seg_len;
+
+        if (!is_eof &&
+            (seg_len != (uint64_t) gc->segment_size ||
+             (gc->has_expected_size && next_confirmed > gc->expected_size))) {
+            gc->failed = true;
+            gc->recoverable_err = true;
+            gc->err_code = OPSLET_ERR_CHECKSUM_MISMATCH;
+            opslet_snprintf(gc->err_msg, sizeof(gc->err_msg), "segment %u length mismatch",
+                     (unsigned) gc->seg_idx);
             return;
         }
 
-        is_eof = gc->completed_segs[cs_idx].eof;
-        gc->confirmed_offset = gc->completed_segs[cs_idx].offset + gc->completed_segs[cs_idx].len;
-        gc->completed_segs[cs_idx].used = false;
-        gc->pend_hashes[ph_idx].used = false;
-
-        if (is_eof && gc->has_expected_size && gc->confirmed_offset != gc->expected_size) {
+        if (is_eof && gc->has_expected_size && next_confirmed != gc->expected_size) {
             gc->failed = true;
             gc->recoverable_err = true;
             gc->err_code = OPSLET_ERR_CHECKSUM_MISMATCH;
@@ -1565,9 +1582,22 @@ static void ws_get_try_verify_seg(cli_client_t *cli, ws_get_ctx_t *gc) {
             return;
         }
 
+        if (fflush(gc->fp) != 0) {
+            gc->failed = true;
+            gc->err_code = OPSLET_ERR_INTERNAL_ERROR;
+            opslet_snprintf(gc->err_msg, sizeof(gc->err_msg), "%s", "disk flush error");
+            return;
+        }
+
+        gc->confirmed_offset = next_confirmed;
+        gc->completed_segs[cs_idx].used = false;
+        gc->pend_hashes[ph_idx].used = false;
+
         ws_send_file_seg_ack(cli, gc->xfer_id, gc->stream_id, gc->seg_idx, gc->confirmed_offset);
 
-        if (gc->save_sidecar && gc->tmp_path != NULL && gc->tmp_path[0] != '\0') {
+        if (gc->save_sidecar && gc->has_expected_size &&
+            gc->confirmed_offset > 0u &&
+            gc->tmp_path != NULL && gc->tmp_path[0] != '\0') {
             save_get_sidecar(gc->sidecar_path, gc->remote_path, gc->tmp_path, gc->expected_size,
                              gc->has_expected_mtime, gc->expected_mtime_ms, gc->confirmed_offset);
         }
