@@ -1003,6 +1003,11 @@ int opslet_config_validate_ex(opslet_config_t *cfg, char *err_buf, size_t err_ca
             cfg_errf(err_buf, err_cap, "invalid --mqtt-prefix '%s'", cfg->mqtt_prefix);
             return -1;
         }
+        if (cfg->mqtt_pass[0] != '\0' && cfg->mqtt_user[0] == '\0') {
+            cfg_errf(err_buf, err_cap,
+                     "--mqtt-pass requires --mqtt-user (pass --mqtt-user or set OPSLET_MQTT_USER)");
+            return -1;
+        }
 #else
         cfg_errf(err_buf, err_cap, "MQTT client transport is not compiled into this binary");
         return -1;

@@ -31,6 +31,8 @@
 #define CLI_HTTP_RANGE_MAX_RETRIES  3
 #define CLI_STREAM_SEG_BYTES        (4u * 1024u * 1024u)
 #define CLI_STREAM_WINDOW_REQ       16u
+#define CLI_MQTT_GET_EARLY_FRAME_MAX 64u
+#define CLI_MQTT_GET_EARLY_BYTES_MAX (2u * 1024u * 1024u)
 #define CLI_STREAM_ACK_DELAY_MS     200ULL
 #define CLI_STREAM_MAX_CONSEC_FAIL  10
 #define CLI_SEG_HASH_PEND_CAP       4u
@@ -1814,15 +1816,101 @@ static void ws_get_msg_cb(cli_client_t *cli, const struct mg_ws_message *wm, voi
 }
 
 typedef struct {
-    const char        *req_id;
-    bool               got_resp;
-    opslet_envelope_t  resp_env;
-    ws_get_ctx_t      *gc;
-    const char        *local_path;
-    char              *tmp_path;
-    size_t             tmp_cap;
-    cli_err_t         *err;
+    uint32_t stream_id;
+    uint8_t *raw;
+    size_t   len;
+} ws_get_early_frame_t;
+
+typedef struct {
+    const char           *req_id;
+    bool                  is_mqtt;
+    bool                  got_resp;
+    opslet_envelope_t     resp_env;
+    ws_get_ctx_t         *gc;
+    const char           *local_path;
+    char                 *tmp_path;
+    size_t                tmp_cap;
+    cli_err_t            *err;
+    ws_get_early_frame_t *early_frames;
+    size_t                early_count;
+    size_t                early_cap;
+    size_t                early_bytes;
 } ws_get_init_wrap_t;
+
+static void ws_get_early_free(ws_get_init_wrap_t *w) {
+    size_t i;
+    if (w->early_frames != NULL) {
+        for (i = 0u; i < w->early_count; i++) {
+            free(w->early_frames[i].raw);
+        }
+        free(w->early_frames);
+        w->early_frames = NULL;
+    }
+    w->early_count = 0u;
+    w->early_cap = 0u;
+    w->early_bytes = 0u;
+}
+
+static void ws_get_early_push(ws_get_init_wrap_t *w, const struct mg_ws_message *wm) {
+    opslet_frame_view_t frame;
+    uint8_t *copy;
+
+    if (wm->data.buf == NULL || wm->data.len == 0u) {
+        return;
+    }
+    if (opslet_frame_decode_one((const uint8_t *) wm->data.buf, wm->data.len, &frame) != OPSLET_OK) {
+        return;
+    }
+    if (frame.hdr.stream_id == 0u || frame.hdr.kind != (uint8_t) OPSLET_KIND_FILE_CHUNK) {
+        return;
+    }
+    if (w->early_count >= CLI_MQTT_GET_EARLY_FRAME_MAX ||
+        wm->data.len > CLI_MQTT_GET_EARLY_BYTES_MAX ||
+        w->early_bytes > CLI_MQTT_GET_EARLY_BYTES_MAX - wm->data.len) {
+        return;
+    }
+    if (w->early_count == w->early_cap) {
+        size_t new_cap = (w->early_cap == 0u) ? 16u : (w->early_cap * 2u);
+        ws_get_early_frame_t *nf;
+        if (new_cap > CLI_MQTT_GET_EARLY_FRAME_MAX) {
+            new_cap = CLI_MQTT_GET_EARLY_FRAME_MAX;
+        }
+        nf = (ws_get_early_frame_t *) realloc(w->early_frames, new_cap * sizeof(*nf));
+        if (nf == NULL) {
+            return;
+        }
+        w->early_frames = nf;
+        w->early_cap = new_cap;
+    }
+    copy = (uint8_t *) malloc(wm->data.len);
+    if (copy == NULL) {
+        return;
+    }
+    memcpy(copy, wm->data.buf, wm->data.len);
+    w->early_frames[w->early_count].stream_id = frame.hdr.stream_id;
+    w->early_frames[w->early_count].raw = copy;
+    w->early_frames[w->early_count].len = wm->data.len;
+    w->early_count++;
+    w->early_bytes += wm->data.len;
+}
+
+static void ws_get_early_replay(cli_client_t *cli, ws_get_init_wrap_t *w) {
+    size_t i;
+    if (!w->gc->failed && w->gc->stream_id != 0u && w->gc->fp != NULL) {
+        for (i = 0u; i < w->early_count && !w->gc->failed; i++) {
+            const ws_get_early_frame_t *ef = &w->early_frames[i];
+            if (ef->stream_id == w->gc->stream_id) {
+                struct mg_ws_message fake_wm;
+                memset(&fake_wm, 0, sizeof(fake_wm));
+                fake_wm.data.buf = (char *) ef->raw;
+                fake_wm.data.len = ef->len;
+                fake_wm.flags = WEBSOCKET_OP_BINARY;
+                ws_get_msg_cb(cli, &fake_wm, w->gc);
+            }
+        }
+    }
+    ws_get_early_free(w);
+}
 
 static void ws_get_combined_cb(cli_client_t *cli, const struct mg_ws_message *wm, void *ctx) {
     ws_get_init_wrap_t *w = (ws_get_init_wrap_t *) ctx;
@@ -1832,6 +1920,13 @@ static void ws_get_combined_cb(cli_client_t *cli, const struct mg_ws_message *wm
         return;
     }
     op = wm->flags & 0x0Fu;
+
+    if (!w->got_resp && op == WEBSOCKET_OP_BINARY) {
+        if (w->is_mqtt) {
+            ws_get_early_push(w, wm);
+        }
+        return;
+    }
 
     if (!w->got_resp && op == WEBSOCKET_OP_TEXT) {
         opslet_envelope_t env;
@@ -1870,6 +1965,7 @@ static void ws_get_combined_cb(cli_client_t *cli, const struct mg_ws_message *wm
                             w->gc->err_code = OPSLET_ERR_BAD_REQUEST;
                             snprintf(w->gc->err_msg, sizeof(w->gc->err_msg), "%s",
                                      "resume offset mismatch in file.get.init response");
+                            ws_get_early_free(w);
                             return;
                         }
                         if ((w->gc->has_expected_size && (!got_size || resp_size != w->gc->expected_size)) ||
@@ -1880,6 +1976,7 @@ static void ws_get_combined_cb(cli_client_t *cli, const struct mg_ws_message *wm
                             w->gc->err_code = OPSLET_ERR_CONFLICT;
                             snprintf(w->gc->err_msg, sizeof(w->gc->err_msg), "%s",
                                      "remote source file modified before resume");
+                            ws_get_early_free(w);
                             return;
                         }
                     }
@@ -1928,6 +2025,9 @@ static void ws_get_combined_cb(cli_client_t *cli, const struct mg_ws_message *wm
                             }
                         }
                     }
+                    ws_get_early_replay(cli, w);
+                } else {
+                    ws_get_early_free(w);
                 }
                 return;
             }
@@ -2085,6 +2185,7 @@ static int file_get_ws(cli_client_t *cli, const char *remote_path, const char *l
         init_deadline_ms = gc.last_rx_ms + idle_limit_ms;
 
         wrap.req_id = req_id;
+        wrap.is_mqtt = (cli->proto == CLI_PROTO_MQTT);
         wrap.gc = &gc;
         wrap.local_path = local_path;
         wrap.tmp_path = tmp_path;
@@ -2206,6 +2307,7 @@ static int file_get_ws(cli_client_t *cli, const char *remote_path, const char *l
         ret = CLI_OK;
 
 attempt_done:
+        ws_get_early_free(&wrap);
         if (cb_installed) {
             cli->ws_msg_cb = NULL;
             cli->ws_cb_ctx = NULL;
