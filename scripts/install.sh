@@ -806,11 +806,14 @@ harden_existing_config() {
 
 backup_config_file() {
     _bc_src="$1"
+    [ -r "$_bc_src" ] || die "cannot read existing configuration file ${_bc_src} for backup"
     _bc_base="${_bc_src}.bak.$(date +%Y%m%d%H%M%S)"
     _bc_idx="0"
     BACKUP_PATH="$_bc_base"
-    while true; do
-        if (umask 077 && set -C && cat "$_bc_src" > "$BACKUP_PATH") 2>/dev/null; then
+    _bc_created="0"
+    while [ "$_bc_idx" -lt 100 ]; do
+        if (umask 077 && set -C && : > "$BACKUP_PATH") 2>/dev/null; then
+            _bc_created="1"
             break
         fi
         if [ ! -e "$BACKUP_PATH" ] && [ ! -L "$BACKUP_PATH" ]; then
@@ -819,6 +822,13 @@ backup_config_file() {
         _bc_idx=$((_bc_idx + 1))
         BACKUP_PATH="${_bc_base}.${_bc_idx}"
     done
+    if [ "$_bc_created" != "1" ]; then
+        die "failed to allocate unique config backup path for ${_bc_src} after 100 attempts"
+    fi
+    if ! cat "$_bc_src" > "$BACKUP_PATH"; then
+        rm -f "$BACKUP_PATH"
+        die "failed to copy config backup to ${BACKUP_PATH}"
+    fi
     harden_backup_file "$BACKUP_PATH"
     log_info "backed up existing config to ${BACKUP_PATH}"
 }
@@ -901,12 +911,15 @@ stage_and_replace_config() {
     _sr_path="$2"
     _sr_dir="$(dirname "$_sr_path")"
 
+    [ -r "$_sr_src_tmp" ] || die "cannot read staged configuration source ${_sr_src_tmp}"
     ensure_config_dir "$_sr_dir"
 
     _sr_idx="0"
     _sr_stage="${_sr_path}.tmp.$$"
-    while true; do
-        if (umask 077 && set -C && cat "$_sr_src_tmp" > "$_sr_stage") 2>/dev/null; then
+    _sr_created="0"
+    while [ "$_sr_idx" -lt 100 ]; do
+        if (umask 077 && set -C && : > "$_sr_stage") 2>/dev/null; then
+            _sr_created="1"
             break
         fi
         if [ ! -e "$_sr_stage" ] && [ ! -L "$_sr_stage" ]; then
@@ -915,6 +928,13 @@ stage_and_replace_config() {
         _sr_idx=$((_sr_idx + 1))
         _sr_stage="${_sr_path}.tmp.$$.${_sr_idx}"
     done
+    if [ "$_sr_created" != "1" ]; then
+        die "failed to allocate unique stage file for ${_sr_path} after 100 attempts"
+    fi
+    if ! cat "$_sr_src_tmp" > "$_sr_stage"; then
+        rm -f "$_sr_stage"
+        die "failed to write staged configuration file ${_sr_path}"
+    fi
     if [ -n "$CFG_OWNER_SPEC" ]; then
         if ! chown "$CFG_OWNER_SPEC" "$_sr_stage"; then
             rm -f "$_sr_stage"
@@ -1974,6 +1994,9 @@ if [ "$INSTALL_AGENT" = "1" ]; then
         if [ ! -w "$_cfg_parent" ]; then
             require_root "write configuration to ${CONFIG_PATH}"
         fi
+    fi
+    if [ "$FORCE_CONFIG" = "1" ] && [ -e "$CONFIG_PATH" ] && [ ! -r "$CONFIG_PATH" ]; then
+        require_root "read existing configuration ${CONFIG_PATH}"
     fi
 fi
 
