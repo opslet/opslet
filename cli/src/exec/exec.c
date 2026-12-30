@@ -49,16 +49,37 @@ static char *read_all_stdin(size_t *out_len, bool *out_interrupted, cli_err_t *e
             set_cli_err(err, OPSLET_ERR_TIMEOUT, "interrupted");
             return NULL;
         }
-        if (len + 4096u > cap) {
+        if (len == CLI_SYNC_STDIN_MAX) {
+            char extra;
+            n = cli_read_stdin(&extra, 1u);
+            if (n < 0) {
+                if (errno == EINTR) {
+                    if (cli_sigint_pending()) {
+                        free(buf);
+                        if (out_interrupted != NULL) {
+                            *out_interrupted = true;
+                        }
+                        set_cli_err(err, OPSLET_ERR_TIMEOUT, "interrupted");
+                        return NULL;
+                    }
+                    continue;
+                }
+                free(buf);
+                set_cli_err(err, OPSLET_ERR_INTERNAL_ERROR, "failed to read stdin");
+                return NULL;
+            }
+            if (n == 0) {
+                break;
+            }
+            free(buf);
+            set_cli_err(err, OPSLET_ERR_BAD_REQUEST, "stdin too large for --no-stream");
+            return NULL;
+        }
+        if (len + 4096u > cap && cap < CLI_SYNC_STDIN_MAX + 1u) {
             size_t ncap = cap * 2u;
             char *nb;
             if (ncap > CLI_SYNC_STDIN_MAX + 1u) {
                 ncap = CLI_SYNC_STDIN_MAX + 1u;
-            }
-            if (len >= CLI_SYNC_STDIN_MAX) {
-                free(buf);
-                set_cli_err(err, OPSLET_ERR_BAD_REQUEST, "stdin too large for --no-stream");
-                return NULL;
             }
             nb = (char *) realloc(buf, ncap);
             if (nb == NULL) {
