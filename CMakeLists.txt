@@ -62,4 +62,17 @@ if(OPSLET_BUILD_TESTS)
         target_link_libraries(opslet_test_cli_session PRIVATE opslet_cli_lib opslet_warnings opslet_size_opts)
         add_test(NAME opslet_test_cli_session COMMAND opslet_test_cli_session)
     endif()
+
+    if(OPSLET_BUILD_AGENT AND (OPSLET_ENABLE_HTTP_SERVER OR OPSLET_ENABLE_WS_SERVER))
+        add_executable(opslet_test_http_ingress
+            tests/test_http_ingress.c
+            agent/src/transport/http_ingress.c
+            agent/src/transport/http_headers.c
+        )
+        target_include_directories(opslet_test_http_ingress
+            PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/agent/src"
+        )
+        target_link_libraries(opslet_test_http_ingress PRIVATE opslet_core opslet_warnings opslet_size_opts)
+        add_test(NAME opslet_test_http_ingress COMMAND opslet_test_http_ingress)
+    endif()
 endif()

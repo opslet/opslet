@@ -2,6 +2,7 @@ set(_OPSLET_AGENT_SOURCES
     src/main.c
     src/config.c
     src/dispatcher.c
+    src/transport/http_headers.c
     src/transport/transport_mgr.c
 )
 
