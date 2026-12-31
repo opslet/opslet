@@ -637,7 +637,7 @@ function Get-ServiceAccountSid {
     }
 }
 
-function Get-RestrictedAdminSids {
+function Get-RestrictedAdminSidList {
     $sids = New-Object System.Collections.Generic.List[System.Security.Principal.SecurityIdentifier]
     $systemSid = New-Object System.Security.Principal.SecurityIdentifier(
         [System.Security.Principal.WellKnownSidType]::LocalSystemSid, $null
@@ -679,7 +679,7 @@ function Protect-OpsletDirectoryAcl {
     $acl.SetAccessRuleProtection($true, $false)
 
     $inheritFlags = ([System.Security.AccessControl.InheritanceFlags]::ContainerInherit -bor [System.Security.AccessControl.InheritanceFlags]::ObjectInherit)
-    $adminSids = Get-RestrictedAdminSids
+    $adminSids = Get-RestrictedAdminSidList
     foreach ($sid in $adminSids) {
         $rule = New-Object System.Security.AccessControl.FileSystemAccessRule(
             $sid,
@@ -724,7 +724,7 @@ function Protect-OpsletFileAcl {
     $acl = New-Object System.Security.AccessControl.FileSecurity
     $acl.SetAccessRuleProtection($true, $false)
 
-    $adminSids = Get-RestrictedAdminSids
+    $adminSids = Get-RestrictedAdminSidList
     foreach ($sid in $adminSids) {
         $rule = New-Object System.Security.AccessControl.FileSystemAccessRule(
             $sid,
@@ -750,7 +750,7 @@ function Protect-OpsletFileAcl {
     Set-Acl -LiteralPath $Path -AclObject $acl
 }
 
-function Protect-ExistingConfigBackups {
+function Protect-ExistingConfigBackup {
     param([string]$ConfigPath)
     $cfgDir = Split-Path -Path $ConfigPath -Parent
     $cfgName = Split-Path -Path $ConfigPath -Leaf
@@ -1936,7 +1936,7 @@ if ($effUpdateConfig) {
 
     $svcAccountSid = Get-ServiceAccountSid -ServiceName $effServiceName
     $null = Invoke-BackupConfig -Path $effConfig
-    Protect-ExistingConfigBackups -ConfigPath $effConfig
+    Protect-ExistingConfigBackup -ConfigPath $effConfig
     Write-ConfigText -Path $effConfig -Lines $mergedArr -ServiceAccountSid $svcAccountSid
     Write-InstallLog "updated config file $effConfig"
 
@@ -2231,7 +2231,7 @@ try {
                         Protect-OpsletDirectoryAcl -Path $cfgParent -ServiceAccountSid $svcAccountSid
                     }
                     Protect-OpsletFileAcl -Path $effConfig -ServiceAccountSid $svcAccountSid
-                    Protect-ExistingConfigBackups -ConfigPath $effConfig
+                    Protect-ExistingConfigBackup -ConfigPath $effConfig
                 }
                 Write-InstallLog "preserving existing config file $effConfig (pass -UpdateConfig or -ForceConfig to modify)"
             } else {
@@ -2249,7 +2249,7 @@ try {
                         }
                     }
                     $configBackupPath = Invoke-BackupConfig -Path $effConfig
-                    Protect-ExistingConfigBackups -ConfigPath $effConfig
+                    Protect-ExistingConfigBackup -ConfigPath $effConfig
                 }
                 if ([string]::IsNullOrEmpty($cfgValues['token'])) {
                     $generatedToken = Get-RandomToken
